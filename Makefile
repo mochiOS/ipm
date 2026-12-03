@@ -1,6 +1,6 @@
 CC ?= cc
 AR ?= ar
-BUILD_DIR ?= ../out/ipm
+BUILD_DIR ?= out
 CFLAGS ?= -O2
 CHECK_FLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror
 

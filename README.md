@@ -20,6 +20,6 @@ authorizing or executing any request. No boot path uses this library yet.
 DELEGATE handling, request history, authorization, the protected
 publication protocol and MBOOT isolation are separate implementation work.
 
-Run `make -C ipm test` on the development host. The test covers the input
-decoding portions of EA-T31 and EA-T36. It provides no platform or resource
-profile conformance evidence.
+Run `make test` from the repository root with a C11 compiler and Make. The
+test covers the transport portions of EA-T31 and EA-T36. Platform and resource
+profile conformance require separate tests of the running OS.
