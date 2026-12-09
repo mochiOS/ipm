@@ -11,7 +11,9 @@ static int verify_headers(const ipm_frame_header_t *out, size_t len);
 int ipm_decode_frame_header(const uint8_t *buf,
 			    size_t len,
 			    ipm_frame_header_t *out) {
-	if (buf == NULL || out == NULL || len < IpmFrameHeaderSize) return 1;
+	if (buf == NULL || out == NULL) return IpmFrameInvalidArgument;
+
+	if (len < IpmFrameHeaderSize) return IpmFrameTruncated;
 
 	for (size_t i = 0; i < 4; i++)
 		out->magic[i] = buf[i];
@@ -23,11 +25,7 @@ int ipm_decode_frame_header(const uint8_t *buf,
 	out->payload_len = ipm_read_le32(buf + 12);
 	out->sequence = ipm_read_le64(buf + 16);
 
-	const int result = verify_headers(out, len);
-
-	if (result) { return result; }
-
-	return 0;
+	return verify_headers(out, len);
 }
 
 static int verify_headers(const ipm_frame_header_t *out, const size_t len) {
