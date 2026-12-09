@@ -1,0 +1,54 @@
+# Build artifacts
+/out/
+/build/
+/cmake-build-*/
+/.mdp/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+CMakeUserPresets.json
+Testing/
+build.ninja
+.ninja_deps
+.ninja_log
+
+# Compiled binaries
+*.o
+*.obj
+*.a
+*.so
+*.dll
+*.exe
+*.elf
+*.map
+*.d
+*.tar.mdp
+
+# Debug and coverage
+*.core
+*.gcno
+*.gcda
+*.profraw
+*.profdata
+
+# CLion
+.idea/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local specifications
+/docs/local/
+
+# Temporary files
+*.tmp
+*.swp
+*~
