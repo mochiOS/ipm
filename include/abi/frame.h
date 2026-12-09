@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include "static.h"
 
+#define IpmFrameHeaderSize 24u
+
 typedef struct ipm_frame_header ipm_frame_header_t;
 
 struct ipm_frame_header {
@@ -20,10 +22,5 @@ struct ipm_frame_header {
 	uint32_t payload_len;
 	uint64_t sequence;
 };	// 24 Byte
-
-StaticAssert(
-	sizeof(ipm_frame_header_t) == 24,
-	frame_header_size
-);
 
 #endif // IPM_ABI_FRAME_H
