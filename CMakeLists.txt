@@ -15,6 +15,7 @@ add_executable(ipm_host
         include/eap1.h
         include/endian.h
         src/endian.c
+        src/abi/frame.c
 )
 
 target_include_directories(ipm_host PRIVATE

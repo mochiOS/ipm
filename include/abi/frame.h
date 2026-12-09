@@ -21,6 +21,21 @@ struct ipm_frame_header {
 	uint16_t flags;
 	uint32_t payload_len;
 	uint64_t sequence;
-};	// 24 Byte
+};
+
+typedef enum ipm_frame_error {
+	IpmFrameOk = 0,
+	IpmFrameInvalidArgument,
+	IpmFrameTruncated,
+	IpmFrameInvalidLength,
+	IpmFrameInvalidMagic,
+	IpmFrameInvalidVersion,
+	IpmFrameInvalidFlags,
+	IpmFrameInvalidSequence,
+} ipm_frame_error_t;
+
+int ipm_decode_frame_header(const uint8_t *buf,
+			    size_t len,
+			    ipm_frame_header_t *out);
 
 #endif // IPM_ABI_FRAME_H
