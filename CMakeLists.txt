@@ -8,6 +8,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 add_executable(ipm_host
         src/main.c
+        src/main.c
 )
 
 target_include_directories(ipm_host PRIVATE
