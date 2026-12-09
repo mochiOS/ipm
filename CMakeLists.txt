@@ -9,6 +9,8 @@ set(CMAKE_C_EXTENSIONS OFF)
 add_executable(ipm_host
         src/main.c
         src/main.c
+        include/abi/frame.h
+        include/static.h
 )
 
 target_include_directories(ipm_host PRIVATE
