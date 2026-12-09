@@ -13,6 +13,8 @@ add_executable(ipm_host
         include/static.h
         include/ea01.h
         include/eap1.h
+        include/endian.h
+        src/endian.c
 )
 
 target_include_directories(ipm_host PRIVATE
