@@ -12,6 +12,7 @@ add_executable(ipm_host
         include/abi/frame.h
         include/static.h
         include/ea01.h
+        include/eap1.h
 )
 
 target_include_directories(ipm_host PRIVATE
