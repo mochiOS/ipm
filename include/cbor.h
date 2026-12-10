@@ -1,0 +1,29 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+#ifndef IPM_CBOR_H
+#define IPM_CBOR_H
+#include <stdint.h>
+
+typedef struct ipm_cbor_reader {
+	const uint8_t *buf;
+	size_t len;
+	size_t offset;
+} ipm_cbor_reader_t;
+
+typedef struct ipm_cbor_header {
+	uint8_t major;
+	uint8_t additional;
+} ipm_cbor_header_t;
+
+typedef enum {
+	IpmCborOk = 0,
+	IpmCborInvalidArgs = 1,
+	IpmCborInvalidLen = 2,
+	IpmCborInvalidByte = 3,
+} ipm_cbor_error_t;
+
+ipm_cbor_error_t ipm_cbor_read_uint(ipm_cbor_reader_t *reader, uint64_t *out);
+
+#endif // IPM_CBOR_H

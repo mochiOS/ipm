@@ -9,6 +9,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 add_library(ipm_core STATIC
         src/endian.c
         src/abi/frame.c
+        src/cbor.c
 )
 
 target_include_directories(ipm_core PUBLIC
