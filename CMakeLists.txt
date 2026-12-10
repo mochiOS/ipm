@@ -36,6 +36,7 @@ add_executable(ipm_frame_test
         src/endian.c
         tests/framework/test.c
         tests/framework/test.h
+        tests/endian_test.c
 )
 
 target_include_directories(ipm_frame_test PRIVATE

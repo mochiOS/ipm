@@ -12,6 +12,8 @@
 #define Blue "\x1b[34m"
 #define Bold "\x1b[1m"
 
+#define RunTest(fn) ipm_test_run(fn, #fn)
+
 typedef void (*ipm_test_fn_t)(void);
 
 void ipm_test_fail(int line, const char *file, const char *condition);
