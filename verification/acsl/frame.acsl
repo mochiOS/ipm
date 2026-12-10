@@ -1,0 +1,21 @@
+module frame:
+
+function verify_headers:
+    contract:
+        requires \valid_read(out);
+        requires len >= 24;
+
+        assigns \nothing;
+
+        ensures (\result == IpmFrameOk) <==> (
+            out->payload_len == len - 24 &&
+            out->major == 1 &&
+            out->minor == 0 &&
+            out->flags == 0 &&
+            out->sequence != 0 &&
+            out->magic[0] == 'E' &&
+            out->magic[1] == 'A' &&
+            (out->magic[2] == '0' ||
+             out->magic[2] == 'P') &&
+            out->magic[3] == '1'
+        );

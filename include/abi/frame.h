@@ -6,8 +6,8 @@
 #ifndef IPM_ABI_FRAME_H
 #define IPM_ABI_FRAME_H
 
+#include <stddef.h>
 #include <stdint.h>
-#include "static.h"
 
 #define IpmFrameHeaderSize 24u
 
