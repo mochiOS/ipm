@@ -34,8 +34,8 @@ typedef enum ipm_frame_error {
 	IpmFrameInvalidSequence,
 } ipm_frame_error_t;
 
-int ipm_decode_frame_header(const uint8_t *buf,
-			    size_t len,
+ipm_frame_error_t ipm_decode_frame_header(const uint8_t *buf,
+					  size_t len,
 			    ipm_frame_header_t *out);
 
 #endif // IPM_ABI_FRAME_H
