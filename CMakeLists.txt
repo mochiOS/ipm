@@ -30,4 +30,21 @@ target_compile_options(ipm_host PRIVATE
         -Wshadow
 )
 
+add_executable(ipm_frame_test
+        tests/frame_test.c
+        src/abi/frame.c
+        src/endian.c
+        tests/framework/test.c
+        tests/framework/test.h
+)
+
+target_include_directories(ipm_frame_test PRIVATE
+        include
+)
+
+add_test(
+        NAME frame_test
+        COMMAND ipm_frame_test
+)
+
 enable_testing()
