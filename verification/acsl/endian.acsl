@@ -1,0 +1,31 @@
+module endian:
+
+function ipm_read_le16:
+    contract:
+        requires \valid_read(buf + (0 .. 1));
+        assigns \nothing;
+        ensures \result == buf[0] + 256 * buf[1];
+
+function ipm_read_le32:
+    contract:
+        requires \valid_read(buf + (0 .. 3));
+        assigns \nothing;
+        ensures \result ==
+            buf[0] +
+            256 * buf[1] +
+            65536 * buf[2] +
+            16777216 * buf[3];
+
+function ipm_read_le64:
+    contract:
+        requires \valid_read(buf + (0 .. 7));
+        assigns \nothing;
+        ensures \result ==
+            buf[0] +
+            256 * buf[1] +
+            65536 * buf[2] +
+            16777216 * buf[3] +
+            4294967296 * buf[4] +
+            1099511627776 * buf[5] +
+            281474976710656 * buf[6] +
+            72057594037927936 * buf[7];
