@@ -33,17 +33,13 @@ static int verify_headers(const ipm_frame_header_t *out, const size_t len) {
 		return IpmFrameInvalidLength;
 
 	if (out->major != 1) return IpmFrameInvalidVersion;
-
 	if (out->minor != 0) return IpmFrameInvalidVersion;
-
 	if (out->flags != 0) return IpmFrameInvalidFlags;
-
 	if (out->sequence == 0) return IpmFrameInvalidSequence;
-
 	if (out->magic[0] != 'E' || out->magic[1] != 'A' ||
 	    (out->magic[2] != '0' && out->magic[2] != 'P') ||
 	    out->magic[3] != '1')
-		return IpmFrameInvalidMagic;
+		return IpmFrameInvalidMagic; // EA01 / EAP1
 
 	return IpmFrameOk;
 }
