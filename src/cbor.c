@@ -58,6 +58,30 @@ ipm_cbor_error_t ipm_cbor_read_array(ipm_cbor_reader_t *reader,
 	return IpmCborOk;
 }
 
+ipm_cbor_error_t ipm_cbor_read_null(ipm_cbor_reader_t *reader) {
+	if (reader == NULL) return IpmCborInvalidArgs;
+
+	ipm_cbor_reader_t tmp = *reader;
+	ipm_cbor_header_t out;
+
+	const ipm_cbor_error_t result = read_header(&tmp, &out);
+	if (result != IpmCborOk) return result;
+
+	if (out.major != 7 || out.additional != 22) return IpmCborInvalidTypes;
+
+	*reader = tmp;
+
+	return IpmCborOk;
+}
+
+ipm_cbor_error_t ipm_cbor_finish(const ipm_cbor_reader_t *reader) {
+	if (reader == NULL || reader->buf == NULL) return IpmCborInvalidArgs;
+
+	if (reader->len != reader->offset) return IpmCborInvalidLen;
+
+	return IpmCborOk;
+}
+
 static ipm_cbor_error_t read_byte(ipm_cbor_reader_t *reader, uint8_t *out) {
 	if (reader == NULL || reader->buf == NULL || out == NULL)
 		return IpmCborInvalidArgs;
