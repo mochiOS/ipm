@@ -32,7 +32,36 @@ static void test_status_payload(void) {
 	Assert(ipm_cbor_finish(&reader) == IpmCborOk);
 }
 
+static void test_invalid_uint(void) {
+	const struct {
+		uint8_t buf[3];
+		size_t len;
+		ipm_cbor_error_t expected;
+	} cases[] = {
+		{{0x18},	     1, IpmCborInvalidLen  },
+		{{0x18, 0x17},	     2, IpmCborInvalidByte },
+		{{0x19, 0x00, 0xff}, 3, IpmCborInvalidByte },
+		{{0x1c},	     1, IpmCborInvalidByte },
+		{{0x1f},	     1, IpmCborInvalidByte },
+		{{0x82},	     1, IpmCborInvalidTypes}
+	};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		ipm_cbor_reader_t reader = {
+			.buf = cases[i].buf, .len = cases[i].len, .offset = 0};
+
+		uint64_t value = 123;
+
+		Assert(ipm_cbor_read_uint(&reader, &value) ==
+		       cases[i].expected);
+
+		Assert(reader.offset == 0);
+		Assert(value == 123);
+	}
+}
+
 int main(void) {
 	RunTest(test_status_payload);
+	RunTest(test_invalid_uint);
 	return ipm_test_end();
 }
