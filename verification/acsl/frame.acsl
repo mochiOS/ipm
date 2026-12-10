@@ -1,5 +1,25 @@
 module frame:
 
+logic integer le16{L}(uint8_t *p) =
+    p[0] + 256 * p[1];
+
+logic integer le32{L}(uint8_t *p) =
+    le16{L}(p) + 65536 * le16{L}(p + 2);
+
+logic integer le64{L}(uint8_t *p) =
+    le32{L}(p) + 4294967296 * le32{L}(p + 4);
+
+predicate valid_frame{L}(uint8_t *buf, integer len) =
+    buf[0] == 'E' &&
+    buf[1] == 'A' &&
+    (buf[2] == '0' || buf[2] == 'P') &&
+    buf[3] == '1' &&
+    le16{L}(buf + 4) == 1 &&
+    le16{L}(buf + 6) == 0 &&
+    le16{L}(buf + 10) == 0 &&
+    le32{L}(buf + 12) == len - 24 &&
+    le64{L}(buf + 16) != 0;
+
 function verify_headers:
     contract:
         requires \valid_read(out);
@@ -19,3 +39,79 @@ function verify_headers:
              out->magic[2] == 'P') &&
             out->magic[3] == '1'
         );
+
+function ipm_decode_frame_header:
+    contract:
+        requires
+            (buf != \null && out != \null && len >= 24)
+            ==> (
+                \valid_read(buf + (0 .. 23)) &&
+                \valid(out) &&
+                \separated(out, buf + (0 .. 23))
+            );
+
+        behavior invalid_argument:
+            assumes buf == \null || out == \null;
+
+            assigns \nothing;
+
+            ensures \result == IpmFrameInvalidArgument;
+
+        behavior truncated:
+            assumes buf != \null && out != \null;
+            assumes len < 24;
+
+            assigns \nothing;
+
+            ensures \result == IpmFrameTruncated;
+
+        behavior rejected_header:
+            assumes buf != \null && out != \null &&
+                len >= 24 && !valid_frame(buf, len);
+
+            assigns \nothing;
+
+            ensures \result != IpmFrameOk;
+
+        behavior accepted_header:
+            assumes buf != \null && out != \null &&
+                len >= 24 && valid_frame(buf, len);
+
+            assigns *out;
+
+            ensures \result == IpmFrameOk;
+
+            ensures \forall integer k;
+                0 <= k < 4 ==>
+                    out->magic[k] == \old(buf[k]);
+
+            ensures out->major ==
+                \old(le16(buf + 4));
+
+            ensures out->minor ==
+                \old(le16(buf + 6));
+
+            ensures out->kind ==
+                \old(le16(buf + 8));
+
+            ensures out->flags ==
+                \old(le16(buf + 10));
+
+            ensures out->payload_len ==
+                \old(le32(buf + 12));
+
+            ensures out->sequence ==
+                \old(le64(buf + 16));
+
+        complete behaviors;
+        disjoint behaviors;
+
+    at loop 1:
+        loop invariant 0 <= i <= 4;
+
+        loop invariant \forall integer k;
+            0 <= k < i ==> header.magic[k] == buf[k];
+
+        loop assigns i, header.magic[0 .. 3];
+
+        loop variant 4 - i;
