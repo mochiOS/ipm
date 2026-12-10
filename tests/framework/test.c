@@ -22,10 +22,10 @@ void ipm_test_run(const ipm_test_fn_t fn, const char *name) {
 
 	if (before == failed_asserts) {
 		passed_tests++;
-		printf(Green "[Pass]" Reset " %s\n", name);
+		fprintf(stderr, Green "[Pass]" Reset " %s\n", name);
 	} else {
 		failed_tests++;
-		printf(Red "[Fail]" Reset " %s\n", name);
+		fprintf(stderr, Red "[Fail]" Reset " %s\n", name);
 	}
 }
 
