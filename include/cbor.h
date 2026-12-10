@@ -22,6 +22,7 @@ typedef enum {
 	IpmCborInvalidArgs = 1,
 	IpmCborInvalidLen = 2,
 	IpmCborInvalidByte = 3,
+	IpmCborInvalidTypes = 4,
 } ipm_cbor_error_t;
 
 ipm_cbor_error_t ipm_cbor_read_uint(ipm_cbor_reader_t *reader, uint64_t *out);

@@ -13,6 +13,28 @@ static ipm_cbor_error_t read_header(ipm_cbor_reader_t *reader,
 static ipm_cbor_error_t
 read_argument(ipm_cbor_reader_t *reader, uint8_t additional, uint64_t *out);
 
+ipm_cbor_error_t ipm_cbor_read_uint(ipm_cbor_reader_t *reader, uint64_t *out) {
+	if (reader == NULL || out == NULL) return IpmCborInvalidArgs;
+
+	ipm_cbor_reader_t a = *reader;
+	ipm_cbor_header_t header;
+
+	const ipm_cbor_error_t header_result = read_header(&a, &header);
+	if (header_result != IpmCborOk) return header_result;
+
+	if (header.major != 0) return IpmCborInvalidTypes;
+
+	uint64_t val;
+	const ipm_cbor_error_t arg_result =
+		read_argument(&a, header.additional, &val);
+	if (arg_result != IpmCborOk) return arg_result;
+
+	*reader = a;
+	*out = val;
+
+	return IpmCborOk;
+}
+
 static ipm_cbor_error_t read_byte(ipm_cbor_reader_t *reader, uint8_t *out) {
 	if (reader == NULL || reader->buf == NULL || out == NULL)
 		return IpmCborInvalidArgs;
@@ -31,8 +53,8 @@ static ipm_cbor_error_t read_header(ipm_cbor_reader_t *reader,
 
 	uint8_t byte = 0;
 
-	if (read_byte(reader, &byte) != IpmCborOk)
-		return read_byte(reader, &byte);
+	const ipm_cbor_error_t result = read_byte(reader, &byte);
+	if (result != IpmCborOk) return result;
 
 	out->major = byte / 32;
 	out->additional = byte % 32;
