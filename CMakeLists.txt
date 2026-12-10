@@ -6,23 +6,16 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-add_executable(ipm_host
-        src/main.c
-        src/main.c
-        include/abi/frame.h
-        include/static.h
-        include/ea01.h
-        include/eap1.h
-        include/endian.h
+add_library(ipm_core STATIC
         src/endian.c
         src/abi/frame.c
 )
 
-target_include_directories(ipm_host PRIVATE
+target_include_directories(ipm_core PUBLIC
         include
 )
 
-target_compile_options(ipm_host PRIVATE
+target_compile_options(ipm_core PUBLIC
         -Wall
         -Wextra
         -Wpedantic
@@ -30,22 +23,20 @@ target_compile_options(ipm_host PRIVATE
         -Wshadow
 )
 
-add_executable(ipm_frame_test
-        tests/frame_test.c
-        src/abi/frame.c
-        src/endian.c
-        tests/framework/test.c
-        tests/framework/test.h
-        tests/endian_test.c
-)
-
-target_include_directories(ipm_frame_test PRIVATE
-        include
-)
-
-add_test(
-        NAME frame_test
-        COMMAND ipm_frame_test
-)
-
 enable_testing()
+
+foreach (test_name IN ITEMS endian frame)
+    add_executable(ipm_${test_name}_test
+            tests/${test_name}_test.c
+            tests/framework/test.c
+    )
+
+    target_link_libraries(ipm_${test_name}_test PRIVATE
+            ipm_core
+    )
+
+    add_test(
+            NAME ${test_name}_test
+            COMMAND ipm_${test_name}_test
+    )
+endforeach ()
