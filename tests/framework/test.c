@@ -30,7 +30,7 @@ void ipm_test_run(const ipm_test_fn_t fn, const char *name) {
 }
 
 int ipm_test_end(void) {
-	fprintf(stderr, Green "Test results:\n" Reset);
+	fprintf(stderr, Blue "Test results:\n" Reset);
 	fprintf(stderr, "\tTotal: %lu\n", passed_tests + failed_tests);
 	fprintf(stderr, "\tPass:  %lu\n", passed_tests);
 	fprintf(stderr, "\tFail:  %lu\n", failed_tests);
