@@ -6,12 +6,15 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-add_library(ipm_core STATIC
+set(IPM_CORE_SOURCES
         src/endian.c
         src/abi/frame.c
         src/abi/message.c
         src/cbor.c
+        src/eap1_status.c
 )
+
+add_library(ipm_core STATIC ${IPM_CORE_SOURCES})
 
 target_include_directories(ipm_core PUBLIC
         include
@@ -27,7 +30,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian frame cbor message)
+foreach (test_name IN ITEMS endian frame cbor message eap1_status)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
@@ -42,3 +45,34 @@ foreach (test_name IN ITEMS endian frame cbor message)
             COMMAND ipm_${test_name}_test
     )
 endforeach ()
+
+option(IPM_BUILD_MBOOT_STATUS_GUESTS "Build the freestanding x86-64 mBoot STATUS fixtures" OFF)
+if (IPM_BUILD_MBOOT_STATUS_GUESTS)
+    foreach (domain IN ITEMS 1 3 4)
+        set(target ipm_status_guest_${domain})
+        add_executable(${target} tests/mboot_status_guest.c)
+        target_include_directories(${target} PRIVATE include)
+        target_compile_definitions(${target} PRIVATE IPM_MBOOT_DOMAIN=${domain})
+        target_compile_options(${target} PRIVATE
+                -Wall -Wextra -Werror
+                "$<$<C_COMPILER_ID:Clang>:-Wno-error=newline-eof>"
+                -O2 -fno-builtin -ffreestanding -fno-pie
+                -mno-red-zone -mgeneral-regs-only -fno-stack-protector)
+        target_link_options(${target} PRIVATE
+                -no-pie -static -nostdlib -Wl,--build-id=none
+                "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/tests/mboot_status.ld")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/mboot_status.ld")
+        if (domain EQUAL 4)
+            target_sources(${target} PRIVATE ${IPM_CORE_SOURCES})
+            set(name IPM)
+        elseif (domain EQUAL 1)
+            set(name SYSTEM)
+        else ()
+            set(name APP)
+        endif ()
+        set_target_properties(${target} PROPERTIES OUTPUT_NAME "${name}" SUFFIX ".ELF")
+    endforeach ()
+    add_custom_target(ipm_mboot_status_guests
+            DEPENDS ipm_status_guest_1 ipm_status_guest_3 ipm_status_guest_4)
+endif ()
