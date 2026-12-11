@@ -18,6 +18,11 @@ typedef struct ipm_cbor_header {
 	uint8_t additional;
 } ipm_cbor_header_t;
 
+typedef struct ipm_cbor_span {
+	const uint8_t *data;
+	size_t len;
+} ipm_cbor_span_t;
+
 typedef enum {
 	IpmCborOk = 0,
 	IpmCborInvalidArgs = 1,
@@ -33,5 +38,10 @@ ipm_cbor_error_t ipm_cbor_read_null(ipm_cbor_reader_t *reader);
 ipm_cbor_error_t ipm_cbor_finish(const ipm_cbor_reader_t *reader);
 ipm_cbor_error_t ipm_cbor_read_bool(ipm_cbor_reader_t *reader, int *out);
 ipm_cbor_error_t ipm_cbor_read_int(ipm_cbor_reader_t *reader, int64_t *out);
+ipm_cbor_error_t ipm_cbor_read_bytes(ipm_cbor_reader_t *reader,
+				   ipm_cbor_span_t *out);
+ipm_cbor_error_t ipm_cbor_read_text(ipm_cbor_reader_t *reader,
+				  ipm_cbor_span_t *out);
+ipm_cbor_error_t ipm_cbor_skip_value(ipm_cbor_reader_t *reader);
 
 #endif // IPM_CBOR_H

@@ -220,6 +220,66 @@ static void test_scalar_null_arguments(void) {
 	Assert(invalid_reader.offset == 0);
 }
 
+static void test_read_strings(void) {
+	const uint8_t buf[] = {0x42, 0xff, 0x00,
+			       0x66, 0xc2, 0xa2, 0xf4, 0x8f, 0xbf, 0xbf};
+	ipm_cbor_reader_t reader = {.buf = buf, .len = sizeof(buf)};
+	ipm_cbor_span_t value = {0};
+	Assert(ipm_cbor_read_bytes(&reader, &value) == IpmCborOk);
+	Assert(value.data == buf + 1 && value.len == 2);
+	Assert(ipm_cbor_read_text(&reader, &value) == IpmCborOk);
+	Assert(value.data == buf + 4 && value.len == 6);
+	Assert(ipm_cbor_finish(&reader) == IpmCborOk);
+}
+
+static void test_invalid_strings(void) {
+	const struct {
+		uint8_t buf[5];
+		size_t len;
+		ipm_cbor_error_t expected;
+	} cases[] = {
+		{{0x62, 0xc0, 0xaf}, 3, IpmCborInvalidByte},
+		{{0x63, 0xed, 0xa0, 0x80}, 4, IpmCborInvalidByte},
+		{{0x64, 0xf4, 0x90, 0x80, 0x80}, 5, IpmCborInvalidByte},
+		{{0x61, 0xc2}, 2, IpmCborInvalidByte},
+		{{0x62, 0xc2}, 2, IpmCborInvalidLen},
+		{{0x78, 0x01, 'x'}, 3, IpmCborInvalidByte},
+		{{0x7f}, 1, IpmCborInvalidByte},
+	};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		ipm_cbor_reader_t reader = {.buf = cases[i].buf, .len = cases[i].len};
+		ipm_cbor_span_t value = {NULL, 17};
+		Assert(ipm_cbor_read_text(&reader, &value) == cases[i].expected);
+		Assert(reader.offset == 0 && value.data == NULL && value.len == 17);
+	}
+}
+
+static void test_skip_value(void) {
+	const uint8_t buf[] = {0x82, 0x81, 0x21, 0xf5, 0x04};
+	ipm_cbor_reader_t reader = {.buf = buf, .len = sizeof(buf)};
+	Assert(ipm_cbor_skip_value(&reader) == IpmCborOk);
+	Assert(reader.offset == 4);
+	Assert(ipm_cbor_finish(&reader) == IpmCborInvalidLen);
+
+	uint8_t nested[34];
+	for (size_t i = 0; i < 33; i++) nested[i] = 0x81;
+	nested[33] = 0xf6;
+	reader = (ipm_cbor_reader_t){.buf = nested + 1, .len = 33};
+	Assert(ipm_cbor_skip_value(&reader) == IpmCborOk);
+	Assert(ipm_cbor_finish(&reader) == IpmCborOk);
+	reader = (ipm_cbor_reader_t){.buf = nested, .len = sizeof(nested)};
+	Assert(ipm_cbor_skip_value(&reader) == IpmCborInvalidLen);
+	Assert(reader.offset == 0);
+
+	const uint8_t rejected[] = {0xa0, 0xc0, 0xf9, 0x9f, 0x82};
+	for (size_t i = 0; i < sizeof(rejected); i++) {
+		reader = (ipm_cbor_reader_t){.buf = rejected + i, .len = 1};
+		Assert(ipm_cbor_skip_value(&reader) != IpmCborOk);
+		Assert(reader.offset == 0);
+	}
+}
+
 int main(void) {
 	RunTest(test_status_payload);
 	RunTest(test_invalid_uint);
@@ -228,6 +288,9 @@ int main(void) {
 	RunTest(test_read_bool);
 	RunTest(test_read_int);
 	RunTest(test_scalar_null_arguments);
+	RunTest(test_read_strings);
+	RunTest(test_invalid_strings);
+	RunTest(test_skip_value);
 
 	return ipm_test_end();
 }
