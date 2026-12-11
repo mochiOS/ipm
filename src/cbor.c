@@ -4,7 +4,7 @@
  */
 
 #include "cbor.h"
-
+#include "endian.h"
 #include <stdint.h>
 
 static ipm_cbor_error_t read_byte(ipm_cbor_reader_t *reader, uint8_t *out);
@@ -125,54 +125,45 @@ static ipm_cbor_error_t read_argument(ipm_cbor_reader_t *reader,
 	const size_t pos = reader->offset;
 	const size_t remaining = reader->len - pos;
 
-	const uint8_t *p;
-	uint64_t value;
-	uint64_t minimum;
 	size_t count;
+	uint64_t minimum;
+	uint64_t value;
 
 	switch (additional) {
 	case 24:
-		if (remaining < 1) return IpmCborInvalidLen;
-
 		count = 1;
 		minimum = 24;
+
+		if (remaining < count) return IpmCborInvalidLen;
+
 		value = reader->buf[pos];
 		break;
 
 	case 25:
-		if (remaining < 2) return IpmCborInvalidLen;
-
 		count = 2;
-		minimum = 256;
-		p = reader->buf + pos;
+		minimum = (uint64_t)UINT8_MAX + 1;
 
-		value = UINT64_C(256) * p[0] + p[1];
+		if (remaining < count) return IpmCborInvalidLen;
+
+		value = ipm_read_be16(reader->buf + pos);
 		break;
 
 	case 26:
-		if (remaining < 4) return IpmCborInvalidLen;
-
 		count = 4;
-		minimum = 65536;
-		p = reader->buf + pos;
+		minimum = (uint64_t)UINT16_MAX + 1;
 
-		value = UINT64_C(16777216) * p[0] + UINT64_C(65536) * p[1] +
-			UINT64_C(256) * p[2] + p[3];
+		if (remaining < count) return IpmCborInvalidLen;
+
+		value = ipm_read_be32(reader->buf + pos);
 		break;
 
 	case 27:
-		if (remaining < 8) return IpmCborInvalidLen;
-
 		count = 8;
-		minimum = UINT64_C(4294967296);
-		p = reader->buf + pos;
+		minimum = (uint64_t)UINT32_MAX + 1;
 
-		value = UINT64_C(72057594037927936) * p[0] +
-			UINT64_C(281474976710656) * p[1] +
-			UINT64_C(1099511627776) * p[2] +
-			UINT64_C(4294967296) * p[3] +
-			UINT64_C(16777216) * p[4] + UINT64_C(65536) * p[5] +
-			UINT64_C(256) * p[6] + p[7];
+		if (remaining < count) return IpmCborInvalidLen;
+
+		value = ipm_read_be64(reader->buf + pos);
 		break;
 
 	default: return IpmCborInvalidByte;

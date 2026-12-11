@@ -4,7 +4,8 @@ function ipm_read_le16:
     contract:
         requires \valid_read(buf + (0 .. 1));
         assigns \nothing;
-        ensures \result == buf[0] + 256 * buf[1];
+        ensures \result ==
+            buf[0] + 256 * buf[1];
 
 function ipm_read_le32:
     contract:
@@ -29,3 +30,34 @@ function ipm_read_le64:
             1099511627776 * buf[5] +
             281474976710656 * buf[6] +
             72057594037927936 * buf[7];
+
+function ipm_read_be16:
+    contract:
+        requires \valid_read(buf + (0 .. 1));
+        assigns \nothing;
+        ensures \result ==
+            256 * buf[0] + buf[1];
+
+function ipm_read_be32:
+    contract:
+        requires \valid_read(buf + (0 .. 3));
+        assigns \nothing;
+        ensures \result ==
+            16777216 * buf[0] +
+            65536 * buf[1] +
+            256 * buf[2] +
+            buf[3];
+
+function ipm_read_be64:
+    contract:
+        requires \valid_read(buf + (0 .. 7));
+        assigns \nothing;
+        ensures \result ==
+            72057594037927936 * buf[0] +
+            281474976710656 * buf[1] +
+            1099511627776 * buf[2] +
+            4294967296 * buf[3] +
+            16777216 * buf[4] +
+            65536 * buf[5] +
+            256 * buf[6] +
+            buf[7];
