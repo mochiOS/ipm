@@ -96,7 +96,7 @@ static bool valid_controls(const ipm_ea01_controls_t *controls) {
 
 bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config) {
 	if (scope == NULL || config == NULL || !valid_ref(config->scope) ||
-	    !valid_ref(config->owner) || !valid_ref(config->endpoint) ||
+	    !valid_ref(config->owner) || !valid_ref(config->recipient) ||
 	    config->records == NULL || config->count == 0 ||
 	    config->envelopes == NULL || config->envelope_capacity < config->count ||
 	    config->issue == NULL || !valid_controls(&config->controls))
@@ -173,17 +173,17 @@ static bool acknowledge(ipm_ea01_scope_t *scope, uint64_t through) {
 }
 
 static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
-			ipm_ea01_ref_t sender, ipm_ea01_ref_t endpoint) {
+			ipm_ea01_source_t source) {
 	uint64_t mode;
 	uint64_t version;
 	ipm_ea01_ref_t recipient;
 	if (ipm_cbor_read_uint(reader, &mode) != IpmCborOk || mode != 0 ||
 	    ipm_cbor_read_text(reader, &submit->operation) != IpmCborOk ||
 	    ipm_cbor_read_uint(reader, &version) != IpmCborOk || version > UINT32_MAX ||
-	    !read_ref(reader, &submit->principal) || !same_ref(submit->principal, sender) ||
+	    !read_ref(reader, &submit->principal) || !same_ref(submit->principal, source.principal) ||
 	    !read_ref(reader, &submit->authority) ||
 	    ipm_cbor_read_null(reader) != IpmCborOk ||
-	    !read_ref(reader, &recipient) || !same_ref(recipient, endpoint))
+	    !read_ref(reader, &recipient) || !same_ref(recipient, source.reply_endpoint))
 		return false;
 
 	const size_t start = reader->offset;
@@ -218,10 +218,10 @@ static ipm_ea01_result_t normalize(ipm_ea01_result_t result) {
 
 static const ipm_ea01_record_t *submit_once(ipm_ea01_scope_t *scope,
 					   ipm_cbor_reader_t *reader,
-					   ipm_ea01_ref_t sender,
+					   ipm_ea01_source_t source,
 					   uint64_t serial) {
 	ipm_ea01_submit_t submit = {.serial = serial};
-	if (!read_submit(reader, &submit, sender, scope->config.endpoint))
+	if (!read_submit(reader, &submit, source))
 		return NULL;
 
 	size_t free_slot = scope->config.count;
@@ -252,7 +252,7 @@ static const ipm_ea01_record_t *submit_once(ipm_ea01_scope_t *scope,
 }
 
 size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
-		       ipm_ea01_ref_t sender,
+		       ipm_ea01_source_t source,
 		       const uint8_t *frame,
 		       size_t size,
 		       uint8_t *reply,
@@ -262,11 +262,14 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 	ipm_frame_header_t header;
 	if (ipm_decode_frame(IpmFrameEa01Request, frame, size, &header) != IpmFrameOk)
 		return 0;
+	if (!valid_ref(source.reply_endpoint)) return no_result(reply, header.sequence);
 	ipm_cbor_reader_t reader = {
 		.buf = frame + IpmFrameHeaderSize, .len = header.payload_len};
 	if (header.kind == IpmEa01ControlStop || header.kind == IpmEa01ControlStatus)
-		return receive_control(&scope->config.controls, sender, &header, &reader, reply);
-	if (!same_ref(sender, scope->config.owner)) return no_result(reply, header.sequence);
+		return receive_control(&scope->config.controls, source.principal, &header, &reader, reply);
+	if (!same_ref(source.principal, scope->config.owner) ||
+	    !same_ref(source.reply_endpoint, scope->config.recipient))
+		return no_result(reply, header.sequence);
 	if (header.kind != IpmEa01Submit && header.kind != IpmEa01Status &&
 	    header.kind != IpmEa01Ack)
 		return no_result(reply, header.sequence);
@@ -285,7 +288,7 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 
 	const ipm_ea01_record_t *record = NULL;
 	if (header.kind == IpmEa01Submit) {
-		record = submit_once(scope, &reader, sender, serial);
+		record = submit_once(scope, &reader, source, serial);
 	} else {
 		for (size_t i = 0; i < scope->config.count; i++) {
 			if (scope->config.records[i].serial == serial) {

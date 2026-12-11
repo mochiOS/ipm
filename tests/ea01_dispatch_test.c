@@ -11,9 +11,10 @@
 #include <string.h>
 
 static const ipm_ea01_ref_t owner = {1, 2};
+static const ipm_ea01_ref_t recipient = {17, 5};
 static const uint8_t submitted[] = {
 	0x8a, 0x82, 11, 2, 7, 0, 0x67, ':', ':', 'e', 'a', ':', ':', 'f',
-	1, 0x82, 1, 2, 0x82, 8, 1, 0xf6, 0x82, 4, 1, 0x80};
+	1, 0x82, 1, 2, 0x82, 8, 1, 0xf6, 0x82, 17, 5, 0x80};
 
 struct test_scope {
 	ipm_ea01_scope_t scope;
@@ -52,25 +53,31 @@ static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *submit) {
 static void bind(struct test_scope *test, ipm_ea01_result_t result) {
 	test->result = result;
 	const ipm_ea01_scope_config_t config = {
-		.scope = {11, 2}, .owner = {1, 2}, .endpoint = {4, 1},
+		.scope = {11, 2}, .owner = owner, .recipient = recipient,
 		.records = test->records, .count = 1, .envelopes = test->envelopes,
 		.envelope_capacity = sizeof(test->envelopes), .issue = issue, .context = test};
 	Assert(ipm_ea01_bind(&test->scope, &config));
 }
 
-static size_t send(struct test_scope *test, ipm_ea01_ref_t sender, uint16_t kind,
-		   uint64_t sequence, const uint8_t *payload, size_t size,
-		   uint8_t *reply) {
+static size_t send_from(struct test_scope *test, ipm_ea01_source_t source, uint16_t kind,
+			uint64_t sequence, const uint8_t *payload, size_t size,
+			uint8_t *reply) {
 	uint8_t frame[IpmFrameHeaderSize + 64];
 	ipm_write_frame_header(frame, '0', kind, (uint32_t)size, sequence);
 	memcpy(frame + IpmFrameHeaderSize, payload, size);
-	const size_t length = ipm_ea01_receive(&test->scope, sender, frame,
+	const size_t length = ipm_ea01_receive(&test->scope, source, frame,
 					      IpmFrameHeaderSize + size, reply,
 					      IpmEa01ReplyCapacity);
 	ipm_frame_header_t decoded;
 	Assert(ipm_decode_frame(IpmFrameEa01Reply, reply, length, &decoded) == IpmFrameOk);
 	Assert(decoded.sequence == sequence);
 	return length;
+}
+
+static size_t send(struct test_scope *test, ipm_ea01_ref_t sender, uint16_t kind,
+		   uint64_t sequence, const uint8_t *payload, size_t size, uint8_t *reply) {
+	return send_from(test, (ipm_ea01_source_t){sender, recipient}, kind, sequence,
+			 payload, size, reply);
 }
 
 static void test_retransmission_and_retirement(void) {
@@ -125,13 +132,35 @@ static void test_unknown_and_storage_exhaustion(void) {
 	Assert(reply[32] == IpmEa01IssuedUnknown && test.issues == 1);
 }
 
+static void test_reply_requires_the_bound_endpoint(void) {
+	struct test_scope test = {0};
+	bind(&test, (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone});
+	const ipm_ea01_source_t stale_endpoint = {owner, {17, 4}};
+	const uint8_t status[] = {0x83, 0x82, 11, 2, 7, 0xf4};
+	uint8_t reply[IpmEa01ReplyCapacity];
+
+	uint8_t changed[sizeof(submitted)];
+	memcpy(changed, submitted, sizeof(changed));
+	changed[sizeof(changed) - 2] = 4;
+	send(&test, owner, IpmEa01Submit, 1, changed, sizeof(changed), reply);
+	Assert(reply[25] == 1 && test.issues == 0);
+	send_from(&test, stale_endpoint, IpmEa01Submit, 2, submitted, sizeof(submitted), reply);
+	Assert(reply[25] == 1 && test.issues == 0);
+	send(&test, owner, IpmEa01Submit, 3, submitted, sizeof(submitted), reply);
+	Assert(reply[25] == 0 && test.issues == 1);
+	send_from(&test, stale_endpoint, IpmEa01Status, 4, status, sizeof(status), reply);
+	Assert(reply[25] == 1);
+	send(&test, owner, IpmEa01Status, 5, status, sizeof(status), reply);
+	Assert(reply[25] == 0 && test.issues == 1);
+}
+
 static void test_stop_uses_its_reserved_record(void) {
 	struct test_scope test = {
 		.result = {IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable}};
 	ipm_ea01_control_record_t record = {
 		.target = {5, 2}, .id = {19, 3}, .stopper = {8, 2}, .observer = {9, 2}};
 	const ipm_ea01_scope_config_t config = {
-		.scope = {11, 2}, .owner = {1, 2}, .endpoint = {4, 1},
+		.scope = {11, 2}, .owner = owner, .recipient = recipient,
 		.records = test.records, .count = 1, .envelopes = test.envelopes,
 		.envelope_capacity = sizeof(test.envelopes), .issue = issue, .context = &test,
 		.controls = {&record, 1, close_access, observe_access, &test}};
@@ -173,6 +202,7 @@ static void test_stop_uses_its_reserved_record(void) {
 int main(void) {
 	RunTest(test_retransmission_and_retirement);
 	RunTest(test_unknown_and_storage_exhaustion);
+	RunTest(test_reply_requires_the_bound_endpoint);
 	RunTest(test_stop_uses_its_reserved_record);
 	return ipm_test_end();
 }

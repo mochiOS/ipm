@@ -17,6 +17,11 @@ typedef struct ipm_ea01_ref {
 	uint64_t generation;
 } ipm_ea01_ref_t;
 
+typedef struct ipm_ea01_source {
+	ipm_ea01_ref_t principal;
+	ipm_ea01_ref_t reply_endpoint;
+} ipm_ea01_source_t;
+
 typedef struct ipm_ea01_submit {
 	uint64_t serial;
 	ipm_ea01_ref_t principal;
@@ -100,7 +105,7 @@ typedef struct ipm_ea01_controls {
 typedef struct ipm_ea01_scope_config {
 	ipm_ea01_ref_t scope;
 	ipm_ea01_ref_t owner;
-	ipm_ea01_ref_t endpoint;
+	ipm_ea01_ref_t recipient;
 	ipm_ea01_record_t *records;
 	size_t count;
 	uint8_t *envelopes;
@@ -119,9 +124,9 @@ typedef struct ipm_ea01_scope {
 /* One serialized receiver owns the protected record and envelope buffers. */
 bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config);
 
-/* Sender comes from the authenticated channel. Zero means no encoded reply. */
+/* The protected channel supplies the principal and the endpoint used for the reply. */
 size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
-		       ipm_ea01_ref_t sender,
+		       ipm_ea01_source_t source,
 		       const uint8_t *frame,
 		       size_t size,
 		       uint8_t *reply,

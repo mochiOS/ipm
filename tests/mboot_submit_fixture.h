@@ -102,7 +102,7 @@ static void test_submit(void) {
 		.target = {1, 1}, .id = {9, 1}, .stopper = {1, 1}, .observer = {1, 1}};
 	ipm_ea01_scope_t scope;
 	const ipm_ea01_scope_config_t config = {
-		.scope = {11, 1}, .owner = {1, 1}, .endpoint = {4, 1},
+		.scope = {11, 1}, .owner = {1, 1}, .recipient = {1, 1},
 		.records = records, .count = 1, .envelopes = requests,
 		.envelope_capacity = sizeof(requests), .issue = issue_mapping,
 		.context = &fixture,
@@ -126,7 +126,9 @@ static void test_submit(void) {
 						       ipm_read_le64(mailbox + 8)};
 			uint8_t frame[MailboxLimit];
 			memcpy(frame, mailbox + MailboxPrefix, (size_t)size);
-			const size_t reply = ipm_ea01_receive(&scope, sender, frame,
+			/* This manifest assigns each guest exactly one EA01 channel. */
+			const ipm_ea01_source_t source = {sender, sender};
+			const size_t reply = ipm_ea01_receive(&scope, source, frame,
 							     (size_t)size, mailbox, MailboxLimit);
 			if (reply == 0 || call(Send, port, reply) != 0) finish(4);
 		}
@@ -159,7 +161,7 @@ static void test_submit(void) {
 	uint8_t submit[] = {0x8a, 0x82, 11, 1, 7, 0, 0x6f,
 			    ':', ':', 'e', 'a', ':', ':', 't', 'e', 's', 't',
 			    ':', ':', 'm', 'a', 'p', 1, 0x82, 1, 1,
-			    0x82, 8, 1, 0xf6, 0x82, 4, 1, 0x80};
+			    0x82, 8, 1, 0xf6, 0x82, 1, 1, 0x80};
 	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
 	const uint8_t stop[] = {0x81, 0x82, 1, 1};
 #if IPM_MBOOT_DOMAIN == 1
@@ -173,19 +175,22 @@ static void test_submit(void) {
 	request(IpmEa01Submit, 1, submit, sizeof(submit), done, sizeof(done));
 	if (mapping_page != MappingWitness) finish(5);
 	request(IpmEa01Submit, 2, submit, sizeof(submit), done, sizeof(done));
-	submit[sizeof(submit) - 1] = 0xf6;
+	submit[sizeof(submit) - 3] = 4;
 	request(IpmEa01Submit, 3, submit, sizeof(submit), denied, sizeof(denied));
-	request(IpmEa01Status, 4, status, sizeof(status), done, sizeof(done));
+	submit[sizeof(submit) - 3] = 1;
+	submit[sizeof(submit) - 1] = 0xf6;
+	request(IpmEa01Submit, 4, submit, sizeof(submit), denied, sizeof(denied));
+	request(IpmEa01Status, 5, status, sizeof(status), done, sizeof(done));
 	report("EA01 SUBMIT: mapped page observed; replay and STATUS match\n");
 	submit[4] = 8;
-	request(IpmEa01Submit, 5, submit, sizeof(submit), denied, sizeof(denied));
-	request(IpmEa01ControlStatus, 6, control, sizeof(control), denied, sizeof(denied));
-	request(IpmEa01ControlStop, 7, stop, sizeof(stop), stopped, sizeof(stopped));
-	if (mapping_page != PrivateWitness) finish(6);
+	request(IpmEa01Submit, 6, submit, sizeof(submit), denied, sizeof(denied));
+	request(IpmEa01ControlStatus, 7, control, sizeof(control), denied, sizeof(denied));
 	request(IpmEa01ControlStop, 8, stop, sizeof(stop), stopped, sizeof(stopped));
-	request(IpmEa01Ack, 9, ack, sizeof(ack), retired, sizeof(retired));
-	request(IpmEa01Status, 10, status, sizeof(status), denied, sizeof(denied));
-	request(IpmEa01ControlStatus, 11, control, sizeof(control), stopped, sizeof(stopped));
+	if (mapping_page != PrivateWitness) finish(6);
+	request(IpmEa01ControlStop, 9, stop, sizeof(stop), stopped, sizeof(stopped));
+	request(IpmEa01Ack, 10, ack, sizeof(ack), retired, sizeof(retired));
+	request(IpmEa01Status, 11, status, sizeof(status), denied, sizeof(denied));
+	request(IpmEa01ControlStatus, 12, control, sizeof(control), stopped, sizeof(stopped));
 	report("EA01 CONTROL: old mapping revoked despite full ledger; ACK preserved stop record\n");
 #else
 	request(IpmEa01Submit, 1, submit, sizeof(submit), denied, sizeof(denied));
