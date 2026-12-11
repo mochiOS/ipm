@@ -122,49 +122,65 @@ static ipm_cbor_error_t read_argument(ipm_cbor_reader_t *reader,
 		return IpmCborOk;
 	}
 
-	size_t count;
+	const size_t pos = reader->offset;
+	const size_t remaining = reader->len - pos;
+
+	const uint8_t *p;
+	uint64_t value;
 	uint64_t minimum;
+	size_t count;
 
 	switch (additional) {
 	case 24:
+		if (remaining < 1) return IpmCborInvalidLen;
+
 		count = 1;
 		minimum = 24;
+		value = reader->buf[pos];
 		break;
 
 	case 25:
+		if (remaining < 2) return IpmCborInvalidLen;
+
 		count = 2;
 		minimum = 256;
+		p = reader->buf + pos;
+
+		value = UINT64_C(256) * p[0] + p[1];
 		break;
 
 	case 26:
+		if (remaining < 4) return IpmCborInvalidLen;
+
 		count = 4;
 		minimum = 65536;
+		p = reader->buf + pos;
+
+		value = UINT64_C(16777216) * p[0] + UINT64_C(65536) * p[1] +
+			UINT64_C(256) * p[2] + p[3];
 		break;
 
 	case 27:
+		if (remaining < 8) return IpmCborInvalidLen;
+
 		count = 8;
 		minimum = UINT64_C(4294967296);
+		p = reader->buf + pos;
+
+		value = UINT64_C(72057594037927936) * p[0] +
+			UINT64_C(281474976710656) * p[1] +
+			UINT64_C(1099511627776) * p[2] +
+			UINT64_C(4294967296) * p[3] +
+			UINT64_C(16777216) * p[4] + UINT64_C(65536) * p[5] +
+			UINT64_C(256) * p[6] + p[7];
 		break;
 
 	default: return IpmCborInvalidByte;
 	}
 
-	ipm_cbor_reader_t temp = *reader;
-	uint64_t value = 0;
-
-	for (size_t i = 0; i < count; i++) {
-		uint8_t byte;
-
-		const ipm_cbor_error_t result = read_byte(&temp, &byte);
-
-		if (result != IpmCborOk) return result;
-
-		value = value * 256 + byte;
-	}
-
 	if (value < minimum) return IpmCborInvalidByte;
 
-	*reader = temp;
+	reader->offset = pos + count;
 	*out = value;
 
 	return IpmCborOk;
