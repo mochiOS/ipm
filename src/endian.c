@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-#include "endian.h"
+#include "ipm_endian.h"
 #include <stdint.h>
 
 uint16_t ipm_read_le16(const uint8_t *buf) {

@@ -4,7 +4,7 @@
  */
 
 #include "cbor.h"
-#include "endian.h"
+#include "ipm_endian.h"
 #include <stdint.h>
 
 static ipm_cbor_error_t read_byte(ipm_cbor_reader_t *reader, uint8_t *out);

@@ -4,7 +4,7 @@
  */
 
 #include "abi/frame.h"
-#include "endian.h"
+#include "ipm_endian.h"
 
 static ipm_frame_error_t verify_headers(const ipm_frame_header_t *out,
 					size_t len);
