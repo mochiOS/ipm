@@ -147,7 +147,10 @@ static ipm_cbor_error_t read_byte(ipm_cbor_reader_t *reader, uint8_t *out) {
 
 static ipm_cbor_error_t read_header(ipm_cbor_reader_t *reader,
 				    ipm_cbor_header_t *out) {
-	if (out == NULL) return IpmCborInvalidArgs;
+	if (reader == NULL || reader->buf == NULL || out == NULL)
+		return IpmCborInvalidArgs;
+
+	if (reader->offset >= reader->len) return IpmCborInvalidLen;
 
 	uint8_t byte = 0;
 
