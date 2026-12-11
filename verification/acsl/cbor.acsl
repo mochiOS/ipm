@@ -1,19 +1,137 @@
+
 module cbor:
+
+logic integer cbor_width(integer a) =
+    a == 24 ? 1 :
+    a == 25 ? 2 :
+    a == 26 ? 4 :
+    a == 27 ? 8 : 0;
+
+logic integer cbor_minimum(integer a) =
+    a == 24 ? 24 :
+    a == 25 ? 256 :
+    a == 26 ? 65536 :
+    a == 27 ? 4294967296 : 0;
+
+logic integer cbor_maximum(integer n) =
+    n == 0 ? 0 :
+    n == 1 ? 255 :
+    n == 2 ? 65535 :
+    n == 3 ? 16777215 :
+    n == 4 ? 4294967295 :
+    n == 5 ? 1099511627775 :
+    n == 6 ? 281474976710655 :
+    n == 7 ? 72057594037927935 :
+    18446744073709551615;
+
+logic integer cbor_be{L}(uint8_t *p, integer n) =
+    (n >= 1 ? p[n - 1] : 0) +
+    (n >= 2 ? 256 * p[n - 2] : 0) +
+    (n >= 3 ? 65536 * p[n - 3] : 0) +
+    (n >= 4 ? 16777216 * p[n - 4] : 0) +
+    (n >= 5 ? 4294967296 * p[n - 5] : 0) +
+    (n >= 6 ? 1099511627776 * p[n - 6] : 0) +
+    (n >= 7 ? 281474976710656 * p[n - 7] : 0) +
+    (n >= 8 ? 72057594037927936 * p[n - 8] : 0);
+
+logic integer cbor_argument_value{L}(
+    uint8_t *p, integer a
+) =
+    a < 24 ? a :
+    cbor_be{L}(p, cbor_width(a));
+
+logic integer cbor_argument_status{L}(
+    uint8_t *p, integer remaining, integer a
+) =
+    a < 24 ? IpmCborOk :
+    a > 27 ? IpmCborInvalidByte :
+    remaining < cbor_width(a) ? IpmCborInvalidLen :
+    cbor_be{L}(p, cbor_width(a)) < cbor_minimum(a)
+        ? IpmCborInvalidByte :
+    IpmCborOk;
+
+predicate cbor_reader_memory{L}(
+    ipm_cbor_reader_t *r
+) =
+    \valid(r) &&
+    (
+        r->buf == \null ||
+        (
+            \valid_read(r->buf + (0 .. r->len - 1)) &&
+            \separated(r, r->buf + (0 .. r->len - 1))
+        )
+    );
+
+predicate cbor_output_memory{L}(
+    ipm_cbor_reader_t *r, uint64_t *p
+) =
+    \valid(p) &&
+    (
+        r == \null ||
+        (
+            \separated(r, p) &&
+            (
+                r->buf == \null ||
+                \separated(
+                    p, r->buf + (0 .. r->len - 1)
+                )
+            )
+        )
+    );
+
+logic integer cbor_item_status{L}(
+    ipm_cbor_reader_t *r, integer major
+) =
+    r->offset >= r->len ? IpmCborInvalidLen :
+    r->buf[r->offset] / 32 != major
+        ? IpmCborInvalidTypes :
+    cbor_argument_status{L}(
+        r->buf + r->offset + 1,
+        r->len - r->offset - 1,
+        r->buf[r->offset] % 32
+    );
+
+logic integer cbor_item_value{L}(
+    ipm_cbor_reader_t *r
+) =
+    cbor_argument_value{L}(
+        r->buf + r->offset + 1,
+        r->buf[r->offset] % 32
+    );
+
+logic integer cbor_item_size{L}(
+    ipm_cbor_reader_t *r
+) =
+    1 + cbor_width(r->buf[r->offset] % 32);
+
+logic integer cbor_null_status{L}(
+    ipm_cbor_reader_t *r
+) =
+    r->offset >= r->len ? IpmCborInvalidLen :
+    r->buf[r->offset] != 246 ? IpmCborInvalidTypes :
+    IpmCborOk;
+
 
 function read_byte:
     contract:
-        requires reader != \null ==> \valid(reader);
+        requires reader_valid:
+            reader != \null ==> \valid(reader);
 
-        requires
-            (reader != \null &&
-             reader->buf != \null &&
-             out != \null &&
-             reader->offset < reader->len)
+        requires byte_memory:
+            (
+                reader != \null &&
+                reader->buf != \null &&
+                out != \null &&
+                reader->offset < reader->len
+            )
             ==> (
                 \valid(out) &&
                 \valid_read(reader->buf + reader->offset) &&
-                \separated(reader, out,
-                           reader->buf + reader->offset)
+                \separated(
+                    reader,
+                    out,
+                    reader->buf + reader->offset
+                )
             );
 
         behavior invalid_argument:
@@ -50,70 +168,434 @@ function read_byte:
             ensures *out ==
                 \old(reader->buf[reader->offset]);
 
+            ensures reader->buf ==
+                \old(reader->buf);
+
+            ensures reader->len ==
+                \old(reader->len);
+
             ensures reader->offset ==
                 \old(reader->offset) + 1;
+
+            ensures reader->offset <= reader->len;
 
         complete behaviors;
         disjoint behaviors;
 
-        function read_header:
-            contract:
-                requires reader != \null ==> \valid(reader);
 
-                requires
-                    (reader != \null &&
-                     reader->buf != \null &&
-                     out != \null &&
-                     reader->offset < reader->len)
-                    ==> (
-                        \valid(out) &&
-                        \valid_read(reader->buf + reader->offset) &&
-                        \separated(reader, out,
-                                   reader->buf + reader->offset)
-                    );
+function read_header:
+    contract:
+        requires reader_memory:
+            reader != \null ==>
+                cbor_reader_memory(reader);
 
-                behavior invalid_argument:
-                    assumes reader == \null ||
-                            out == \null ||
-                            reader->buf == \null;
+        requires header_memory:
+            (
+                reader != \null &&
+                reader->buf != \null &&
+                out != \null &&
+                reader->offset < reader->len
+            )
+            ==> (
+                \valid(out) &&
+                \separated(
+                    reader,
+                    out,
+                    reader->buf + (0 .. reader->len - 1)
+                )
+            );
 
-                    assigns \nothing;
+        behavior invalid_argument:
+            assumes reader == \null ||
+                    out == \null ||
+                    reader->buf == \null;
 
-                    ensures \result == IpmCborInvalidArgs;
+            assigns \nothing;
 
-                behavior invalid_length:
-                    assumes reader != \null &&
-                            reader->buf != \null &&
-                            out != \null;
+            ensures \result == IpmCborInvalidArgs;
 
-                    assumes reader->offset >= reader->len;
+        behavior invalid_length:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    out != \null;
 
-                    assigns \nothing;
+            assumes reader->offset >= reader->len;
 
-                    ensures \result == IpmCborInvalidLen;
+            assigns \nothing;
 
-                behavior success:
-                    assumes reader != \null &&
-                            reader->buf != \null &&
-                            out != \null;
+            ensures \result == IpmCborInvalidLen;
 
-                    assumes reader->offset < reader->len;
+        behavior success:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    out != \null;
 
-                    assigns reader->offset, *out;
+            assumes reader->offset < reader->len;
 
-                    ensures \result == IpmCborOk;
+            assigns reader->offset, *out;
 
-                    ensures out->major ==
-                        \old(reader->buf[reader->offset]) / 32;
+            ensures \result == IpmCborOk;
 
-                    ensures out->additional ==
-                        \old(reader->buf[reader->offset]) % 32;
+            ensures out->major ==
+                \old(reader->buf[reader->offset]) / 32;
 
-                    ensures 0 <= out->major <= 7;
-                    ensures 0 <= out->additional <= 31;
+            ensures out->additional ==
+                \old(reader->buf[reader->offset]) % 32;
 
-                    ensures reader->offset ==
-                        \old(reader->offset) + 1;
+            ensures 0 <= out->major <= 7;
+            ensures 0 <= out->additional <= 31;
 
-                complete behaviors;
-                disjoint behaviors;
+            ensures reader->buf ==
+                \old(reader->buf);
+
+            ensures reader->len ==
+                \old(reader->len);
+
+            ensures reader->offset ==
+                \old(reader->offset) + 1;
+
+            ensures reader->offset <= reader->len;
+
+            ensures cbor_reader_memory(reader);
+
+        complete behaviors;
+        disjoint behaviors;
+
+
+function read_argument:
+    contract:
+        requires reader_memory:
+            reader != \null ==>
+                cbor_reader_memory(reader);
+
+        requires output_memory:
+            out != \null ==>
+                cbor_output_memory(reader, out);
+
+        behavior invalid_argument:
+            assumes reader == \null ||
+                    out == \null ||
+                    reader->buf == \null;
+
+            assigns \nothing;
+
+            ensures \result == IpmCborInvalidArgs;
+
+        behavior invalid_offset:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    out != \null;
+
+            assumes reader->offset > reader->len;
+
+            assigns \nothing;
+
+            ensures \result == IpmCborInvalidLen;
+
+        behavior rejected:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    out != \null;
+
+            assumes reader->offset <= reader->len;
+
+            assumes cbor_argument_status(
+                reader->buf + reader->offset,
+                reader->len - reader->offset,
+                additional
+            ) != IpmCborOk;
+
+            assigns \nothing;
+
+            ensures \result == \old(
+                cbor_argument_status(
+                    reader->buf + reader->offset,
+                    reader->len - reader->offset,
+                    additional
+                )
+            );
+
+        behavior success:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    out != \null;
+
+            assumes reader->offset <= reader->len;
+
+            assumes cbor_argument_status(
+                reader->buf + reader->offset,
+                reader->len - reader->offset,
+                additional
+            ) == IpmCborOk;
+
+            assigns *reader, *out;
+
+            ensures \result == IpmCborOk;
+
+            ensures *out == \old(
+                cbor_argument_value(
+                    reader->buf + reader->offset,
+                    additional
+                )
+            );
+
+            ensures reader->buf ==
+                \old(reader->buf);
+
+            ensures reader->len ==
+                \old(reader->len);
+
+            ensures reader->offset ==
+                \old(reader->offset) +
+                cbor_width(additional);
+
+            ensures reader->offset <= reader->len;
+
+        complete behaviors;
+        disjoint behaviors;
+
+    at loop 1:
+        loop invariant index_bounds:
+            0 <= i <= count <= 8;
+
+        loop invariant argument_bounds:
+            24 <= additional <= 27;
+
+        loop invariant argument_width:
+            count == cbor_width(additional);
+
+        loop invariant minimum_value:
+            minimum == cbor_minimum(additional);
+
+        loop invariant buffer_preserved:
+            temp.buf == reader->buf;
+
+        loop invariant length_preserved:
+            temp.len == reader->len;
+
+        loop invariant reader_position:
+            temp.offset == reader->offset + i;
+
+        loop invariant reader_bounds:
+            temp.offset <= temp.len;
+
+        loop invariant accumulated_value:
+            value == cbor_be{Pre}(
+                reader->buf + reader->offset, i
+            );
+
+        loop invariant value_bounds:
+            0 <= value <= cbor_maximum(i);
+
+        loop invariant temporary_memory:
+            cbor_reader_memory(&temp);
+
+        loop assigns i, temp.offset, value;
+
+        loop variant count - i;
+
+
+function ipm_cbor_read_uint:
+    contract:
+        requires reader_memory:
+            reader != \null ==>
+                cbor_reader_memory(reader);
+
+        requires output_memory:
+            out != \null ==>
+                cbor_output_memory(reader, out);
+
+        behavior invalid_argument:
+            assumes reader == \null ||
+                    out == \null ||
+                    reader->buf == \null;
+
+            assigns \nothing;
+
+            ensures \result == IpmCborInvalidArgs;
+
+        behavior rejected:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    out != \null;
+
+            assumes cbor_item_status(reader, 0) != IpmCborOk;
+
+            assigns \nothing;
+
+            ensures \result ==
+                \old(cbor_item_status(reader, 0));
+
+        behavior success:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    out != \null;
+
+            assumes cbor_item_status(reader, 0) == IpmCborOk;
+
+            assigns *reader, *out;
+
+            ensures \result == IpmCborOk;
+
+            ensures *out ==
+                \old(cbor_item_value(reader));
+
+            ensures reader->buf ==
+                \old(reader->buf);
+
+            ensures reader->len ==
+                \old(reader->len);
+
+            ensures reader->offset ==
+                \old(reader->offset) +
+                \old(cbor_item_size(reader));
+
+            ensures reader->offset <= reader->len;
+
+        complete behaviors;
+        disjoint behaviors;
+
+
+function ipm_cbor_read_array:
+    contract:
+        requires reader_memory:
+            reader != \null ==>
+                cbor_reader_memory(reader);
+
+        requires output_memory:
+            count != \null ==>
+                cbor_output_memory(reader, count);
+
+        behavior invalid_argument:
+            assumes reader == \null ||
+                    count == \null ||
+                    reader->buf == \null;
+
+            assigns \nothing;
+
+            ensures \result == IpmCborInvalidArgs;
+
+        behavior rejected:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    count != \null;
+
+            assumes cbor_item_status(reader, 4) != IpmCborOk;
+
+            assigns \nothing;
+
+            ensures \result ==
+                \old(cbor_item_status(reader, 4));
+
+        behavior success:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    count != \null;
+
+            assumes cbor_item_status(reader, 4) == IpmCborOk;
+
+            assigns *reader, *count;
+
+            ensures \result == IpmCborOk;
+
+            ensures *count ==
+                \old(cbor_item_value(reader));
+
+            ensures reader->buf ==
+                \old(reader->buf);
+
+            ensures reader->len ==
+                \old(reader->len);
+
+            ensures reader->offset ==
+                \old(reader->offset) +
+                \old(cbor_item_size(reader));
+
+            ensures reader->offset <= reader->len;
+
+        complete behaviors;
+        disjoint behaviors;
+
+
+function ipm_cbor_read_null:
+    contract:
+        requires reader_memory:
+            reader != \null ==>
+                cbor_reader_memory(reader);
+
+        behavior invalid_argument:
+            assumes reader == \null ||
+                    reader->buf == \null;
+
+            assigns \nothing;
+
+            ensures \result == IpmCborInvalidArgs;
+
+        behavior rejected:
+            assumes reader != \null &&
+                    reader->buf != \null;
+
+            assumes cbor_null_status(reader) != IpmCborOk;
+
+            assigns \nothing;
+
+            ensures \result ==
+                \old(cbor_null_status(reader));
+
+        behavior success:
+            assumes reader != \null &&
+                    reader->buf != \null;
+
+            assumes cbor_null_status(reader) == IpmCborOk;
+
+            assigns *reader;
+
+            ensures \result == IpmCborOk;
+
+            ensures reader->buf ==
+                \old(reader->buf);
+
+            ensures reader->len ==
+                \old(reader->len);
+
+            ensures reader->offset ==
+                \old(reader->offset) + 1;
+
+            ensures reader->offset <= reader->len;
+
+        complete behaviors;
+        disjoint behaviors;
+
+
+function ipm_cbor_finish:
+    contract:
+        requires reader_valid:
+            reader != \null ==>
+                \valid_read(reader);
+
+        assigns \nothing;
+
+        behavior invalid_argument:
+            assumes reader == \null ||
+                    reader->buf == \null;
+
+            ensures \result == IpmCborInvalidArgs;
+
+        behavior invalid_length:
+            assumes reader != \null &&
+                    reader->buf != \null;
+
+            assumes reader->offset != reader->len;
+
+            ensures \result == IpmCborInvalidLen;
+
+        behavior success:
+            assumes reader != \null &&
+                    reader->buf != \null;
+
+            assumes reader->offset == reader->len;
+
+            ensures \result == IpmCborOk;
+
+        complete behaviors;
+        disjoint behaviors;
