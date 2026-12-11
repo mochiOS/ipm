@@ -4,6 +4,7 @@
  */
 #ifndef IPM_CBOR_H
 #define IPM_CBOR_H
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct ipm_cbor_reader {

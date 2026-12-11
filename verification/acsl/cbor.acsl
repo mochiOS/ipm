@@ -1,0 +1,57 @@
+module cbor:
+
+function read_byte:
+    contract:
+        requires reader != \null ==> \valid(reader);
+
+        requires
+            (reader != \null &&
+             reader->buf != \null &&
+             out != \null &&
+             reader->offset < reader->len)
+            ==> (
+                \valid(out) &&
+                \valid_read(reader->buf + reader->offset) &&
+                \separated(reader, out,
+                           reader->buf + reader->offset)
+            );
+
+        behavior invalid_argument:
+            assumes reader == \null ||
+                    out == \null ||
+                    reader->buf == \null;
+
+            assigns \nothing;
+
+            ensures \result == IpmCborInvalidArgs;
+
+        behavior invalid_length:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    out != \null;
+
+            assumes reader->offset >= reader->len;
+
+            assigns \nothing;
+
+            ensures \result == IpmCborInvalidLen;
+
+        behavior success:
+            assumes reader != \null &&
+                    reader->buf != \null &&
+                    out != \null;
+
+            assumes reader->offset < reader->len;
+
+            assigns reader->offset, *out;
+
+            ensures \result == IpmCborOk;
+
+            ensures *out ==
+                \old(reader->buf[reader->offset]);
+
+            ensures reader->offset ==
+                \old(reader->offset) + 1;
+
+        complete behaviors;
+        disjoint behaviors;
