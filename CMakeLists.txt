@@ -9,6 +9,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 add_library(ipm_core STATIC
         src/endian.c
         src/abi/frame.c
+        src/abi/message.c
         src/cbor.c
 )
 
@@ -26,7 +27,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian frame cbor)
+foreach (test_name IN ITEMS endian frame cbor message)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c

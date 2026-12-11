@@ -15,7 +15,7 @@ ipm_frame_error_t ipm_decode_frame_header(const uint8_t *buf,
 	if (buf == NULL || out == NULL) return IpmFrameInvalidArgument;
 	if (len < IpmFrameHeaderSize) return IpmFrameTruncated;
 
-	ipm_frame_header_t header = *out;
+	ipm_frame_header_t header = {0};
 
 	for (size_t i = 0; i < 4; i++)
 		header.magic[i] = buf[i];
