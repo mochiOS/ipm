@@ -55,3 +55,65 @@ function read_byte:
 
         complete behaviors;
         disjoint behaviors;
+
+        function read_header:
+            contract:
+                requires reader != \null ==> \valid(reader);
+
+                requires
+                    (reader != \null &&
+                     reader->buf != \null &&
+                     out != \null &&
+                     reader->offset < reader->len)
+                    ==> (
+                        \valid(out) &&
+                        \valid_read(reader->buf + reader->offset) &&
+                        \separated(reader, out,
+                                   reader->buf + reader->offset)
+                    );
+
+                behavior invalid_argument:
+                    assumes reader == \null ||
+                            out == \null ||
+                            reader->buf == \null;
+
+                    assigns \nothing;
+
+                    ensures \result == IpmCborInvalidArgs;
+
+                behavior invalid_length:
+                    assumes reader != \null &&
+                            reader->buf != \null &&
+                            out != \null;
+
+                    assumes reader->offset >= reader->len;
+
+                    assigns \nothing;
+
+                    ensures \result == IpmCborInvalidLen;
+
+                behavior success:
+                    assumes reader != \null &&
+                            reader->buf != \null &&
+                            out != \null;
+
+                    assumes reader->offset < reader->len;
+
+                    assigns reader->offset, *out;
+
+                    ensures \result == IpmCborOk;
+
+                    ensures out->major ==
+                        \old(reader->buf[reader->offset]) / 32;
+
+                    ensures out->additional ==
+                        \old(reader->buf[reader->offset]) % 32;
+
+                    ensures 0 <= out->major <= 7;
+                    ensures 0 <= out->additional <= 31;
+
+                    ensures reader->offset ==
+                        \old(reader->offset) + 1;
+
+                complete behaviors;
+                disjoint behaviors;
