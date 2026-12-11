@@ -31,5 +31,7 @@ ipm_cbor_error_t ipm_cbor_read_array(ipm_cbor_reader_t *reader,
 				     uint64_t *count);
 ipm_cbor_error_t ipm_cbor_read_null(ipm_cbor_reader_t *reader);
 ipm_cbor_error_t ipm_cbor_finish(const ipm_cbor_reader_t *reader);
+ipm_cbor_error_t ipm_cbor_read_bool(ipm_cbor_reader_t *reader, int *out);
+ipm_cbor_error_t ipm_cbor_read_int(ipm_cbor_reader_t *reader, int64_t *out);
 
 #endif // IPM_CBOR_H
