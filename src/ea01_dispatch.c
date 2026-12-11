@@ -73,12 +73,33 @@ static size_t ack_reply(uint8_t *reply, uint64_t sequence, bool accepted) {
 	return reply_header(reply, sequence, end);
 }
 
+static bool valid_controls(const ipm_ea01_controls_t *controls) {
+	if (controls->count == 0) return true;
+	if (controls->records == NULL || controls->close == NULL ||
+	    controls->observe == NULL)
+		return false;
+	for (size_t i = 0; i < controls->count; i++) {
+		const ipm_ea01_control_record_t *record = &controls->records[i];
+		if (!valid_ref(record->target) || !valid_ref(record->id) ||
+		    !valid_ref(record->stopper) || !valid_ref(record->observer) ||
+		    (unsigned)record->phase > IpmEa01ControlQuarantined ||
+		    (!record->closed && record->phase != IpmEa01ControlBlocked))
+			return false;
+		for (size_t j = 0; j < i; j++) {
+			if (same_ref(record->target, controls->records[j].target) ||
+			    same_ref(record->id, controls->records[j].id))
+				return false;
+		}
+	}
+	return true;
+}
+
 bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config) {
 	if (scope == NULL || config == NULL || !valid_ref(config->scope) ||
 	    !valid_ref(config->owner) || !valid_ref(config->endpoint) ||
 	    config->records == NULL || config->count == 0 ||
 	    config->envelopes == NULL || config->envelope_capacity < config->count ||
-	    config->issue == NULL)
+	    config->issue == NULL || !valid_controls(&config->controls))
 		return false;
 
 	*scope = (ipm_ea01_scope_t){
@@ -86,6 +107,49 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 		.envelope_stride = config->envelope_capacity / config->count};
 	for (size_t i = 0; i < config->count; i++) config->records[i].serial = 0;
 	return true;
+}
+
+static size_t control_reply(uint8_t *reply, uint64_t sequence,
+			    const ipm_ea01_control_record_t *record) {
+	size_t end = IpmFrameHeaderSize;
+	reply[end++] = 0x83;
+	reply[end++] = 0;
+	reply[end++] = 2;
+	reply[end++] = 0x82;
+	end += write_ref(reply + end, record->id);
+	reply[end++] = (uint8_t)record->phase;
+	return reply_header(reply, sequence, end);
+}
+
+static size_t receive_control(const ipm_ea01_controls_t *controls,
+			      ipm_ea01_ref_t sender, const ipm_frame_header_t *header,
+			      ipm_cbor_reader_t *reader, uint8_t *reply) {
+	uint64_t fields;
+	ipm_ea01_ref_t requested;
+	if (ipm_cbor_read_array(reader, &fields) != IpmCborOk ||
+	    !read_ref(reader, &requested))
+		return no_result(reply, header->sequence);
+
+	const bool stop = header->kind == IpmEa01ControlStop;
+	for (size_t i = 0; i < controls->count; i++) {
+		ipm_ea01_control_record_t *record = &controls->records[i];
+		if (!same_ref(requested, stop ? record->target : record->id) ||
+		    !same_ref(sender, stop ? record->stopper : record->observer))
+			continue;
+		if (!record->closed && stop) {
+			record->closed = controls->close(controls->context, record->target);
+		}
+		if (!record->closed) break;
+		if (record->phase != IpmEa01ControlStopped) {
+			const ipm_ea01_control_phase_t observed =
+				controls->observe(controls->context, record->target);
+			if ((unsigned)observed <= IpmEa01ControlQuarantined &&
+			    (observed > record->phase || observed == IpmEa01ControlStopped))
+				record->phase = observed;
+		}
+		return control_reply(reply, header->sequence, record);
+	}
+	return no_result(reply, header->sequence);
 }
 
 static bool terminal(ipm_ea01_phase_t phase) {
@@ -198,13 +262,15 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 	ipm_frame_header_t header;
 	if (ipm_decode_frame(IpmFrameEa01Request, frame, size, &header) != IpmFrameOk)
 		return 0;
+	ipm_cbor_reader_t reader = {
+		.buf = frame + IpmFrameHeaderSize, .len = header.payload_len};
+	if (header.kind == IpmEa01ControlStop || header.kind == IpmEa01ControlStatus)
+		return receive_control(&scope->config.controls, sender, &header, &reader, reply);
 	if (!same_ref(sender, scope->config.owner)) return no_result(reply, header.sequence);
 	if (header.kind != IpmEa01Submit && header.kind != IpmEa01Status &&
 	    header.kind != IpmEa01Ack)
 		return no_result(reply, header.sequence);
 
-	ipm_cbor_reader_t reader = {
-		.buf = frame + IpmFrameHeaderSize, .len = header.payload_len};
 	uint64_t field;
 	ipm_ea01_ref_t requested_scope;
 	uint64_t serial;

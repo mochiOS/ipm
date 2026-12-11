@@ -21,7 +21,23 @@ struct test_scope {
 	uint8_t envelopes[64];
 	unsigned issues;
 	ipm_ea01_result_t result;
+	unsigned closes;
+	bool close_confirmed;
+	ipm_ea01_control_phase_t observed;
 };
+
+static bool close_access(void *context, ipm_ea01_ref_t target) {
+	struct test_scope *test = context;
+	Assert(target.id == 5 && target.generation == 2);
+	test->closes++;
+	return test->close_confirmed;
+}
+
+static ipm_ea01_control_phase_t observe_access(void *context, ipm_ea01_ref_t target) {
+	struct test_scope *test = context;
+	Assert(target.id == 5 && target.generation == 2);
+	return test->observed;
+}
 
 static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *submit) {
 	struct test_scope *test = context;
@@ -109,8 +125,54 @@ static void test_unknown_and_storage_exhaustion(void) {
 	Assert(reply[32] == IpmEa01IssuedUnknown && test.issues == 1);
 }
 
+static void test_stop_uses_its_reserved_record(void) {
+	struct test_scope test = {
+		.result = {IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable}};
+	ipm_ea01_control_record_t record = {
+		.target = {5, 2}, .id = {19, 3}, .stopper = {8, 2}, .observer = {9, 2}};
+	const ipm_ea01_scope_config_t config = {
+		.scope = {11, 2}, .owner = {1, 2}, .endpoint = {4, 1},
+		.records = test.records, .count = 1, .envelopes = test.envelopes,
+		.envelope_capacity = sizeof(test.envelopes), .issue = issue, .context = &test,
+		.controls = {&record, 1, close_access, observe_access, &test}};
+	Assert(ipm_ea01_bind(&test.scope, &config));
+
+	const uint8_t target[] = {0x81, 0x82, 5, 2};
+	const uint8_t control[] = {0x81, 0x82, 19, 3};
+	const uint8_t stale[] = {0x81, 0x82, 19, 2};
+	uint8_t reply[IpmEa01ReplyCapacity];
+	send(&test, owner, IpmEa01Submit, 1, submitted, sizeof(submitted), reply);
+	send(&test, owner, IpmEa01ControlStop, 2, target, sizeof(target), reply);
+	Assert(reply[25] == 1 && test.closes == 0);
+	send(&test, record.stopper, IpmEa01ControlStop, 3, target, sizeof(target), reply);
+	Assert(reply[25] == 1 && test.closes == 1 && !record.closed);
+	send(&test, record.observer, IpmEa01ControlStatus, 4, control, sizeof(control), reply);
+	Assert(reply[25] == 1 && test.closes == 1);
+
+	test.close_confirmed = true;
+	test.observed = IpmEa01ControlDraining;
+	send(&test, record.stopper, IpmEa01ControlStop, 5, target, sizeof(target), reply);
+	Assert(reply[26] == 2 && reply[31] == IpmEa01ControlDraining && test.closes == 2);
+	send(&test, record.observer, IpmEa01ControlStatus, 6, stale, sizeof(stale), reply);
+	Assert(reply[25] == 1);
+	send(&test, record.stopper, IpmEa01ControlStatus, 7, control, sizeof(control), reply);
+	Assert(reply[25] == 1);
+
+	test.observed = IpmEa01ControlQuarantined;
+	send(&test, record.observer, IpmEa01ControlStatus, 8, control, sizeof(control), reply);
+	Assert(reply[26] == 2 && reply[31] == IpmEa01ControlQuarantined);
+	test.observed = IpmEa01ControlDraining;
+	send(&test, record.stopper, IpmEa01ControlStop, 9, target, sizeof(target), reply);
+	Assert(reply[31] == IpmEa01ControlQuarantined);
+	test.observed = IpmEa01ControlStopped;
+	send(&test, record.observer, IpmEa01ControlStatus, 10, control, sizeof(control), reply);
+	Assert(reply[31] == IpmEa01ControlStopped);
+	Assert(test.closes == 2 && test.issues == 1 && test.records[0].serial == 7);
+}
+
 int main(void) {
 	RunTest(test_retransmission_and_retirement);
 	RunTest(test_unknown_and_storage_exhaustion);
+	RunTest(test_stop_uses_its_reserved_record);
 	return ipm_test_end();
 }

@@ -70,6 +70,33 @@ typedef struct ipm_ea01_record {
 	ipm_ea01_result_t result;
 } ipm_ea01_record_t;
 
+typedef enum ipm_ea01_control_phase {
+	IpmEa01ControlBlocked,
+	IpmEa01ControlDraining,
+	IpmEa01ControlStopped,
+	IpmEa01ControlQuarantined,
+} ipm_ea01_control_phase_t;
+
+typedef struct ipm_ea01_control_record {
+	ipm_ea01_ref_t target;
+	ipm_ea01_ref_t id;
+	ipm_ea01_ref_t stopper;
+	ipm_ea01_ref_t observer;
+	bool closed;
+	ipm_ea01_control_phase_t phase;
+} ipm_ea01_control_record_t;
+
+typedef struct ipm_ea01_controls {
+	/* Reserved by the trusted core before the corresponding target is exposed. */
+	ipm_ea01_control_record_t *records;
+	size_t count;
+	/* Must confirm that the gate is closed. May be retried if the result is lost. */
+	bool (*close)(void *context, ipm_ea01_ref_t target);
+	/* STOPPED requires evidence that all access for this reservation is gone. */
+	ipm_ea01_control_phase_t (*observe)(void *context, ipm_ea01_ref_t target);
+	void *context;
+} ipm_ea01_controls_t;
+
 typedef struct ipm_ea01_scope_config {
 	ipm_ea01_ref_t scope;
 	ipm_ea01_ref_t owner;
@@ -80,6 +107,7 @@ typedef struct ipm_ea01_scope_config {
 	size_t envelope_capacity;
 	ipm_ea01_issue_fn issue;
 	void *context;
+	ipm_ea01_controls_t controls;
 } ipm_ea01_scope_config_t;
 
 typedef struct ipm_ea01_scope {
