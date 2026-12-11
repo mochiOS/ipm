@@ -115,7 +115,7 @@ ipm_cbor_error_t ipm_cbor_read_int(ipm_cbor_reader_t *reader, int64_t *out) {
 	const ipm_cbor_error_t result = read_header(&tmp, &header);
 	if (result != IpmCborOk) return result;
 
-	if (header.major != 0 && header.major != 1) return IpmCborInvalidByte;
+	if (header.major != 0 && header.major != 1) return IpmCborInvalidTypes;
 
 	uint64_t val = 0;
 	const ipm_cbor_error_t arg_result =
