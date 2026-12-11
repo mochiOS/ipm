@@ -5,34 +5,10 @@
 
 #include "abi/frame.h"
 #include "eap1_status.h"
+#include "wire_write.h"
 
 static bool valid_peer(ipm_eap1_peer_t peer) {
 	return peer.endpoint != 0 && peer.generation != 0;
-}
-
-static size_t write_uint(uint8_t *out, uint64_t value) {
-	if (value < 24) {
-		out[0] = (uint8_t)value;
-		return 1;
-	}
-
-	size_t width;
-	if (value <= UINT8_MAX) {
-		out[0] = 24;
-		width = 1;
-	} else if (value <= UINT16_MAX) {
-		out[0] = 25;
-		width = 2;
-	} else if (value <= UINT32_MAX) {
-		out[0] = 26;
-		width = 4;
-	} else {
-		out[0] = 27;
-		width = 8;
-	}
-	for (size_t i = 0; i < width; i++)
-		out[1 + i] = (uint8_t)(value >> (8 * (width - i - 1)));
-	return width + 1;
 }
 
 ipm_eap1_status_error_t ipm_eap1_status_bind(ipm_eap1_status_session_t *session,
@@ -54,22 +30,20 @@ ipm_eap1_status_error_t ipm_eap1_status_begin(ipm_eap1_status_session_t *session
 	const uint64_t sequence = session->next_sequence;
 	if (sequence == 0) return IpmEap1StatusSequenceExhausted;
 
-	uint8_t request[IpmEap1StatusFrameCapacity] = {
-		'E', 'A', 'P', '1', 1, 0, 0, 0, IpmEap1Status, 0, 0, 0};
+	uint8_t request[IpmEap1StatusFrameCapacity];
 	size_t end = IpmFrameHeaderSize;
 	request[end++] = 0x82;
 	request[end++] = 0x82;
-	end += write_uint(request + end, query->id);
-	end += write_uint(request + end, query->generation);
+	end += ipm_write_cbor_uint(request + end, query->id);
+	end += ipm_write_cbor_uint(request + end, query->generation);
 	if (query->has_step)
-		end += write_uint(request + end, query->step);
+		end += ipm_write_cbor_uint(request + end, query->step);
 	else
 		request[end++] = 0xf6;
 	if (end > capacity) return IpmEap1StatusBufferTooSmall;
 
-	request[12] = (uint8_t)(end - IpmFrameHeaderSize);
-	for (size_t i = 0; i < 8; i++)
-		request[16 + i] = (uint8_t)(sequence >> (8 * i));
+	ipm_write_frame_header(request, 'P', IpmEap1Status,
+			       (uint32_t)(end - IpmFrameHeaderSize), sequence);
 	for (size_t i = 0; i < end; i++) frame[i] = request[i];
 
 	session->pending_sequence = sequence;

@@ -5,6 +5,11 @@
 
 #include "eap1_status.h"
 #include "ipm_endian.h"
+#ifdef IPM_MBOOT_SUBMIT
+#include "ea01.h"
+#include "ea01_dispatch.h"
+#include "../src/wire_write.h"
+#endif
 
 enum {
 	Console = 0,
@@ -37,6 +42,15 @@ void *memset(void *dest, int value, size_t len) {
 	return dest;
 }
 
+int memcmp(const void *left, const void *right, size_t len) {
+	const uint8_t *a = left;
+	const uint8_t *b = right;
+	for (size_t i = 0; i < len; i++) {
+		if (a[i] != b[i]) return (int)a[i] - (int)b[i];
+	}
+	return 0;
+}
+
 static uint64_t call(uint64_t number, uint64_t arg0, uint64_t arg1) {
 	if (backend == 1)
 		__asm__ volatile("vmcall" : "+a"(number), "+D"(arg0), "+S"(arg1)
@@ -60,7 +74,9 @@ static void report(const char *message) {
 	call(Console, (uintptr_t)message, len);
 }
 
-#if IPM_MBOOT_DOMAIN == 4
+#ifdef IPM_MBOOT_SUBMIT
+#include "mboot_submit_fixture.h"
+#elif IPM_MBOOT_DOMAIN == 4
 static ipm_eap1_peer_t reply_peer(void) {
 	return (ipm_eap1_peer_t){ipm_read_le64(page), ipm_read_le64(page + 8)};
 }
@@ -130,7 +146,9 @@ void domain_entry(const struct boot_prefix *info) {
 	if (info->magic != UINT64_C(0x00004d4f44554e4d) || info->domain != IPM_MBOOT_DOMAIN ||
 	    info->vcpu != 0 || (backend != 1 && backend != 2))
 		finish(1);
-#if IPM_MBOOT_DOMAIN == 4
+#ifdef IPM_MBOOT_SUBMIT
+	test_submit();
+#elif IPM_MBOOT_DOMAIN == 4
 	test_status_exchange();
 #else
 	if (call(StatusExchange, 0, 0) != InvalidArgument) finish(2);

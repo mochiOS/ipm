@@ -1,0 +1,116 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "ea01.h"
+#include "ea01_dispatch.h"
+#include "framework/test.h"
+#include "../src/wire_write.h"
+
+#include <string.h>
+
+static const ipm_ea01_ref_t owner = {1, 2};
+static const uint8_t submitted[] = {
+	0x8a, 0x82, 11, 2, 7, 0, 0x67, ':', ':', 'e', 'a', ':', ':', 'f',
+	1, 0x82, 1, 2, 0x82, 8, 1, 0xf6, 0x82, 4, 1, 0x80};
+
+struct test_scope {
+	ipm_ea01_scope_t scope;
+	ipm_ea01_record_t records[1];
+	uint8_t envelopes[64];
+	unsigned issues;
+	ipm_ea01_result_t result;
+};
+
+static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *submit) {
+	struct test_scope *test = context;
+	test->issues++;
+	Assert(test->records[0].result.phase == IpmEa01InProgress);
+	Assert(submit->operation.data == test->envelopes + 7);
+	Assert(submit->operation.len == 7 && submit->arguments.len == 1);
+	Assert(submit->version == 1 && submit->authority.id == 8);
+	return test->result;
+}
+
+static void bind(struct test_scope *test, ipm_ea01_result_t result) {
+	test->result = result;
+	const ipm_ea01_scope_config_t config = {
+		.scope = {11, 2}, .owner = {1, 2}, .endpoint = {4, 1},
+		.records = test->records, .count = 1, .envelopes = test->envelopes,
+		.envelope_capacity = sizeof(test->envelopes), .issue = issue, .context = test};
+	Assert(ipm_ea01_bind(&test->scope, &config));
+}
+
+static size_t send(struct test_scope *test, ipm_ea01_ref_t sender, uint16_t kind,
+		   uint64_t sequence, const uint8_t *payload, size_t size,
+		   uint8_t *reply) {
+	uint8_t frame[IpmFrameHeaderSize + 64];
+	ipm_write_frame_header(frame, '0', kind, (uint32_t)size, sequence);
+	memcpy(frame + IpmFrameHeaderSize, payload, size);
+	const size_t length = ipm_ea01_receive(&test->scope, sender, frame,
+					      IpmFrameHeaderSize + size, reply,
+					      IpmEa01ReplyCapacity);
+	ipm_frame_header_t decoded;
+	Assert(ipm_decode_frame(IpmFrameEa01Reply, reply, length, &decoded) == IpmFrameOk);
+	Assert(decoded.sequence == sequence);
+	return length;
+}
+
+static void test_retransmission_and_retirement(void) {
+	struct test_scope test = {0};
+	bind(&test, (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone});
+	uint8_t reply[IpmEa01ReplyCapacity];
+	uint8_t original[IpmEa01ReplyCapacity];
+	const size_t length = send(&test, owner, IpmEa01Submit, 1, submitted, sizeof(submitted), original);
+	Assert(test.issues == 1 && original[25] == 0 && original[32] == IpmEa01Completed);
+	Assert(send(&test, owner, IpmEa01Submit, 2, submitted, sizeof(submitted), reply) == length);
+	Assert(test.issues == 1 && memcmp(original + 24, reply + 24, length - 24) == 0);
+
+	uint8_t different[sizeof(submitted)];
+	memcpy(different, submitted, sizeof(different));
+	different[sizeof(different) - 1] = 0xf6;
+	send(&test, owner, IpmEa01Submit, 3, different, sizeof(different), reply);
+	Assert(reply[25] == 1 && test.issues == 1);
+
+	const uint8_t status[] = {0x83, 0x82, 11, 2, 7, 0xf5};
+	send(&test, (ipm_ea01_ref_t){1, 3}, IpmEa01Status, 4, status, sizeof(status), reply);
+	Assert(reply[25] == 1);
+	Assert(send(&test, owner, IpmEa01Status, 5, status, sizeof(status), reply) == length);
+	Assert(memcmp(original + 24, reply + 24, length - 24) == 0);
+
+	const uint8_t ack[] = {0x82, 0x82, 11, 2, 8};
+	send(&test, owner, IpmEa01Ack, 6, ack, sizeof(ack), reply);
+	Assert(reply[27] == 0 && test.scope.retired_through == 8);
+	different[4] = 8;
+	send(&test, owner, IpmEa01Submit, 7, different, sizeof(different), reply);
+	Assert(reply[25] == 1 && test.issues == 1);
+	different[4] = 9;
+	send(&test, owner, IpmEa01Submit, 8, different, sizeof(different), reply);
+	Assert(reply[25] == 0 && test.issues == 2);
+}
+
+static void test_unknown_and_storage_exhaustion(void) {
+	struct test_scope test = {0};
+	bind(&test, (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone,
+				      IpmEa01ReasonResultUnavailable});
+	uint8_t reply[IpmEa01ReplyCapacity];
+	send(&test, owner, IpmEa01Submit, 1, submitted, sizeof(submitted), reply);
+	Assert(test.issues == 1 && reply[32] == IpmEa01IssuedUnknown);
+	const uint8_t ack[] = {0x82, 0x82, 11, 2, 7};
+	send(&test, owner, IpmEa01Ack, 2, ack, sizeof(ack), reply);
+	Assert(reply[27] == 1 && test.scope.retired_through == 0);
+	uint8_t next[sizeof(submitted)];
+	memcpy(next, submitted, sizeof(next));
+	next[4] = 8;
+	send(&test, owner, IpmEa01Submit, 3, next, sizeof(next), reply);
+	Assert(reply[25] == 1 && test.issues == 1);
+	send(&test, owner, IpmEa01Submit, 4, submitted, sizeof(submitted), reply);
+	Assert(reply[32] == IpmEa01IssuedUnknown && test.issues == 1);
+}
+
+int main(void) {
+	RunTest(test_retransmission_and_retirement);
+	RunTest(test_unknown_and_storage_exhaustion);
+	return ipm_test_end();
+}

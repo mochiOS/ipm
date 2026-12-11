@@ -1,0 +1,102 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_EA01_DISPATCH_H
+#define IPM_EA01_DISPATCH_H
+
+#include "cbor.h"
+
+#include <stdbool.h>
+
+#define IpmEa01ReplyCapacity 60u
+
+typedef struct ipm_ea01_ref {
+	uint64_t id;
+	uint64_t generation;
+} ipm_ea01_ref_t;
+
+typedef struct ipm_ea01_submit {
+	uint64_t serial;
+	ipm_ea01_ref_t principal;
+	ipm_ea01_ref_t authority;
+	uint32_t version;
+	ipm_cbor_span_t operation;
+	ipm_cbor_span_t arguments;
+} ipm_ea01_submit_t;
+
+typedef enum ipm_ea01_phase {
+	IpmEa01NotIssued,
+	IpmEa01InProgress,
+	IpmEa01Completed,
+	IpmEa01IssuedUnknown,
+} ipm_ea01_phase_t;
+
+typedef enum ipm_ea01_outcome {
+	IpmEa01OutcomeNone,
+	IpmEa01OutcomeSuccess,
+	IpmEa01OutcomeFailure,
+} ipm_ea01_outcome_t;
+
+typedef enum ipm_ea01_reason {
+	IpmEa01ReasonNone = 0,
+	IpmEa01ReasonDenied = 1,
+	IpmEa01ReasonInvalid = 2,
+	IpmEa01ReasonConflict = 3,
+	IpmEa01ReasonEvaluationError = 4,
+	IpmEa01ReasonEvaluationLimit = 5,
+	IpmEa01ReasonDeviceFailure = 6,
+	IpmEa01ReasonResultUnavailable = 7,
+	IpmEa01ReasonResourceLimit = 8,
+	IpmEa01ReasonExpired = 9,
+	IpmEa01ReasonUnsupported = 10,
+	IpmEa01ReasonKeyConflict = 11,
+	IpmEa01ReasonScopeClosed = 12,
+} ipm_ea01_reason_t;
+
+typedef struct ipm_ea01_result {
+	ipm_ea01_phase_t phase;
+	ipm_ea01_outcome_t outcome;
+	ipm_ea01_reason_t reason;
+} ipm_ea01_result_t;
+
+/* The handler owns policy authorization and protected issuance. */
+typedef ipm_ea01_result_t (*ipm_ea01_issue_fn)(void *, const ipm_ea01_submit_t *);
+
+typedef struct ipm_ea01_record {
+	uint64_t serial;
+	size_t size;
+	ipm_ea01_result_t result;
+} ipm_ea01_record_t;
+
+typedef struct ipm_ea01_scope_config {
+	ipm_ea01_ref_t scope;
+	ipm_ea01_ref_t owner;
+	ipm_ea01_ref_t endpoint;
+	ipm_ea01_record_t *records;
+	size_t count;
+	uint8_t *envelopes;
+	size_t envelope_capacity;
+	ipm_ea01_issue_fn issue;
+	void *context;
+} ipm_ea01_scope_config_t;
+
+typedef struct ipm_ea01_scope {
+	ipm_ea01_scope_config_t config;
+	size_t envelope_stride;
+	uint64_t retired_through;
+} ipm_ea01_scope_t;
+
+/* One serialized receiver owns the protected record and envelope buffers. */
+bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config);
+
+/* Sender comes from the authenticated channel. Zero means no encoded reply. */
+size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
+		       ipm_ea01_ref_t sender,
+		       const uint8_t *frame,
+		       size_t size,
+		       uint8_t *reply,
+		       size_t capacity);
+
+#endif

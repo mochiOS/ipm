@@ -12,6 +12,7 @@ set(IPM_CORE_SOURCES
         src/abi/message.c
         src/cbor.c
         src/eap1_status.c
+        src/ea01_dispatch.c
 )
 
 add_library(ipm_core STATIC ${IPM_CORE_SOURCES})
@@ -30,7 +31,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian frame cbor message eap1_status)
+foreach (test_name IN ITEMS endian frame cbor message eap1_status ea01_dispatch)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
@@ -46,13 +47,23 @@ foreach (test_name IN ITEMS endian frame cbor message eap1_status)
     )
 endforeach ()
 
-option(IPM_BUILD_MBOOT_STATUS_GUESTS "Build the freestanding x86-64 mBoot STATUS fixtures" OFF)
+option(IPM_BUILD_MBOOT_STATUS_GUESTS "Build the freestanding x86-64 mBoot fixtures" OFF)
 if (IPM_BUILD_MBOOT_STATUS_GUESTS)
+    set(IPM_MBOOT_TEST "status" CACHE STRING "mBoot fixture: status or submit")
+    if (NOT IPM_MBOOT_TEST MATCHES "^(status|submit)$")
+        message(FATAL_ERROR "Unknown mBoot fixture: ${IPM_MBOOT_TEST}")
+    endif ()
     foreach (domain IN ITEMS 1 3 4)
         set(target ipm_status_guest_${domain})
         add_executable(${target} tests/mboot_status_guest.c)
         target_include_directories(${target} PRIVATE include)
         target_compile_definitions(${target} PRIVATE IPM_MBOOT_DOMAIN=${domain})
+        if (IPM_MBOOT_TEST STREQUAL "submit")
+            target_compile_definitions(${target} PRIVATE IPM_MBOOT_SUBMIT)
+            if (NOT domain EQUAL 4)
+                target_sources(${target} PRIVATE src/endian.c src/abi/frame.c src/abi/message.c src/cbor.c)
+            endif ()
+        endif ()
         target_compile_options(${target} PRIVATE
                 -Wall -Wextra -Werror
                 "$<$<C_COMPILER_ID:Clang>:-Wno-error=newline-eof>"
