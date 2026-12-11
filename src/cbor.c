@@ -105,6 +105,37 @@ ipm_cbor_error_t ipm_cbor_read_bool(ipm_cbor_reader_t *reader, int *out) {
 	return IpmCborOk;
 }
 
+ipm_cbor_error_t ipm_cbor_read_int(ipm_cbor_reader_t *reader, int64_t *out) {
+	if (reader == NULL || reader->buf == NULL || out == NULL)
+		return IpmCborInvalidArgs;
+
+	ipm_cbor_reader_t tmp = *reader;
+	ipm_cbor_header_t header;
+
+	const ipm_cbor_error_t result = read_header(&tmp, &header);
+	if (result != IpmCborOk) return result;
+
+	if (header.major != 0 && header.major != 1) return IpmCborInvalidByte;
+
+	uint64_t val = 0;
+	const ipm_cbor_error_t arg_result =
+		read_argument(&tmp, header.additional, &val);
+	if (arg_result != IpmCborOk) return arg_result;
+
+	if (val > INT64_MAX) return IpmCborInvalidTypes;
+
+	int64_t value;
+	if (header.major == 0)
+		value = (int64_t)val;
+	else
+		value = -1 - (int64_t)val;
+
+	*reader = tmp;
+	*out = value;
+
+	return IpmCborOk;
+}
+
 static ipm_cbor_error_t read_byte(ipm_cbor_reader_t *reader, uint8_t *out) {
 	if (reader == NULL || reader->buf == NULL || out == NULL)
 		return IpmCborInvalidArgs;
