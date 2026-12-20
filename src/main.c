@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+#include "boot_modules.h"
 #include "receiver.h"
 
 static volatile uint8_t window[WindowSize] __attribute__((section(".ea_mapping"), used));
@@ -69,10 +70,15 @@ static bool publish(ipm_eap1_status_session_t *session, ipm_cbor_span_t candidat
 	       reply.publication_confirmed && !reply.state.gate_closed;
 }
 
+enum mapping_stop_cause { MappingRevoked, MappingResultUnavailable };
+
+static bool close_gate(ipm_eap1_status_session_t *session, enum mapping_stop_cause cause) {
+	const uint8_t close[] = {0x84, 0x82, 9, 1, 0x82, 2, 1, 1, (uint8_t)cause};
+	return command(session, IpmEap1CloseGate, close, sizeof(close), 0xf6);
+}
+
 static bool close_mapping(void *context, ipm_ea01_ref_t target) {
-	static const uint8_t close[] = {0x84, 0x82, 9, 1, 0x82, 2, 1, 1, 0};
-	return target.id == 10 && target.generation == 1 &&
-	       command(context, IpmEap1CloseGate, close, sizeof(close), 0xf6);
+	return target.id == 10 && target.generation == 1 && close_gate(context, MappingRevoked);
 }
 
 static ipm_ea01_control_phase_t observe_mapping(void *context, ipm_ea01_ref_t target) {
@@ -103,7 +109,7 @@ static ipm_ea01_result_t issue_mapping(void *context, const ipm_ea01_submit_t *s
 	if (!publish(context, submit->arguments, mapping) ||
 	    !command(context, IpmEap1PlanRegister, plan, length, 0) ||
 	    !command(context, IpmEap1Execute, execute, sizeof(execute), 2)) {
-		if (!close_mapping(context, (ipm_ea01_ref_t){10, 1})) finish(5);
+		if (!close_gate(context, MappingResultUnavailable)) finish(5);
 		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone,
 					  IpmEa01ReasonResultUnavailable};
 	}
@@ -116,6 +122,16 @@ void domain_entry(const struct boot_prefix *info) {
 	    info->size < sizeof(*info) || info->role != 4 || info->domain != 4 ||
 	    info->vcpu != 0 || (backend != 1 && backend != 2))
 		finish(1);
+
+	if (info->size < sizeof(*info)) finish(1);
+	if (info->module_start != 0 || info->module_size != 0) {
+		if (info->module_start < (uintptr_t)window + sizeof(window) ||
+		    (info->module_start & 4095) != 0 ||
+		    info->module_start > info->memory_size ||
+		    info->module_size > info->memory_size - info->module_start ||
+		    !ipm_check_boot_modules((const uint8_t *)info->module_start, info->module_size))
+			finish(47);
+	}
 
 	for (size_t i = 0; i < sizeof(window); i++) window[i] = 0;
 	ipm_eap1_status_session_t session;

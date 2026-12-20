@@ -323,14 +323,23 @@ static void test_submit(void) {
 #else
 		0x20, 0, 0, 0x19, 0x10, 0, 1};
 #endif
-#if IPM_MBOOT_DOMAIN != 1 || !defined(IPM_MBOOT_REVOKE)
+#if IPM_MBOOT_DOMAIN != 1 || (!defined(IPM_MBOOT_REVOKE) && !defined(IPM_MBOOT_PUBLISH_CLOSE))
 	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
 #endif
 	const uint8_t stop[] = {0x81, 0x82, 10, 1};
 #if IPM_MBOOT_DOMAIN == 1
 	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
 	mark_window(PrivateWitness);
-#ifdef IPM_MBOOT_REVOKE
+#ifdef IPM_MBOOT_PUBLISH_CLOSE
+	const uint8_t unknown[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 3, 0, 7, 0xf6};
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
+	request(IpmEa01Submit, 1, submit, sizeof(submit), unknown, sizeof(unknown));
+	request(IpmEa01Submit, 2, submit, sizeof(submit), unknown, sizeof(unknown));
+	request(IpmEa01Status, 3, status, sizeof(status), unknown, sizeof(unknown));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+	request(IpmEa01ControlStop, 4, stop, sizeof(stop), stopped, sizeof(stopped));
+	report("EA MAP: publication closed before registration; private backing retained\n");
+#elif defined(IPM_MBOOT_REVOKE)
 	const uint8_t pending[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 1, 0, 0, 0xf6};
 	request(IpmEa01Submit, 1, submit, sizeof(submit), pending, sizeof(pending));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);

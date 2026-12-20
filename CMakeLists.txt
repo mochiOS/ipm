@@ -8,6 +8,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 set(IPM_CORE_SOURCES
         src/endian.c
+        src/boot_modules.c
         src/abi/frame.c
         src/abi/message.c
         src/cbor.c
@@ -70,8 +71,8 @@ set_target_properties(ipm_domain PROPERTIES OUTPUT_NAME "IPM" SUFFIX ".ELF"
 
 option(IPM_BUILD_MBOOT_STATUS_GUESTS "Build the freestanding x86-64 mBoot fixtures" OFF)
 if (IPM_BUILD_MBOOT_STATUS_GUESTS)
-    set(IPM_MBOOT_TEST "status" CACHE STRING "mBoot fixture: status, failure, service, submit, range, revoke, write or execute")
-    if (NOT IPM_MBOOT_TEST MATCHES "^(status|failure|service|submit|range|revoke|write|execute)$")
+    set(IPM_MBOOT_TEST "status" CACHE STRING "mBoot fixture: status, failure, service, publish-close, submit, range, revoke, write or execute")
+    if (NOT IPM_MBOOT_TEST MATCHES "^(status|failure|service|publish-close|submit|range|revoke|write|execute)$")
         message(FATAL_ERROR "Unknown mBoot fixture: ${IPM_MBOOT_TEST}")
     endif ()
     foreach (domain IN ITEMS 1 3 4)
@@ -85,6 +86,8 @@ if (IPM_BUILD_MBOOT_STATUS_GUESTS)
             target_compile_definitions(${target} PRIVATE IPM_MBOOT_SUBMIT)
             if (IPM_MBOOT_TEST STREQUAL "service")
                 target_compile_definitions(${target} PRIVATE IPM_MBOOT_SERVICE)
+            elseif (IPM_MBOOT_TEST STREQUAL "publish-close")
+                target_compile_definitions(${target} PRIVATE IPM_MBOOT_PUBLISH_CLOSE)
             elseif (IPM_MBOOT_TEST STREQUAL "range")
                 target_compile_definitions(${target} PRIVATE IPM_MBOOT_RANGE)
             elseif (IPM_MBOOT_TEST STREQUAL "revoke")
@@ -109,7 +112,7 @@ if (IPM_BUILD_MBOOT_STATUS_GUESTS)
         endif ()
         set_target_properties(${target} PROPERTIES OUTPUT_NAME "${name}" SUFFIX ".ELF")
     endforeach ()
-    if (IPM_MBOOT_TEST STREQUAL "service")
+    if (IPM_MBOOT_TEST MATCHES "^(service|publish-close)$")
         add_custom_target(ipm_mboot_status_guests
                 DEPENDS ipm_status_guest_1 ipm_status_guest_3 ipm_domain)
     else ()

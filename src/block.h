@@ -22,7 +22,7 @@ static void block_send(unsigned port, uint8_t message) {
 
 /* Only the disposable disk's first sector read is registered.
  * No caller-provided sector, buffer address or device command crosses this boundary. */
-static bool block_poll(unsigned port, enum block_phase *phase) {
+static bool block_receive(unsigned port, enum block_phase *phase) {
 	const uint64_t size = call(Receive, port, 0);
 	if (size == InvalidArgument) return false;
 	if (size == 0) return true;

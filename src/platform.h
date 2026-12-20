@@ -13,6 +13,7 @@ enum {
 	Yield = 1,
 	Send = 0x45410100,
 	Receive = 0x45410101,
+	WaitMailbox = 0x45410109,
 	Control = 0x45410102,
 	Measure = 0x45410108,
 	Seal = 0x45410103,
@@ -35,6 +36,7 @@ enum {
 struct boot_prefix {
 	uint64_t magic;
 	uint32_t version, size, domain, vcpu, backend, role;
+	uint64_t memory_size, module_start, module_size;
 };
 
 static uint32_t backend;

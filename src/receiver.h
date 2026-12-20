@@ -88,19 +88,24 @@ static ipm_memory_capability_t serve(
 		finish(42);
 
 	enum block_phase phase = BlockAvailable;
-	bool client = true, adapter = true;
-	bool connected[2] = {true, true};
-	while (connected[0] || connected[1] || client || adapter) {
-		if (client) client = block_poll(BlockClient, &phase);
-		if (adapter) adapter = block_poll(BlockAdapter, &phase);
-		if (!adapter && phase == BlockIssued) finish(45);
+	const uint64_t client = UINT64_C(1) << BlockClient;
+	const uint64_t adapter = UINT64_C(1) << BlockAdapter;
+	uint64_t connected = client | adapter | (UINT64_C(1) << 11) | (UINT64_C(1) << 12);
+	while (connected != 0) {
+		/* mBoot reports queued messages and disconnected endpoints in one wait. */
+		const uint64_t ready = call(WaitMailbox, connected, 0);
+		if (ready == 0 || (ready & ~connected) != 0) finish(46);
 
-		for (unsigned i = 0; i < 2; i++) {
-			if (!connected[i]) continue;
-			const unsigned port = 11 + i;
+		if ((ready & client) && !block_receive(BlockClient, &phase)) connected &= ~client;
+		if ((ready & adapter) && !block_receive(BlockAdapter, &phase)) connected &= ~adapter;
+		if (!(connected & adapter) && phase == BlockIssued) finish(45);
+
+		for (unsigned port = 11; port <= 12; port++) {
+			const uint64_t bit = UINT64_C(1) << port;
+			if (!(ready & bit)) continue;
 			const uint64_t size = call(Receive, port, 0);
 			if (size == InvalidArgument) {
-				connected[i] = false;
+				connected &= ~bit;
 				continue;
 			}
 			if (size == 0) continue;
@@ -116,7 +121,6 @@ static ipm_memory_capability_t serve(
 			/* An invalid request or a busy caller cannot stop the monitor. */
 			if (reply != 0) call(Send, port, reply);
 		}
-		if (connected[0] || connected[1] || client || adapter) call(Yield, 0, 0);
 	}
 	return objects[5].value.capability;
 }

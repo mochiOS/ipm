@@ -1,0 +1,6 @@
+module boot {
+    interface Rules {
+        @ea::invariant
+        ea::PolicyResult initial();
+    };
+};
