@@ -66,10 +66,18 @@ typedef struct ipm_eap1_status_session {
 	bool publication_unknown;
 } ipm_eap1_status_session_t;
 
+typedef struct ipm_eap1_operation {
+	uint64_t issue_epoch;
+	uint8_t permit;
+	bool spent;
+	bool stopping;
+} ipm_eap1_operation_t;
+
 typedef struct ipm_eap1_status_reply {
 	ipm_eap1_status_t status;
 	ipm_cbor_span_t value;
 	ipm_eap1_state_t state;
+	ipm_eap1_operation_t operation;
 	ipm_eap1_ref_t view;
 	bool publication_confirmed;
 } ipm_eap1_status_reply_t;
@@ -90,6 +98,9 @@ typedef enum ipm_eap1_status_error {
 /* Peer metadata comes from the protected transport. Bind once per generation. */
 ipm_eap1_status_error_t ipm_eap1_status_bind(ipm_eap1_status_session_t *session,
 					  ipm_eap1_peer_t peer);
+
+bool ipm_eap1_operation_confirmed(const ipm_eap1_status_reply_t *reply,
+				  ipm_eap1_kind_t kind, uint64_t issue_epoch);
 
 /* PLAN_REGISTER, EXECUTE and CLOSE_GATE share the protected sequence space. */
 ipm_eap1_status_error_t ipm_eap1_command_begin(ipm_eap1_status_session_t *session,

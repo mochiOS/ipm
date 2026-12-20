@@ -257,7 +257,21 @@ static bool read_phase(ipm_cbor_reader_t *reader) {
 	return ipm_cbor_read_uint(reader, &phase) == IpmCborOk && phase <= 3;
 }
 
-static bool read_status(ipm_cbor_reader_t *reader, const ipm_eap1_status_query_t *query) {
+bool ipm_eap1_operation_confirmed(const ipm_eap1_status_reply_t *reply,
+				  ipm_eap1_kind_t kind, uint64_t issue_epoch) {
+	if (reply == NULL || reply->status != IpmEap1Ok || issue_epoch == 0) return false;
+
+	const ipm_eap1_operation_t *operation = &reply->operation;
+	if (operation->issue_epoch != issue_epoch || operation->stopping) return false;
+	switch (kind) {
+	case IpmEap1PlanRegister: return operation->permit == 0 && !operation->spent;
+	case IpmEap1Execute: return operation->permit == 2 && operation->spent;
+	default: return false;
+	}
+}
+
+static bool read_status(ipm_cbor_reader_t *reader, const ipm_eap1_status_query_t *query,
+			ipm_eap1_operation_t *operation) {
 	ipm_eap1_ref_t ref;
 	uint64_t epoch;
 	if (!read_array(reader, query->has_step ? 6 : 4) || !read_ref(reader, &ref) ||
@@ -274,7 +288,13 @@ static bool read_status(ipm_cbor_reader_t *reader, const ipm_eap1_status_query_t
 	    ipm_cbor_read_bool(reader, &spent) != IpmCborOk)
 		return false;
 	if (spent != (permit >= 2 && permit <= 4)) return false;
-	return ipm_cbor_read_null(reader) == IpmCborOk || read_phase(reader);
+
+	const bool stopping = ipm_cbor_read_null(reader) != IpmCborOk;
+	if (stopping && !read_phase(reader)) return false;
+
+	*operation = (ipm_eap1_operation_t){
+		.issue_epoch = epoch, .permit = (uint8_t)permit, .spent = spent, .stopping = stopping};
+	return true;
 }
 
 static bool read_success(const ipm_eap1_status_session_t *session,
@@ -287,7 +307,7 @@ static bool read_success(const ipm_eap1_status_session_t *session,
 		       (permit == 2 || permit == 5 ||
 			(session->pending_kind == IpmEap1PlanRegister && (permit == 0 || permit == 4)));
 	case IpmEap1CloseGate: return ipm_cbor_read_null(reader) == IpmCborOk;
-	case IpmEap1Status: return read_status(reader, &session->query);
+	case IpmEap1Status: return read_status(reader, &session->query, &reply->operation);
 	case IpmEap1StateStatus:
 		if (!read_state(reader, &reply->state)) return false;
 		if (session->boot_epoch != 0 && reply->state.boot_epoch != session->boot_epoch)

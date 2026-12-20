@@ -22,16 +22,20 @@ static bool command(ipm_eap1_status_session_t *session, ipm_eap1_kind_t kind,
 				   page, sizeof(page), &size) != IpmEap1StatusOk)
 		return false;
 
-	const uint64_t received = call(Control, size, 0);
 	ipm_eap1_status_reply_t reply;
-	if (received > StatusFrameLimit ||
-	    ipm_eap1_status_accept(session, session->peer, page, (size_t)received,
-				   &reply) != IpmEap1StatusOk) {
-		ipm_eap1_status_cancel(session);
+	if (exchange_control(session, size, &reply) && reply.status != IpmEap1Unknown)
+		return reply.status == IpmEap1Ok && reply.value.len == 1 &&
+		       reply.value.data[0] == expected;
+
+	/* A missing reply does not authorize another registration or execution. */
+	if (kind != IpmEap1PlanRegister && kind != IpmEap1Execute) return false;
+	const ipm_eap1_status_query_t query = {
+		.id = permit.operation.id, .generation = permit.operation.generation,
+		.has_step = true, .step = permit.step};
+	if (ipm_eap1_status_begin(session, &query, page, sizeof(page), &size) != IpmEap1StatusOk)
 		return false;
-	}
-	return reply.status == IpmEap1Ok && reply.value.len == 1 &&
-	       reply.value.data[0] == expected;
+	return exchange_control(session, size, &reply) &&
+	       ipm_eap1_operation_confirmed(&reply, kind, permit.epoch);
 }
 
 static bool publish(ipm_eap1_status_session_t *session, ipm_cbor_span_t candidate,
@@ -55,20 +59,15 @@ static bool publish(ipm_eap1_status_session_t *session, ipm_cbor_span_t candidat
 				   page, sizeof(page), &size) != IpmEap1StatusOk)
 		return false;
 
-	const uint64_t received = call(Control, size, 0);
 	ipm_eap1_status_reply_t reply;
-	if (received <= StatusFrameLimit &&
-	    ipm_eap1_status_accept(session, session->peer, page, (size_t)received,
-				   &reply) == IpmEap1StatusOk &&
-	    reply.publication_confirmed)
-		return true;
+	if (exchange_control(session, size, &reply) && reply.status != IpmEap1Unknown)
+		return reply.publication_confirmed;
 
 	/* Resolve uncertainty by observing the descriptor. Never publish twice. */
-	ipm_eap1_status_cancel(session);
 	if (ipm_eap1_state_begin(session, page, sizeof(page), &size) != IpmEap1StatusOk)
 		return false;
-	reply = receive_control(session, size);
-	return reply.publication_confirmed && !reply.state.gate_closed;
+	return exchange_control(session, size, &reply) &&
+	       reply.publication_confirmed && !reply.state.gate_closed;
 }
 
 static bool close_mapping(void *context, ipm_ea01_ref_t target) {

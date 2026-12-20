@@ -21,14 +21,21 @@ static const ipm_memory_permit_t permit = {
 	.operation = {7, 1}, .step = 1, .epoch = 1, .reservation = {9, 1},
 	.gates = gates, .count = sizeof(gates) / sizeof(gates[0])};
 
-static ipm_eap1_status_reply_t receive_control(ipm_eap1_status_session_t *session, size_t size) {
+static bool exchange_control(ipm_eap1_status_session_t *session, size_t size,
+			     ipm_eap1_status_reply_t *reply) {
 	const uint64_t received = call(Control, size, 0);
-	ipm_eap1_status_reply_t reply;
-	if (received > StatusFrameLimit ||
+	if (received <= StatusFrameLimit &&
 	    ipm_eap1_status_accept(session, session->peer, page, (size_t)received,
-				   &reply) != IpmEap1StatusOk ||
-	    reply.status != IpmEap1Ok)
-		finish(17);
+				   reply) == IpmEap1StatusOk)
+		return true;
+
+	ipm_eap1_status_cancel(session);
+	return false;
+}
+
+static ipm_eap1_status_reply_t receive_control(ipm_eap1_status_session_t *session, size_t size) {
+	ipm_eap1_status_reply_t reply;
+	if (!exchange_control(session, size, &reply) || reply.status != IpmEap1Ok) finish(17);
 	return reply;
 }
 

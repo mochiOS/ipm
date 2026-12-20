@@ -119,6 +119,35 @@ static void test_operation_status_matches_query(void) {
 	Assert(accept(&session, operation, sizeof(operation), &reply) == IpmEap1StatusOk);
 }
 
+static void test_operation_confirmation(void) {
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	const ipm_eap1_status_query_t query = {1, 1, true, 1};
+	uint8_t frame[IpmEap1StatusFrameCapacity];
+	size_t size;
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+
+	for (uint8_t permit = 0; permit <= 5; permit++) {
+		const uint8_t spent = permit >= 2 && permit <= 4 ? 0xf5 : 0xf4;
+		uint8_t operation[] = {0x82, 0, 0x86, 0x82, 1, 1, 1, 5, permit, spent, 0xf6};
+		Assert(ipm_eap1_status_begin(&session, &query, frame, sizeof(frame), &size) ==
+		       IpmEap1StatusOk);
+		Assert(accept(&session, operation, sizeof(operation), &reply) == IpmEap1StatusOk);
+		Assert(ipm_eap1_operation_confirmed(&reply, IpmEap1PlanRegister, 5) == (permit == 0));
+		Assert(ipm_eap1_operation_confirmed(&reply, IpmEap1Execute, 5) == (permit == 2));
+		Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1PlanRegister, 6));
+		Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1Execute, 6));
+		Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1CloseGate, 5));
+
+		operation[10] = 0;
+		Assert(ipm_eap1_status_begin(&session, &query, frame, sizeof(frame), &size) ==
+		       IpmEap1StatusOk);
+		Assert(accept(&session, operation, sizeof(operation), &reply) == IpmEap1StatusOk);
+		Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1PlanRegister, 5));
+		Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1Execute, 5));
+	}
+}
+
 static void test_recover_lost_publication(void) {
 	const uint8_t initial[] = {0x82, 0, 0x88, 7, 1, 0xf6, 0xf6, 0xf6, 0xf6, 0xf4, 0xf4};
 	const ipm_eap1_descriptor_t descriptor = {
@@ -204,6 +233,7 @@ int main(void) {
 	RunTest(test_status_round_trip);
 	RunTest(test_cancel_and_sequence_exhaustion);
 	RunTest(test_operation_status_matches_query);
+	RunTest(test_operation_confirmation);
 	RunTest(test_recover_lost_publication);
 	RunTest(test_publication_reply_and_deadline);
 	return ipm_test_end();
