@@ -49,7 +49,7 @@ static int read_at_most(ipm_cbor_reader_t *reader, uint64_t max) {
 	return ipm_cbor_read_uint(reader, &value) == IpmCborOk && value <= max;
 }
 
-static int read_contract_version(ipm_cbor_reader_t *reader) {
+static int read_positive_u32(ipm_cbor_reader_t *reader) {
 	uint64_t value;
 	return ipm_cbor_read_uint(reader, &value) == IpmCborOk &&
 	       value != 0 && value <= UINT32_MAX;
@@ -73,8 +73,8 @@ static int read_ref_or_null(ipm_cbor_reader_t *reader) {
 	return read_null(reader) || read_ref(reader);
 }
 
-static int read_uint_or_null(ipm_cbor_reader_t *reader) {
-	return read_null(reader) || read_uint(reader);
+static int read_step_or_null(ipm_cbor_reader_t *reader) {
+	return read_null(reader) || read_positive_u32(reader);
 }
 
 static int read_value(ipm_cbor_reader_t *reader) {
@@ -134,7 +134,7 @@ static int read_submit(ipm_cbor_reader_t *reader) {
 	return read_count(reader, 10) && read_ref(reader) &&
 	       read_positive(reader) &&
 	       ipm_cbor_read_uint(reader, &mode) == IpmCborOk && mode <= 1 &&
-	       read_operation_name(reader) && read_contract_version(reader) &&
+	       read_operation_name(reader) && read_positive_u32(reader) &&
 	       read_ref(reader) && read_ref(reader) &&
 	       (mode == 0 ? read_null(reader) : read_ref(reader)) &&
 	       read_ref(reader) && read_value(reader);
@@ -147,7 +147,7 @@ static int read_delegated_mode(ipm_cbor_reader_t *reader) {
 
 static int read_intended_submit(ipm_cbor_reader_t *reader) {
 	return RECORD(reader, read_ref, read_positive, read_delegated_mode,
-		      read_operation_name, read_contract_version, read_ref,
+		      read_operation_name, read_positive_u32, read_ref,
 		      read_ref, read_ref, read_value);
 }
 
@@ -228,23 +228,31 @@ static int read_deadline_or_null(ipm_cbor_reader_t *reader) {
 		read_time_range(reader));
 }
 
+static int read_execution_window(ipm_cbor_reader_t *reader) {
+	if (read_null(reader)) return read_null(reader) && read_null(reader);
+	return read_time_range(reader) && read_positive(reader);
+}
+
 static int read_eap1_request(uint16_t kind, ipm_cbor_reader_t *reader) {
 	switch (kind) {
 	case IpmEap1PlanRegister:
-		return RECORD(reader, read_ref, read_uint, read_positive,
+		return RECORD(reader, read_ref, read_positive_u32, read_positive,
 			      read_contract_name, read_ref, read_value, read_value,
 			      read_ref);
 	case IpmEap1Execute:
 		return read_count(reader, 6) && read_ref(reader) &&
-		       read_uint(reader) && read_positive(reader) &&
-		       read_time_range(reader) && read_positive(reader);
+		       read_positive_u32(reader) && read_positive(reader) &&
+		       read_execution_window(reader);
 	case IpmEap1CloseGate:
 		return RECORD(reader, read_ref, read_ref, read_positive,
 			      read_value);
-	case IpmEap1Status: return RECORD(reader, read_ref, read_uint_or_null);
+	case IpmEap1Status: return RECORD(reader, read_ref, read_step_or_null);
 	case IpmEap1Publish:
 		return RECORD(reader, read_positive, read_ref, read_digest,
-			      read_deadline_or_null);
+			      read_ref, read_digest, read_deadline_or_null);
+	case IpmEap1StateStatus: return read_count(reader, 0);
+	case IpmEap1ViewAcquire: return RECORD(reader, read_positive);
+	case IpmEap1ViewRelease: return RECORD(reader, read_ref);
 	default: return 0;
 	}
 }
@@ -290,7 +298,8 @@ ipm_frame_error_t ipm_decode_frame(ipm_frame_endpoint_t endpoint,
 		allowed_kind =
 			(header.kind >= IpmEap1PlanRegister &&
 			 header.kind <= IpmEap1Status) ||
-			header.kind == IpmEap1Publish;
+			(header.kind >= IpmEap1Publish &&
+			 header.kind <= IpmEap1ViewRelease);
 		break;
 	case IpmFrameEap1Response:
 		ea01 = 0;

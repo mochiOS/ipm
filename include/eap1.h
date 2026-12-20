@@ -13,6 +13,9 @@ typedef enum ipm_eap1_kind {
 	IpmEap1Observation = 5,
 	IpmEap1Reply = 6,
 	IpmEap1Publish = 7,
+	IpmEap1StateStatus = 8,
+	IpmEap1ViewAcquire = 9,
+	IpmEap1ViewRelease = 10,
 } ipm_eap1_kind_t;
 
 typedef enum ipm_eap1_status {

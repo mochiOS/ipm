@@ -53,14 +53,18 @@ static void test_valid_messages(void) {
 	const uint8_t control[] = {0x81, REF};
 	const uint8_t no_result[] = {0x83, 1, 0, 0xf6};
 	const uint8_t result[] = {0x83, 0, 1, 0x86, REF, 1, 2, 1, 0, 0xf6};
-	const uint8_t plan[] = {0x88, REF, 0, 1, 0x61, 'c', REF,
+	const uint8_t plan[] = {0x88, REF, 1, 1, 0x61, 'c', REF,
 				 0x80, 0xf6, REF};
-	const uint8_t execute[] = {0x86, REF, 0, 1, 0, 1, 1};
+	const uint8_t execute[] = {0x86, REF, 1, 1, 0, 1, 1};
 	const uint8_t close_gate[] = {0x84, REF, REF, 1, 0x61, 'c'};
 	const uint8_t protected_status[] = {0x82, REF, 0xf6};
 	const uint8_t observation[] = {0x85, REF, 0, 1, 0, 0xf6};
 	const uint8_t reply[] = {0x82, 0, 0xf6};
-	const uint8_t publish[40] = {0x84, 1, REF, 0x58, 32, [39] = 0xf6};
+	const uint8_t publish[77] = {0x86, 1, REF, 0x58, 32,
+				     [39] = 0x82, 2, 1, 0x58, 32, [76] = 0xf6};
+	const uint8_t state[] = {0x80};
+	const uint8_t acquire[] = {0x81, 1};
+	const uint8_t untimed[] = {0x86, REF, 1, 1, 0xf6, 0xf6, 0xf6};
 
 	const struct {
 		ipm_frame_endpoint_t endpoint;
@@ -82,6 +86,10 @@ static void test_valid_messages(void) {
 		{IpmFrameEap1Request, 'P', IpmEap1CloseGate, close_gate, sizeof(close_gate)},
 		{IpmFrameEap1Request, 'P', IpmEap1Status, protected_status, sizeof(protected_status)},
 		{IpmFrameEap1Request, 'P', IpmEap1Publish, publish, sizeof(publish)},
+		{IpmFrameEap1Request, 'P', IpmEap1StateStatus, state, sizeof(state)},
+		{IpmFrameEap1Request, 'P', IpmEap1ViewAcquire, acquire, sizeof(acquire)},
+		{IpmFrameEap1Request, 'P', IpmEap1ViewRelease, control, sizeof(control)},
+		{IpmFrameEap1Request, 'P', IpmEap1Execute, untimed, sizeof(untimed)},
 		{IpmFrameEap1Response, 'P', IpmEap1Reply, reply, sizeof(reply)},
 		{IpmFrameEap1Response, 'P', IpmEap1Observation, observation, sizeof(observation)},
 	};
@@ -126,10 +134,16 @@ static void test_invalid_payloads(void) {
 		Assert(decode(IpmFrameEa01Request, '0', IpmEa01Status, cases[i].buf,
 			      cases[i].len, &header) == IpmFrameInvalidPayload);
 
-	const uint8_t invalid_deadline[] = {0x86, REF, 0, 1, 1, 1, 1};
+	const uint8_t invalid_deadline[] = {0x86, REF, 1, 1, 1, 1, 1};
 	Assert(decode(IpmFrameEap1Request, 'P', IpmEap1Execute, invalid_deadline,
 		      sizeof(invalid_deadline), &header) == IpmFrameInvalidPayload);
-	const uint8_t short_digest[] = {0x84, 1, REF, 0x41, 0, 0xf6};
+	const uint8_t legacy[40] = {0x84, 1, REF, 0x58, 32, [39] = 0xf6};
+	Assert(decode(IpmFrameEap1Request, 'P', IpmEap1Publish, legacy,
+		      sizeof(legacy), &header) == IpmFrameInvalidPayload);
+	const uint8_t zero_step[] = {0x82, REF, 0};
+	Assert(decode(IpmFrameEap1Request, 'P', IpmEap1Status, zero_step,
+		      sizeof(zero_step), &header) == IpmFrameInvalidPayload);
+	const uint8_t short_digest[] = {0x86, 1, REF, 0x41, 0, REF, 0x41, 0, 0xf6};
 	Assert(decode(IpmFrameEap1Request, 'P', IpmEap1Publish, short_digest,
 		      sizeof(short_digest), &header) == IpmFrameInvalidPayload);
 	const uint8_t in_progress_success[] = {0x83, 0, 1, 0x86, REF, 1, 1, 1,

@@ -6,29 +6,31 @@
 #include "abi/frame.h"
 #include "eap1_status.h"
 #include "framework/test.h"
+#include "../src/wire_write.h"
 
 #include <string.h>
 
 static const ipm_eap1_peer_t server = {.endpoint = 5, .generation = 9};
-static const ipm_eap1_status_query_t descriptor = {.id = 1, .generation = 1};
+static const ipm_eap1_status_query_t control = {.id = 1, .generation = 1};
 
 static void test_status_round_trip(void) {
 	const uint8_t selector[] = {0x82, 0x82, 1, 1, 0xf6};
 	const uint8_t reply[] = {
 		'E', 'A', 'P', '1', 1, 0, 0, 0, IpmEap1Reply, 0, 0, 0,
-		5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x82, 0, 0x82, 1, 0xf6};
+		11, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+		0x82, 0, 0x84, 0x82, 1, 1, 0x82, 2, 1, 5, 0};
 	ipm_eap1_status_session_t session;
 	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
 	uint8_t request[IpmEap1StatusFrameCapacity];
 	size_t size = 0;
-	Assert(ipm_eap1_status_begin(&session, &descriptor, request, sizeof(request),
+	Assert(ipm_eap1_status_begin(&session, &control, request, sizeof(request),
 				    &size) == IpmEap1StatusOk);
 	ipm_frame_header_t header = {0};
 	Assert(ipm_decode_frame(IpmFrameEap1Request, request, size, &header) == IpmFrameOk);
 	Assert(header.kind == IpmEap1Status && header.sequence == 1);
 	Assert(header.payload_len == sizeof(selector));
 	Assert(memcmp(request + IpmFrameHeaderSize, selector, sizeof(selector)) == 0);
-	Assert(ipm_eap1_status_begin(&session, &descriptor, request, sizeof(request),
+	Assert(ipm_eap1_status_begin(&session, &control, request, sizeof(request),
 				    &size) == IpmEap1StatusBusy);
 
 	ipm_eap1_status_reply_t out = {.status = IpmEap1Unknown};
@@ -46,7 +48,7 @@ static void test_status_round_trip(void) {
 	Assert(out.status == IpmEap1Unknown && session.pending_sequence == 1);
 	Assert(ipm_eap1_status_accept(&session, server, reply, sizeof(reply),
 				     &out) == IpmEap1StatusOk);
-	Assert(out.status == IpmEap1Ok && out.value.data == reply + 26 && out.value.len == 3);
+	Assert(out.status == IpmEap1Ok && out.value.data == reply + 26 && out.value.len == 9);
 	Assert(ipm_eap1_status_accept(&session, server, reply, sizeof(reply),
 				     &out) == IpmEap1StatusNoPending);
 }
@@ -54,7 +56,7 @@ static void test_status_round_trip(void) {
 static void test_cancel_and_sequence_exhaustion(void) {
 	ipm_eap1_status_session_t session;
 	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
-	const ipm_eap1_status_query_t query = {UINT64_MAX, UINT64_MAX, true, UINT64_MAX};
+	const ipm_eap1_status_query_t query = {UINT64_MAX, UINT64_MAX, true, UINT32_MAX};
 	uint8_t request[IpmEap1StatusFrameCapacity] = {0};
 	size_t size = 0;
 	Assert(ipm_eap1_status_begin(&session, &query, request, sizeof(request) - 1,
@@ -79,8 +81,130 @@ static void test_cancel_and_sequence_exhaustion(void) {
 				    &size) == IpmEap1StatusSequenceExhausted);
 }
 
+static ipm_eap1_status_error_t accept(ipm_eap1_status_session_t *session,
+				      const uint8_t *payload, size_t size,
+				      ipm_eap1_status_reply_t *out) {
+	static uint8_t reply[IpmEap1PublishFrameCapacity];
+	ipm_write_frame_header(reply, 'P', IpmEap1Reply, (uint32_t)size, session->pending_sequence);
+	memcpy(reply + IpmFrameHeaderSize, payload, size);
+	return ipm_eap1_status_accept(session, server, reply, IpmFrameHeaderSize + size, out);
+}
+
+static void test_operation_status_matches_query(void) {
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	uint8_t frame[IpmEap1StatusFrameCapacity];
+	size_t size;
+	ipm_eap1_status_query_t query = {1, 1, true, 0};
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	Assert(ipm_eap1_status_begin(&session, &query, frame, sizeof(frame), &size) ==
+	       IpmEap1StatusInvalidArgument);
+	query.step = UINT64_C(1) << 32;
+	Assert(ipm_eap1_status_begin(&session, &query, frame, sizeof(frame), &size) ==
+	       IpmEap1StatusInvalidArgument);
+	query.step = 1;
+	Assert(ipm_eap1_status_begin(&session, &query, frame, sizeof(frame), &size) ==
+	       IpmEap1StatusOk);
+
+	uint8_t operation[] = {0x82, 0, 0x86, 0x82, 1, 1, 1, 5, 3, 0xf5, 0xf6};
+	const uint8_t invalid[][2] = {{4, 2}, {5, 2}, {6, 2}, {7, 0}, {8, 6}, {9, 0xf4}, {10, 4}};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		const size_t index = invalid[i][0];
+		const uint8_t saved = operation[index];
+		operation[index] = invalid[i][1];
+		Assert(accept(&session, operation, sizeof(operation), &reply) ==
+		       IpmEap1StatusInvalidReply);
+		operation[index] = saved;
+	}
+	Assert(accept(&session, operation, sizeof(operation), &reply) == IpmEap1StatusOk);
+}
+
+static void test_recover_lost_publication(void) {
+	const uint8_t initial[] = {0x82, 0, 0x88, 7, 1, 0xf6, 0xf6, 0xf6, 0xf6, 0xf4, 0xf4};
+	const ipm_eap1_descriptor_t descriptor = {
+		.candidate = {8, 1}, .candidate_digest = {0x47},
+		.projection = {9, 1}, .projection_digest = {0x54}};
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	uint8_t frame[IpmEap1PublishFrameCapacity];
+	size_t size;
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+
+	const uint8_t partial[] = {0x82, 0, 0x88, 7, 1, 0xf6, 0xf6, 0x82, 1, 1, 0xf6, 0xf4, 0xf4};
+	Assert(accept(&session, partial, sizeof(partial), &reply) == IpmEap1StatusInvalidReply);
+	Assert(accept(&session, initial, sizeof(initial), &reply) == IpmEap1StatusOk);
+	Assert(!reply.state.published && session.boot_epoch == 7);
+
+	Assert(ipm_eap1_publish_begin(&session, 1, &descriptor, NULL, frame, sizeof(frame),
+				     &size) == IpmEap1StatusOk);
+	ipm_frame_header_t header;
+	Assert(ipm_decode_frame(IpmFrameEap1Request, frame, size, &header) == IpmFrameOk);
+	Assert(header.kind == IpmEap1Publish && header.sequence == 2);
+
+	uint8_t state[81] = {0x82, 0, 0x88, 7, 2, 0x82, 8, 1, 0x58, 32, 0x47,
+			     [42] = 0x82, 9, 1, 0x58, 32, 0x54, [79] = 0xf4, 0xf4};
+	Assert(memcmp(frame + IpmFrameHeaderSize + 2, state + 5, 74) == 0);
+	ipm_eap1_status_cancel(&session);
+	Assert(ipm_eap1_publish_begin(&session, 1, &descriptor, NULL, frame, sizeof(frame),
+				     &size) == IpmEap1StatusBusy);
+
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, initial, sizeof(initial), &reply) == IpmEap1StatusOk);
+	Assert(!reply.publication_confirmed && session.publication_unknown);
+
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	state[3]++;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
+	state[3]--;
+	state[78]++;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(!reply.publication_confirmed && session.publication_unknown);
+
+	state[78]--;
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(reply.publication_confirmed && !session.publication_unknown);
+	Assert(reply.state.generation == 2 && reply.state.descriptor.projection.id == 9);
+}
+
+static void test_publication_reply_and_deadline(void) {
+	const ipm_eap1_descriptor_t descriptor = {
+		.candidate = {UINT64_MAX, UINT64_MAX},
+		.projection = {UINT64_MAX - 1, UINT64_MAX}};
+	ipm_eap1_deadline_t deadline = {UINT64_MAX, UINT64_MAX - 1, UINT64_MAX};
+	const uint64_t revision = UINT64_MAX - 1;
+	uint8_t frame[IpmEap1PublishFrameCapacity];
+	ipm_eap1_status_session_t session;
+	size_t size;
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	session.boot_epoch = 7;
+	Assert(ipm_eap1_publish_begin(&session, revision, &descriptor, &deadline, frame,
+				     sizeof(frame) - 1, &size) == IpmEap1StatusBufferTooSmall);
+	Assert(!session.publication_unknown && session.next_sequence == 1);
+	Assert(ipm_eap1_publish_begin(&session, revision, &descriptor, &deadline, frame,
+				     sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(size == sizeof(frame));
+	ipm_frame_header_t header;
+	Assert(ipm_decode_frame(IpmFrameEap1Request, frame, size, &header) == IpmFrameOk);
+
+	uint8_t result[118] = {0x82, 0, 0x85};
+	ipm_write_cbor_uint(result + 3, UINT64_MAX);
+	memcpy(result + 12, frame + IpmFrameHeaderSize + 10, sizeof(result) - 12);
+	ipm_eap1_status_reply_t reply;
+	result[117] = 1;
+	Assert(accept(&session, result, sizeof(result), &reply) == IpmEap1StatusInvalidReply);
+	Assert(session.publication_unknown);
+	result[117] = 0;
+	Assert(accept(&session, result, sizeof(result), &reply) == IpmEap1StatusOk);
+	Assert(reply.publication_confirmed && !session.publication_unknown);
+}
+
 int main(void) {
 	RunTest(test_status_round_trip);
 	RunTest(test_cancel_and_sequence_exhaustion);
+	RunTest(test_operation_status_matches_query);
+	RunTest(test_recover_lost_publication);
+	RunTest(test_publication_reply_and_deadline);
 	return ipm_test_end();
 }

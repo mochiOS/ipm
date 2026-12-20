@@ -18,38 +18,297 @@ ipm_eap1_status_error_t ipm_eap1_status_bind(ipm_eap1_status_session_t *session,
 	return IpmEap1StatusOk;
 }
 
+static bool valid_ref(ipm_eap1_ref_t ref) {
+	return ref.id != 0 && ref.generation != 0;
+}
+
+static size_t write_ref(uint8_t *out, ipm_eap1_ref_t ref) {
+	out[0] = 0x82;
+	size_t end = 1 + ipm_write_cbor_uint(out + 1, ref.id);
+	return end + ipm_write_cbor_uint(out + end, ref.generation);
+}
+
+static size_t write_digest(uint8_t *out, const uint8_t digest[32]) {
+	out[0] = 0x58;
+	out[1] = 32;
+	for (size_t i = 0; i < 32; i++) out[2 + i] = digest[i];
+	return 34;
+}
+
+static ipm_eap1_status_error_t begin(ipm_eap1_status_session_t *session,
+				     ipm_eap1_kind_t kind,
+				     const uint8_t *payload, size_t length,
+				     uint8_t *frame, size_t capacity, size_t *size) {
+	if (session == NULL || !valid_peer(session->peer) || frame == NULL || size == NULL)
+		return IpmEap1StatusInvalidArgument;
+	if (session->pending_sequence != 0) return IpmEap1StatusBusy;
+	if (session->next_sequence == 0) return IpmEap1StatusSequenceExhausted;
+	if (payload == NULL || length > IpmFrameMaxPayload) return IpmEap1StatusInvalidArgument;
+	if (IpmFrameHeaderSize + length > capacity) return IpmEap1StatusBufferTooSmall;
+
+	ipm_write_frame_header(frame, 'P', (uint16_t)kind, (uint32_t)length, session->next_sequence);
+	for (size_t i = 0; i < length; i++) frame[IpmFrameHeaderSize + i] = payload[i];
+
+	if (kind == IpmEap1PlanRegister || kind == IpmEap1Execute || kind == IpmEap1CloseGate) {
+		ipm_frame_header_t header;
+		if (ipm_decode_frame(IpmFrameEap1Request, frame, IpmFrameHeaderSize + length,
+				     &header) != IpmFrameOk)
+			return IpmEap1StatusInvalidArgument;
+	}
+
+	session->pending_kind = kind;
+	session->pending_sequence = session->next_sequence++;
+	*size = IpmFrameHeaderSize + length;
+	return IpmEap1StatusOk;
+}
+
+ipm_eap1_status_error_t ipm_eap1_command_begin(ipm_eap1_status_session_t *session,
+					      ipm_eap1_kind_t kind,
+					      ipm_cbor_span_t payload,
+					      uint8_t *frame,
+					      size_t capacity,
+					      size_t *size) {
+	if (kind != IpmEap1PlanRegister && kind != IpmEap1Execute && kind != IpmEap1CloseGate)
+		return IpmEap1StatusInvalidArgument;
+	if (session != NULL && session->publication_unknown && kind != IpmEap1CloseGate)
+		return IpmEap1StatusBusy;
+	return begin(session, kind, payload.data, payload.len, frame, capacity, size);
+}
+
 ipm_eap1_status_error_t ipm_eap1_status_begin(ipm_eap1_status_session_t *session,
 					   const ipm_eap1_status_query_t *query,
 					   uint8_t *frame,
 					   size_t capacity,
 					   size_t *size) {
-	if (session == NULL || query == NULL || frame == NULL || size == NULL ||
-	    !valid_peer(session->peer) || query->id == 0 || query->generation == 0)
+	if (query == NULL || query->id == 0 || query->generation == 0 ||
+	    (query->has_step && (query->step == 0 || query->step > UINT32_MAX)))
 		return IpmEap1StatusInvalidArgument;
-	if (session->pending_sequence != 0) return IpmEap1StatusBusy;
-	const uint64_t sequence = session->next_sequence;
-	if (sequence == 0) return IpmEap1StatusSequenceExhausted;
 
-	uint8_t request[IpmEap1StatusFrameCapacity];
-	size_t end = IpmFrameHeaderSize;
+	uint8_t request[IpmEap1StatusFrameCapacity - IpmFrameHeaderSize];
+	size_t end = 0;
 	request[end++] = 0x82;
-	request[end++] = 0x82;
-	end += ipm_write_cbor_uint(request + end, query->id);
-	end += ipm_write_cbor_uint(request + end, query->generation);
+	end += write_ref(request + end, (ipm_eap1_ref_t){query->id, query->generation});
 	if (query->has_step)
 		end += ipm_write_cbor_uint(request + end, query->step);
 	else
 		request[end++] = 0xf6;
-	if (end > capacity) return IpmEap1StatusBufferTooSmall;
 
-	ipm_write_frame_header(request, 'P', IpmEap1Status,
-			       (uint32_t)(end - IpmFrameHeaderSize), sequence);
-	for (size_t i = 0; i < end; i++) frame[i] = request[i];
+	const ipm_eap1_status_error_t result =
+		begin(session, IpmEap1Status, request, end, frame, capacity, size);
+	if (result == IpmEap1StatusOk) session->query = *query;
+	return result;
+}
 
-	session->pending_sequence = sequence;
-	session->next_sequence = sequence + 1;
-	*size = end;
-	return IpmEap1StatusOk;
+ipm_eap1_status_error_t ipm_eap1_state_begin(ipm_eap1_status_session_t *session,
+					    uint8_t *frame,
+					    size_t capacity,
+					    size_t *size) {
+	const uint8_t request[] = {0x80};
+	return begin(session, IpmEap1StateStatus, request, sizeof(request), frame, capacity, size);
+}
+
+ipm_eap1_status_error_t ipm_eap1_publish_begin(ipm_eap1_status_session_t *session,
+					      uint64_t expected_generation,
+					      const ipm_eap1_descriptor_t *descriptor,
+					      const ipm_eap1_deadline_t *deadline,
+					      uint8_t *frame,
+					      size_t capacity,
+					      size_t *size) {
+	if (session == NULL || session->boot_epoch == 0 || descriptor == NULL ||
+	    expected_generation == 0 || expected_generation == UINT64_MAX ||
+	    !valid_ref(descriptor->candidate) || !valid_ref(descriptor->projection))
+		return IpmEap1StatusInvalidArgument;
+	if (session->publication_unknown) return IpmEap1StatusBusy;
+	if (deadline != NULL && (deadline->clock_epoch == 0 ||
+				 deadline->not_before >= deadline->expires_at))
+		return IpmEap1StatusInvalidArgument;
+
+	uint8_t request[IpmEap1PublishFrameCapacity - IpmFrameHeaderSize];
+	size_t end = 0;
+	request[end++] = 0x86;
+	end += ipm_write_cbor_uint(request + end, expected_generation);
+	end += write_ref(request + end, descriptor->candidate);
+	end += write_digest(request + end, descriptor->candidate_digest);
+	end += write_ref(request + end, descriptor->projection);
+	end += write_digest(request + end, descriptor->projection_digest);
+	if (deadline == NULL) {
+		request[end++] = 0xf6;
+	} else {
+		request[end++] = 0x83;
+		end += ipm_write_cbor_uint(request + end, deadline->clock_epoch);
+		end += ipm_write_cbor_uint(request + end, deadline->not_before);
+		end += ipm_write_cbor_uint(request + end, deadline->expires_at);
+	}
+
+	const ipm_eap1_status_error_t result =
+		begin(session, IpmEap1Publish, request, end, frame, capacity, size);
+	if (result == IpmEap1StatusOk) {
+		session->expected_generation = expected_generation;
+		session->pending_descriptor = *descriptor;
+		session->publication_unknown = true;
+	}
+	return result;
+}
+
+ipm_eap1_status_error_t ipm_eap1_view_acquire(ipm_eap1_status_session_t *session,
+					     uint64_t expected_generation,
+					     uint8_t *frame,
+					     size_t capacity,
+					     size_t *size) {
+	if (session == NULL || expected_generation == 0) return IpmEap1StatusInvalidArgument;
+	if (session->publication_unknown) return IpmEap1StatusBusy;
+
+	uint8_t request[10] = {0x81};
+	const size_t end = 1 + ipm_write_cbor_uint(request + 1, expected_generation);
+	const ipm_eap1_status_error_t result =
+		begin(session, IpmEap1ViewAcquire, request, end, frame, capacity, size);
+	if (result == IpmEap1StatusOk) session->expected_generation = expected_generation;
+	return result;
+}
+
+ipm_eap1_status_error_t ipm_eap1_view_release(ipm_eap1_status_session_t *session,
+					     ipm_eap1_ref_t view,
+					     uint8_t *frame,
+					     size_t capacity,
+					     size_t *size) {
+	if (!valid_ref(view)) return IpmEap1StatusInvalidArgument;
+
+	uint8_t request[20] = {0x81};
+	const size_t end = 1 + write_ref(request + 1, view);
+	return begin(session, IpmEap1ViewRelease, request, end, frame, capacity, size);
+}
+
+static bool read_array(ipm_cbor_reader_t *reader, uint64_t expected) {
+	uint64_t count;
+	return ipm_cbor_read_array(reader, &count) == IpmCborOk && count == expected;
+}
+
+static bool read_positive(ipm_cbor_reader_t *reader, uint64_t *value) {
+	return ipm_cbor_read_uint(reader, value) == IpmCborOk && *value != 0;
+}
+
+static bool read_ref(ipm_cbor_reader_t *reader, ipm_eap1_ref_t *ref) {
+	return read_array(reader, 2) && read_positive(reader, &ref->id) &&
+	       read_positive(reader, &ref->generation);
+}
+
+static bool read_digest(ipm_cbor_reader_t *reader, uint8_t digest[32]) {
+	ipm_cbor_span_t bytes;
+	if (ipm_cbor_read_bytes(reader, &bytes) != IpmCborOk || bytes.len != 32)
+		return false;
+	for (size_t i = 0; i < 32; i++) digest[i] = bytes.data[i];
+	return true;
+}
+
+static bool read_descriptor(ipm_cbor_reader_t *reader, ipm_eap1_descriptor_t *descriptor) {
+	return read_ref(reader, &descriptor->candidate) &&
+	       read_digest(reader, descriptor->candidate_digest) &&
+	       read_ref(reader, &descriptor->projection) &&
+	       read_digest(reader, descriptor->projection_digest);
+}
+
+static bool matches_publication(const ipm_eap1_status_session_t *session,
+				const ipm_eap1_state_t *state) {
+	const ipm_eap1_descriptor_t *a = &session->pending_descriptor;
+	const ipm_eap1_descriptor_t *b = &state->descriptor;
+	if (!session->publication_unknown || !state->published ||
+	    session->boot_epoch != state->boot_epoch ||
+	    session->expected_generation + 1 != state->generation ||
+	    a->candidate.id != b->candidate.id ||
+	    a->candidate.generation != b->candidate.generation ||
+	    a->projection.id != b->projection.id ||
+	    a->projection.generation != b->projection.generation)
+		return false;
+
+	for (size_t i = 0; i < 32; i++) {
+		if (a->candidate_digest[i] != b->candidate_digest[i] ||
+		    a->projection_digest[i] != b->projection_digest[i])
+			return false;
+	}
+	return true;
+}
+
+static bool read_state(ipm_cbor_reader_t *reader, ipm_eap1_state_t *state) {
+	if (!read_array(reader, 8) || !read_positive(reader, &state->boot_epoch) ||
+	    !read_positive(reader, &state->generation))
+		return false;
+
+	if (ipm_cbor_read_null(reader) == IpmCborOk) {
+		for (unsigned i = 0; i < 3; i++) {
+			if (ipm_cbor_read_null(reader) != IpmCborOk) return false;
+		}
+	} else {
+		if (!read_descriptor(reader, &state->descriptor)) return false;
+		state->published = true;
+	}
+
+	int closed;
+	int permanent;
+	if (ipm_cbor_read_bool(reader, &closed) != IpmCborOk ||
+	    ipm_cbor_read_bool(reader, &permanent) != IpmCborOk || (permanent && !closed))
+		return false;
+	state->gate_closed = closed != 0;
+	state->permanent_closed = permanent != 0;
+	return true;
+}
+
+static bool read_phase(ipm_cbor_reader_t *reader) {
+	uint64_t phase;
+	return ipm_cbor_read_uint(reader, &phase) == IpmCborOk && phase <= 3;
+}
+
+static bool read_status(ipm_cbor_reader_t *reader, const ipm_eap1_status_query_t *query) {
+	ipm_eap1_ref_t ref;
+	uint64_t epoch;
+	if (!read_array(reader, query->has_step ? 6 : 4) || !read_ref(reader, &ref) ||
+	    ref.id != query->id || ref.generation != query->generation)
+		return false;
+	if (!query->has_step)
+		return read_ref(reader, &ref) && read_positive(reader, &epoch) && read_phase(reader);
+
+	uint64_t step;
+	uint64_t permit;
+	int spent;
+	if (!read_positive(reader, &step) || step != query->step || !read_positive(reader, &epoch) ||
+	    ipm_cbor_read_uint(reader, &permit) != IpmCborOk || permit > 5 ||
+	    ipm_cbor_read_bool(reader, &spent) != IpmCborOk)
+		return false;
+	if (spent != (permit >= 2 && permit <= 4)) return false;
+	return ipm_cbor_read_null(reader) == IpmCborOk || read_phase(reader);
+}
+
+static bool read_success(const ipm_eap1_status_session_t *session,
+			 ipm_cbor_reader_t *reader, ipm_eap1_status_reply_t *reply) {
+	uint64_t permit;
+	switch (session->pending_kind) {
+	case IpmEap1PlanRegister:
+	case IpmEap1Execute:
+		return ipm_cbor_read_uint(reader, &permit) == IpmCborOk &&
+		       (permit == 2 || permit == 5 ||
+			(session->pending_kind == IpmEap1PlanRegister && (permit == 0 || permit == 4)));
+	case IpmEap1CloseGate: return ipm_cbor_read_null(reader) == IpmCborOk;
+	case IpmEap1Status: return read_status(reader, &session->query);
+	case IpmEap1StateStatus:
+		if (!read_state(reader, &reply->state)) return false;
+		if (session->boot_epoch != 0 && reply->state.boot_epoch != session->boot_epoch)
+			return false;
+		reply->publication_confirmed = matches_publication(session, &reply->state);
+		return true;
+	case IpmEap1Publish:
+		reply->state.boot_epoch = session->boot_epoch;
+		reply->state.published = true;
+		if (!read_array(reader, 5) || !read_positive(reader, &reply->state.generation) ||
+		    !read_descriptor(reader, &reply->state.descriptor))
+			return false;
+		reply->publication_confirmed = matches_publication(session, &reply->state);
+		return reply->publication_confirmed;
+	case IpmEap1ViewAcquire:
+		return read_array(reader, 2) && read_positive(reader, &reply->state.generation) &&
+		       reply->state.generation == session->expected_generation &&
+		       read_ref(reader, &reply->view);
+	case IpmEap1ViewRelease: return ipm_cbor_read_null(reader) == IpmCborOk;
+	default: return false;
+	}
 }
 
 ipm_eap1_status_error_t ipm_eap1_status_accept(ipm_eap1_status_session_t *session,
@@ -76,9 +335,20 @@ ipm_eap1_status_error_t ipm_eap1_status_accept(ipm_eap1_status_session_t *sessio
 	if (ipm_cbor_read_array(&reader, &field) != IpmCborOk ||
 	    ipm_cbor_read_uint(&reader, &field) != IpmCborOk)
 		return IpmEap1StatusInvalidReply;
-	*out = (ipm_eap1_status_reply_t){
+	ipm_eap1_status_reply_t reply = {
 		.status = (ipm_eap1_status_t)field,
 		.value = {reader.buf + reader.offset, reader.len - reader.offset}};
+	if (reply.status == IpmEap1Ok) {
+		if (!read_success(session, &reader, &reply) || ipm_cbor_finish(&reader) != IpmCborOk)
+			return IpmEap1StatusInvalidReply;
+		if (session->pending_kind == IpmEap1StateStatus)
+			session->boot_epoch = reply.state.boot_epoch;
+		if (reply.publication_confirmed) session->publication_unknown = false;
+	} else if (session->pending_kind == IpmEap1Publish && reply.status != IpmEap1Unknown) {
+		session->publication_unknown = false;
+	}
+
+	*out = reply;
 	session->pending_sequence = 0;
 	return IpmEap1StatusOk;
 }

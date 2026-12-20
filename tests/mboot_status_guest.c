@@ -16,7 +16,7 @@ enum {
 	Shutdown = 2,
 	StatusExchange = 0x45410105,
 	StatusPrefix = 16,
-	StatusFrameLimit = 128,
+	StatusFrameLimit = 256,
 };
 
 #define InvalidArgument (UINT64_MAX - 1)
@@ -81,17 +81,6 @@ static ipm_eap1_peer_t reply_peer(void) {
 	return (ipm_eap1_peer_t){ipm_read_le64(page), ipm_read_le64(page + 8)};
 }
 
-static bool initial_descriptor(const ipm_eap1_status_reply_t *reply) {
-	if (reply->status != IpmEap1Ok) return false;
-	ipm_cbor_reader_t reader = {.buf = reply->value.data, .len = reply->value.len};
-	uint64_t count;
-	uint64_t generation;
-	return ipm_cbor_read_array(&reader, &count) == IpmCborOk && count == 2 &&
-	       ipm_cbor_read_uint(&reader, &generation) == IpmCborOk &&
-	       generation == 1 && ipm_cbor_read_null(&reader) == IpmCborOk &&
-	       ipm_cbor_finish(&reader) == IpmCborOk;
-}
-
 static void test_status_exchange(void) {
 	if (call(StatusExchange, 0, 0) != StatusPrefix) finish(2);
 	const ipm_eap1_peer_t peer = reply_peer();
@@ -100,11 +89,9 @@ static void test_status_exchange(void) {
 	    ipm_eap1_status_bind(&session, peer) != IpmEap1StatusOk)
 		finish(2);
 
-	const ipm_eap1_status_query_t query = {.id = 1, .generation = 1};
 	uint8_t request[IpmEap1StatusFrameCapacity];
 	size_t size;
-	if (ipm_eap1_status_begin(&session, &query, request, sizeof(request),
-				  &size) != IpmEap1StatusOk)
+	if (ipm_eap1_state_begin(&session, request, sizeof(request), &size) != IpmEap1StatusOk)
 		finish(3);
 	memcpy(page, request, size);
 	if (call(StatusExchange, size, peer.generation + 1) != InvalidArgument)
@@ -131,7 +118,10 @@ static void test_status_exchange(void) {
 		finish(7);
 	frame[16]--;
 	if (ipm_eap1_status_accept(&session, source, frame, len, &reply) !=
-		    IpmEap1StatusOk || !initial_descriptor(&reply))
+		    IpmEap1StatusOk ||
+	    reply.status != IpmEap1Ok || reply.state.published ||
+	    reply.state.generation != 1 || reply.state.gate_closed ||
+	    reply.state.permanent_closed)
 		finish(8);
 
 	memcpy(page, request, size);
