@@ -8,6 +8,7 @@
 #ifdef IPM_MBOOT_SUBMIT
 #include "ea01.h"
 #include "ea01_dispatch.h"
+#include "memory.h"
 #include "../src/wire_write.h"
 #endif
 

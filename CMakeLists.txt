@@ -13,6 +13,8 @@ set(IPM_CORE_SOURCES
         src/cbor.c
         src/eap1_status.c
         src/ea01_dispatch.c
+        src/memory.c
+        src/memory_projection.c
 )
 
 add_library(ipm_core STATIC ${IPM_CORE_SOURCES})
@@ -31,7 +33,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian frame cbor message eap1_status ea01_dispatch)
+foreach (test_name IN ITEMS endian frame cbor message eap1_status ea01_dispatch memory)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
@@ -49,8 +51,8 @@ endforeach ()
 
 option(IPM_BUILD_MBOOT_STATUS_GUESTS "Build the freestanding x86-64 mBoot fixtures" OFF)
 if (IPM_BUILD_MBOOT_STATUS_GUESTS)
-    set(IPM_MBOOT_TEST "status" CACHE STRING "mBoot fixture: status, submit, write or execute")
-    if (NOT IPM_MBOOT_TEST MATCHES "^(status|submit|write|execute)$")
+    set(IPM_MBOOT_TEST "status" CACHE STRING "mBoot fixture: status, submit, revoke, write or execute")
+    if (NOT IPM_MBOOT_TEST MATCHES "^(status|submit|revoke|write|execute)$")
         message(FATAL_ERROR "Unknown mBoot fixture: ${IPM_MBOOT_TEST}")
     endif ()
     foreach (domain IN ITEMS 1 3 4)
@@ -60,7 +62,9 @@ if (IPM_BUILD_MBOOT_STATUS_GUESTS)
         target_compile_definitions(${target} PRIVATE IPM_MBOOT_DOMAIN=${domain})
         if (NOT IPM_MBOOT_TEST STREQUAL "status")
             target_compile_definitions(${target} PRIVATE IPM_MBOOT_SUBMIT)
-            if (IPM_MBOOT_TEST STREQUAL "write")
+            if (IPM_MBOOT_TEST STREQUAL "revoke")
+                target_compile_definitions(${target} PRIVATE IPM_MBOOT_REVOKE)
+            elseif (IPM_MBOOT_TEST STREQUAL "write")
                 target_compile_definitions(${target} PRIVATE IPM_MBOOT_WRITE)
             elseif (IPM_MBOOT_TEST STREQUAL "execute")
                 target_compile_definitions(${target} PRIVATE IPM_MBOOT_EXECUTE)
