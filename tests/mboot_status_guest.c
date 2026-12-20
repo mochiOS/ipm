@@ -12,62 +12,7 @@
 #include "../src/wire_write.h"
 #endif
 
-enum {
-	Console = 0,
-	Shutdown = 2,
-	StatusExchange = 0x45410105,
-	StatusPrefix = 16,
-	StatusFrameLimit = 256,
-};
-
-#define InvalidArgument (UINT64_MAX - 1)
-
-struct boot_prefix {
-	uint64_t magic;
-	uint32_t version, size, domain, vcpu, backend;
-};
-
-static uint32_t backend;
-static uint8_t page[4096] __attribute__((section(".ea_control"), used));
-
-void *memcpy(void *dest, const void *src, size_t len) {
-	uint8_t *out = dest;
-	const uint8_t *in = src;
-	for (size_t i = 0; i < len; i++) out[i] = in[i];
-	return dest;
-}
-
-void *memset(void *dest, int value, size_t len) {
-	uint8_t *out = dest;
-	for (size_t i = 0; i < len; i++) out[i] = (uint8_t)value;
-	return dest;
-}
-
-int memcmp(const void *left, const void *right, size_t len) {
-	const uint8_t *a = left;
-	const uint8_t *b = right;
-	for (size_t i = 0; i < len; i++) {
-		if (a[i] != b[i]) return (int)a[i] - (int)b[i];
-	}
-	return 0;
-}
-
-static uint64_t call(uint64_t number, uint64_t arg0, uint64_t arg1) {
-	if (backend == 1)
-		__asm__ volatile("vmcall" : "+a"(number), "+D"(arg0), "+S"(arg1)
-				 : "d"(UINT64_C(0)) : "memory");
-	else
-		__asm__ volatile("vmmcall" : "+a"(number), "+D"(arg0), "+S"(arg1)
-				 : "d"(UINT64_C(0)) : "memory");
-	return number;
-}
-
-static void finish(uint64_t code) __attribute__((noreturn));
-
-static void finish(uint64_t code) {
-	call(Shutdown, code, 0);
-	for (;;) __asm__ volatile("hlt");
-}
+#include "../src/platform.h"
 
 static void report(const char *message) {
 	size_t len = 0;
@@ -121,7 +66,7 @@ static void test_status_exchange(void) {
 	if (ipm_eap1_status_accept(&session, source, frame, len, &reply) !=
 		    IpmEap1StatusOk ||
 	    reply.status != IpmEap1Ok || reply.state.published ||
-	    reply.state.generation != 1 || reply.state.gate_closed ||
+	    reply.state.generation != 1 || !reply.state.gate_closed ||
 	    reply.state.permanent_closed)
 		finish(8);
 
@@ -134,14 +79,24 @@ static void test_status_exchange(void) {
 
 void domain_entry(const struct boot_prefix *info) {
 	backend = info->backend;
-	if (info->magic != UINT64_C(0x00004d4f44554e4d) || info->domain != IPM_MBOOT_DOMAIN ||
+	if (info->version != 14 || info->size < sizeof(*info) || info->role != IPM_MBOOT_DOMAIN ||
+	    info->magic != UINT64_C(0x00004d4f44554e4d) || info->domain != IPM_MBOOT_DOMAIN ||
 	    info->vcpu != 0 || (backend != 1 && backend != 2))
 		finish(1);
 #ifdef IPM_MBOOT_SUBMIT
 	test_submit();
 #elif IPM_MBOOT_DOMAIN == 4
+#ifdef IPM_MBOOT_FAIL_BOOT
+	if (call(Ready, 0, 0) != InvalidArgument) finish(44);
+	finish(41);
+#endif
 	test_status_exchange();
+	if (call(Ready, 0, 0) != 0) finish(42);
+	while (call(0x45410101, 11, 0) != InvalidArgument ||
+	       call(0x45410101, 12, 0) != InvalidArgument)
+		call(1, 0, 0);
 #else
+	if (call(7, 0, 0) != UINT64_MAX) finish(43);
 	if (call(StatusExchange, 0, 0) != InvalidArgument) finish(2);
 	report("EAP1 STATUS: foreign domain denied\n");
 #endif

@@ -1,0 +1,83 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_PLATFORM_H
+#define IPM_PLATFORM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+	Yield = 1,
+	Send = 0x45410100,
+	Receive = 0x45410101,
+	Control = 0x45410102,
+	Measure = 0x45410108,
+	Seal = 0x45410103,
+	ReadView = 0x45410107,
+	MailboxPrefix = 16,
+	MailboxLimit = 128,
+};
+
+enum {
+	Console = 0,
+	Shutdown = 2,
+	Ready = 3,
+	StatusExchange = 0x45410105,
+	StatusPrefix = 16,
+	StatusFrameLimit = 256,
+};
+
+#define InvalidArgument (UINT64_MAX - 1)
+
+struct boot_prefix {
+	uint64_t magic;
+	uint32_t version, size, domain, vcpu, backend, role;
+};
+
+static uint32_t backend;
+static uint8_t mailbox[4096] __attribute__((section(".ea_mailbox"), used));
+static uint8_t page[4096] __attribute__((section(".ea_control"), used));
+
+void *memcpy(void *dest, const void *src, size_t len) {
+	uint8_t *out = dest;
+	const uint8_t *in = src;
+	for (size_t i = 0; i < len; i++) out[i] = in[i];
+	return dest;
+}
+
+void *memset(void *dest, int value, size_t len) {
+	uint8_t *out = dest;
+	for (size_t i = 0; i < len; i++) out[i] = (uint8_t)value;
+	return dest;
+}
+
+int memcmp(const void *left, const void *right, size_t len) {
+	const uint8_t *a = left;
+	const uint8_t *b = right;
+	for (size_t i = 0; i < len; i++) {
+		if (a[i] != b[i]) return (int)a[i] - (int)b[i];
+	}
+	return 0;
+}
+
+static uint64_t call(uint64_t number, uint64_t arg0, uint64_t arg1) {
+	if (backend == 1)
+		__asm__ volatile("vmcall" : "+a"(number), "+D"(arg0), "+S"(arg1)
+				 : "d"(UINT64_C(0)) : "memory");
+	else
+		__asm__ volatile("vmmcall" : "+a"(number), "+D"(arg0), "+S"(arg1)
+				 : "d"(UINT64_C(0)) : "memory");
+	return number;
+}
+
+static void finish(uint64_t code) __attribute__((noreturn));
+
+static void finish(uint64_t code) {
+	call(Shutdown, code, 0);
+	for (;;) __asm__ volatile("hlt");
+}
+
+#endif

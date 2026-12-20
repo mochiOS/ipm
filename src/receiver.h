@@ -1,0 +1,110 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_RECEIVER_H
+#define IPM_RECEIVER_H
+
+#include "memory.h"
+#include "eap1_status.h"
+#include "ipm_endian.h"
+#include "platform.h"
+
+enum { WindowSize = 3 * 4096 };
+
+static const ipm_memory_gate_t gates[] = {
+	{{11, 1}, 0}, {{12, 1}, 1}, {{13, 1}, 2}, {{14, 1}, 2},
+	{{15, 1}, 3}, {{16, 1}, 4}, {{17, 1}, 5}, {{18, 1}, 6}};
+static const ipm_memory_permit_t permit = {
+	.operation = {7, 1}, .step = 1, .epoch = 1, .reservation = {9, 1},
+	.gates = gates, .count = sizeof(gates) / sizeof(gates[0])};
+
+static ipm_eap1_status_reply_t receive_control(ipm_eap1_status_session_t *session, size_t size) {
+	const uint64_t received = call(Control, size, 0);
+	ipm_eap1_status_reply_t reply;
+	if (received > StatusFrameLimit ||
+	    ipm_eap1_status_accept(session, session->peer, page, (size_t)received,
+				   &reply) != IpmEap1StatusOk ||
+	    reply.status != IpmEap1Ok)
+		finish(17);
+	return reply;
+}
+
+/* The measured boot registry owns the scope, parent grant and stop record.
+ * Only the protected receiver can modify them during this boot. */
+static ipm_memory_capability_t serve(
+	ipm_eap1_status_session_t *session, void *context,
+	ipm_ea01_result_t (*issue_mapping)(void *, const ipm_ea01_submit_t *,
+					  const ipm_memory_mapping_t *),
+	bool (*close_mapping)(void *, ipm_ea01_ref_t),
+	ipm_ea01_control_phase_t (*observe_mapping)(void *, ipm_ea01_ref_t)) {
+	ipm_memory_object_t objects[] = {
+		{.ref = {1, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
+		{{2, 1}, 1, IpmMemoryRegion, IpmActive,
+		 {.region = {{{1, 1}, 0, WindowSize}, {1, 1}, true}}},
+		{{3, 1}, 1, IpmAddressSpace, IpmActive, {.space = {{1, 1}, 0x32000, WindowSize}}},
+		{.ref = {4, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
+		{{8, 1}, 1, IpmCapability, IpmActive,
+		 {.capability = {.holder = {1, 1}, .target = {2, 1}, .parent = {10, 1},
+				 .range = {{1, 1}, 0, WindowSize}, .rights = IpmMemoryMap | IpmMemoryRead,
+				 .mask = UINT64_MAX}}},
+		{{10, 1}, 2, IpmCapability, IpmActive,
+		 {.capability = {.holder = {4, 1}, .target = {2, 1}, .range = {{1, 1}, 0, WindowSize},
+				 .rights = IpmMemoryMap | IpmMemoryRead | IpmMemoryDelegate,
+				 .mask = UINT64_MAX, .limited = true, .remaining = 1}}}};
+	ipm_memory_policy_t policy = {
+		.objects = objects, .count = sizeof(objects) / sizeof(objects[0]),
+		.publish = issue_mapping, .close = close_mapping, .context = context};
+	ipm_ea01_record_t records[1];
+	uint8_t requests[MailboxLimit];
+	ipm_ea01_control_record_t control = {
+		.target = {10, 1}, .id = {9, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+	ipm_ea01_scope_t scope;
+	const ipm_ea01_scope_config_t config = {
+		.scope = {11, 1}, .owner = {1, 1}, .recipient = {1, 1},
+		.records = records, .count = 1, .envelopes = requests,
+		.envelope_capacity = sizeof(requests), .issue = ipm_memory_issue,
+		.context = &policy,
+		.controls = {&control, 1, ipm_memory_revoke, observe_mapping, &policy}};
+	if (ipm_eap1_status_bind(session, (ipm_eap1_peer_t){Control, 1}) != IpmEap1StatusOk)
+		finish(2);
+	if (!ipm_ea01_bind(&scope, &config)) finish(2);
+
+	size_t state_size;
+	if (ipm_eap1_state_begin(session, page, sizeof(page), &state_size) != IpmEap1StatusOk)
+		finish(41);
+	const ipm_eap1_state_t state = receive_control(session, state_size).state;
+	if (!state.gate_closed || state.permanent_closed || state.published ||
+	    state.generation != 1 || call(Ready, 0, 0) != 0)
+		finish(42);
+
+	bool connected[2] = {true, true};
+	while (connected[0] || connected[1]) {
+		for (unsigned i = 0; i < 2; i++) {
+			if (!connected[i]) continue;
+			const unsigned port = 11 + i;
+			const uint64_t size = call(Receive, port, 0);
+			if (size == InvalidArgument) {
+				connected[i] = false;
+				continue;
+			}
+			if (size == 0) continue;
+			if (size > MailboxLimit) finish(3);
+			const ipm_ea01_ref_t sender = {ipm_read_le64(mailbox),
+						       ipm_read_le64(mailbox + 8)};
+			uint8_t frame[MailboxLimit];
+			memcpy(frame, mailbox + MailboxPrefix, (size_t)size);
+			/* This manifest assigns each guest exactly one EA01 channel. */
+			const ipm_ea01_source_t source = {sender, sender};
+			const size_t reply = ipm_ea01_receive(&scope, source, frame,
+							     (size_t)size, mailbox, MailboxLimit);
+			/* An invalid request or a busy caller cannot stop the monitor. */
+			if (reply != 0) call(Send, port, reply);
+		}
+		if (connected[0] || connected[1]) call(Yield, 0, 0);
+	}
+	return objects[5].value.capability;
+}
+
+#endif
