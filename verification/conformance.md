@@ -7,11 +7,11 @@ System・Application、後者は障害注入やメモリ共有の試験に使用
 qemu-protected-block は上記と別の機器試験用構成。IPM が使い捨てディスクの先頭
 セクタの読み取りを1回だけ認可する。専用VM が DMA と割り込みで読み取り、
 mBoot が DMA を遮断した後、IPM の確認を経て要求元へ512バイトを返す。
-従来の QEMU での確認は試験用のネイティブ VM を要求元としたもの。
-現在の構成では Linux 版 mDriver が読み取り専用デバイスを登録する。
-この構成での起動と読み取りは未確認。
+Linux 版 mDriver は読み取り専用の /dev/mboot0 を登録する。初期化処理が
+そこから読んだ512バイトとカーネルが受信したデータが一致した時点で、
+mDriver は mBoot に準備完了を通知する。
 
-mBoot の make protected-device-io-test では IPM と mDriver の起動、
+mBoot の make protected-device-io-test で IPM と mDriver の起動、読み取り、
 機器のアクセス権の回収、ディスクイメージに変更がないことを確認する。
 対象は QEMU の virtio-blk 1台、DMA は6ページ。実機の遅延 DMA や割り込みの
 再配置、書き込み、複数機器の同時使用はこの試験では確認できない。
