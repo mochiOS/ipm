@@ -109,7 +109,7 @@ static bool authorize(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t
 		if (object == NULL || !add_authority(mapping, object)) return false;
 
 		ipm_memory_capability_t *cap = &object->value.capability;
-		if (!same_ref(cap->target, mapping->region) ||
+		if (cap->closing || !same_ref(cap->target, mapping->region) ||
 		    active(policy, cap->holder, IpmPrincipal) == NULL ||
 		    (cap->rights & ~(uint64_t)MemoryRights) != 0 ||
 		    (cap->rights & cap->mask & required) != required ||
@@ -174,8 +174,22 @@ bool ipm_memory_restrict(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uin
 
 	/* Even if the close reply is lost, do not admit new work under the old mask.
 	 * Retrying the fixed control is independent of lifecycle and budget. */
-	object->value.capability.mask &= keep;
-	return policy->close(policy->context, target);
+	ipm_memory_capability_t *cap = &object->value.capability;
+	const uint64_t next = cap->mask & keep;
+	if (next != cap->mask) {
+		if (object->version == UINT64_MAX) {
+			/* No fresh version can describe a residual grant. */
+			cap->mask = 0;
+		} else {
+			cap->mask = next;
+			object->version++;
+		}
+	}
+
+	cap->closing = true;
+	if (!policy->close(policy->context, target)) return false;
+	cap->closing = false;
+	return true;
 }
 
 bool ipm_memory_revoke(void *context, ipm_ea01_ref_t target) {

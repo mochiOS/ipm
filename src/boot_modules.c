@@ -3,15 +3,14 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-#include "boot_modules.h"
-#include "cbor.h"
-#include "ipm_endian.h"
+#include "boot_link.h"
+#include "boot_policy.h"
 
+#include <stdbool.h>
 #include <string.h>
 
-enum { HeaderSize = 128, SignatureSize = 64, MaxModules = 64 };
 enum { Integer = 0, Boolean = 1, Enumeration = 2, Opaque = 10 };
-enum { PolicyResult = 7, View = 14, Constant = 1, Return = 51 };
+enum { View = 14, InitialFuel = 1000000 };
 
 static bool array(ipm_cbor_reader_t *reader, uint64_t expected) {
 	uint64_t count;
@@ -103,51 +102,106 @@ static bool owns_invariant(ipm_cbor_span_t module, ipm_cbor_span_t name) {
 	return true;
 }
 
-/* The initial profile grants no operations, imports, resources or state reads.
- * Accept only a total, constant PolicyResult invariant over the initial view. */
-static bool initial_invariant(ipm_cbor_reader_t *reader) {
-	ipm_cbor_span_t module, function, invariant;
-	if (!array(reader, 9) || ipm_cbor_read_text(reader, &module) != IpmCborOk ||
-	    ipm_cbor_skip_value(reader) != IpmCborOk || !array(reader, 0) || !core_types(reader))
-		return false;
+enum { MaxBootRules = 4096 };
 
-	if (!array(reader, 1) || !array(reader, 5) ||
-	    ipm_cbor_read_text(reader, &function) != IpmCborOk || !identifier(function) ||
-	    !array(reader, 1) || !number(reader, View) || !array(reader, 0) || !number(reader, PolicyResult))
-		return false;
+struct registry {
+	ipm_boot_code_t code;
+	const ipm_instruction_t *rules[MaxBootRules];
+	ipm_cbor_span_t names[MaxBootRules];
+	size_t count;
+};
 
-	uint64_t result;
-	if (!array(reader, 2) || !array(reader, 3) || !number(reader, Constant) ||
-	    !number(reader, PolicyResult) || ipm_cbor_read_uint(reader, &result) != IpmCborOk ||
-	    !array(reader, 1) || !number(reader, Return))
-		return false;
-
-	if (!array(reader, 0) || !array(reader, 0) || !array(reader, 1) || !array(reader, 3) ||
-	    ipm_cbor_read_text(reader, &invariant) != IpmCborOk || !owns_invariant(module, invariant) ||
-	    !number(reader, 0) || !array(reader, 0) || !array(reader, 0))
-		return false;
-
-	return ipm_cbor_finish(reader) == IpmCborOk && result == 0;
+static bool ordered(ipm_cbor_span_t previous, ipm_cbor_span_t name) {
+	if (!name.len || name.len > 255) return false;
+	if (previous.len == 0) return true;
+	const size_t length = previous.len < name.len ? previous.len : name.len;
+	const int order = memcmp(previous.data, name.data, length);
+	return order < 0 || (order == 0 && previous.len < name.len);
 }
 
-bool ipm_check_boot_modules(const uint8_t *image, size_t size) {
-	ipm_cbor_reader_t catalog = {.buf = image, .len = size};
+/* Only (View) -> PolicyResult functions without state reads or grants. */
+static bool stage_module(ipm_boot_module_t *module, struct registry *registry) {
+	ipm_cbor_reader_t *reader = &module->definitions;
 	uint64_t count;
-	if (image == NULL || ipm_cbor_read_array(&catalog, &count) != IpmCborOk ||
-	    count == 0 || count > MaxModules)
+	if (!core_types(reader) || ipm_cbor_read_array(reader, &count) != IpmCborOk ||
+	    count == 0 || count > MaxBootRules)
 		return false;
-	for (uint64_t i = 0; i < count; i++) {
-		if (ipm_cbor_skip_value(&catalog) != IpmCborOk) return false;
+
+	const ipm_instruction_t *functions[MaxBootRules];
+	ipm_cbor_span_t previous = {0};
+	for (size_t i = 0; i < count; i++) {
+		ipm_cbor_span_t name;
+		if (!array(reader, 5) || ipm_cbor_read_text(reader, &name) != IpmCborOk ||
+		    !ordered(previous, name) || !identifier(name) ||
+		    !array(reader, 1) || !number(reader, View))
+			return false;
+		previous = name;
+		functions[i] = ipm_boot_verify(reader, &registry->code);
+		if (!functions[i]) return false;
 	}
 
-	size_t offset = catalog.offset;
-	for (uint64_t i = 0; i < count; i++) {
-		if (size - offset < HeaderSize + SignatureSize) return false;
-		const uint64_t length = ipm_read_le64(image + offset + 16);
-		if (length > size - offset - HeaderSize - SignatureSize) return false;
-		ipm_cbor_reader_t payload = {.buf = image + offset + HeaderSize, .len = length};
-		if (!initial_invariant(&payload)) return false;
-		offset += HeaderSize + length + SignatureSize;
+	uint64_t rules;
+	if (!array(reader, 0) || !array(reader, 0) ||
+	    ipm_cbor_read_array(reader, &rules) != IpmCborOk ||
+	    rules == 0 || rules > MaxBootRules - registry->count)
+		return false;
+
+	previous.len = 0;
+	for (size_t i = 0; i < rules; i++) {
+		ipm_cbor_span_t name;
+		uint64_t index;
+		if (!array(reader, 3) || ipm_cbor_read_text(reader, &name) != IpmCborOk ||
+		    !ordered(previous, name) || !owns_invariant(module->name, name) ||
+		    ipm_cbor_read_uint(reader, &index) != IpmCborOk || index >= count ||
+		    !array(reader, 0))
+			return false;
+		previous = name;
+		registry->names[registry->count] = name;
+		registry->rules[registry->count++] = functions[index];
 	}
-	return offset == size;
+
+	return array(reader, 0) && ipm_cbor_finish(reader) == IpmCborOk;
+}
+
+/* Nested module names can overlap. Merge the sorted name ranges without
+ * changing dependency order or copying any identifier bytes. */
+static bool unique_rules(const struct registry *registry, size_t *next,
+			 const size_t *end, size_t count) {
+	ipm_cbor_span_t previous = {0};
+	for (size_t rule = 0; rule < registry->count; rule++) {
+		size_t first = count;
+		for (size_t i = 0; i < count; i++) {
+			if (next[i] == end[i]) continue;
+			if (first == count || ordered(registry->names[next[i]], registry->names[next[first]]))
+				first = i;
+		}
+		if (first == count) return false;
+		ipm_cbor_span_t name = registry->names[next[first]++];
+		if (!ordered(previous, name)) return false;
+		previous = name;
+	}
+	return true;
+}
+
+ipm_boot_result_t ipm_check_boot_modules(const uint8_t *image, size_t size) {
+	ipm_boot_set_t set;
+	const ipm_boot_result_t result = ipm_link_boot_modules(image, size, &set);
+	if (result != IpmBootOk) return result;
+
+	struct registry registry;
+	registry.code.count = 0;
+	registry.count = 0;
+	size_t next[MaxBootModules], end[MaxBootModules];
+	for (size_t i = 0; i < set.count; i++) {
+		next[i] = registry.count;
+		if (!stage_module(&set.modules[set.order[i]], &registry)) return IpmBootPolicy;
+		end[i] = registry.count;
+	}
+	if (set.count > 1 && !unique_rules(&registry, next, end, set.count)) return IpmBootPolicy;
+
+	for (size_t i = 0; i < registry.count; i++) {
+		if (ipm_boot_execute(registry.rules[i], InitialFuel) != IpmPolicyPass)
+			return IpmBootPolicy;
+	}
+	return IpmBootOk;
 }

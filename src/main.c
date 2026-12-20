@@ -123,14 +123,17 @@ void domain_entry(const struct boot_prefix *info) {
 	    info->vcpu != 0 || (backend != 1 && backend != 2))
 		finish(1);
 
-	if (info->size < sizeof(*info)) finish(1);
 	if (info->module_start != 0 || info->module_size != 0) {
 		if (info->module_start < (uintptr_t)window + sizeof(window) ||
 		    (info->module_start & 4095) != 0 ||
 		    info->module_start > info->memory_size ||
-		    info->module_size > info->memory_size - info->module_start ||
-		    !ipm_check_boot_modules((const uint8_t *)info->module_start, info->module_size))
+		    info->module_size > info->memory_size - info->module_start)
 			finish(47);
+
+		const ipm_boot_result_t result =
+			ipm_check_boot_modules((const uint8_t *)info->module_start, info->module_size);
+		if (result == IpmBootDependency) finish(48);
+		if (result != IpmBootOk) finish(47);
 	}
 
 	for (size_t i = 0; i < sizeof(window); i++) window[i] = 0;

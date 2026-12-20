@@ -91,10 +91,20 @@ static ipm_memory_capability_t serve(
 	const uint64_t client = UINT64_C(1) << BlockClient;
 	const uint64_t adapter = UINT64_C(1) << BlockAdapter;
 	uint64_t connected = client | adapter | (UINT64_C(1) << 11) | (UINT64_C(1) << 12);
+	size_t reply = 0;
+	unsigned recipient = 0;
 	while (connected != 0) {
-		/* mBoot reports queued messages and disconnected endpoints in one wait. */
-		const uint64_t ready = call(WaitMailbox, connected, 0);
+		/* Only defer the last reply. A failed send must not stall other clients. */
+		uint64_t ready = InvalidArgument;
+		if (reply != 0) {
+			ready = call3(SendWait, recipient, reply, connected);
+			reply = 0;
+		}
+		if (ready == InvalidArgument) ready = call(WaitMailbox, connected, 0);
+		const uint64_t delivered = ready >> MailboxSizeShift;
+		ready &= MailboxPorts;
 		if (ready == 0 || (ready & ~connected) != 0) finish(46);
+		if (delivered && ((ready & (ready - 1)) || (ready & (client | adapter)))) finish(46);
 
 		if ((ready & client) && !block_receive(BlockClient, &phase)) connected &= ~client;
 		if ((ready & adapter) && !block_receive(BlockAdapter, &phase)) connected &= ~adapter;
@@ -103,7 +113,7 @@ static ipm_memory_capability_t serve(
 		for (unsigned port = 11; port <= 12; port++) {
 			const uint64_t bit = UINT64_C(1) << port;
 			if (!(ready & bit)) continue;
-			const uint64_t size = call(Receive, port, 0);
+			const uint64_t size = delivered ? delivered : call(Receive, port, 0);
 			if (size == InvalidArgument) {
 				connected &= ~bit;
 				continue;
@@ -116,10 +126,12 @@ static ipm_memory_capability_t serve(
 
 			/* This manifest assigns each guest exactly one EA01 channel. */
 			const ipm_ea01_source_t source = {sender, sender};
-			const size_t reply = ipm_ea01_receive(&scope, source, frame,
-							     (size_t)size, mailbox, MailboxLimit);
-			/* An invalid request or a busy caller cannot stop the monitor. */
-			if (reply != 0) call(Send, port, reply);
+			reply = ipm_ea01_receive(&scope, source, frame, (size_t)size, mailbox, MailboxLimit);
+			recipient = port;
+			if (reply != 0 && port == 11 && (ready & (UINT64_C(1) << 12))) {
+				call(Send, port, reply);
+				reply = 0;
+			}
 		}
 	}
 	return objects[5].value.capability;

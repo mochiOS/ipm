@@ -297,9 +297,17 @@ static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 	const unsigned port = IPM_MBOOT_DOMAIN == 1 ? 11u : 12u;
 	ipm_write_frame_header(mailbox, '0', kind, (uint32_t)size, sequence);
 	memcpy(mailbox + IpmFrameHeaderSize, payload, size);
+#ifdef IPM_MBOOT_SERVICE
+	const uint64_t mask = UINT64_C(1) << port;
+	const uint64_t ready = call3(SendWait, port, IpmFrameHeaderSize + size, mask);
+	if ((ready & MailboxPorts) != mask) finish(2);
+	const uint64_t delivered = ready >> MailboxSizeShift;
+	const uint64_t received = delivered ? delivered : call(Receive, port, 0);
+#else
 	if (call(Send, port, IpmFrameHeaderSize + size) != 0) finish(2);
 	uint64_t received;
 	while ((received = call(Receive, port, 0)) == 0) call(Yield, 0, 0);
+#endif
 	if (received != IpmFrameHeaderSize + expected_size ||
 	    ipm_read_le64(mailbox) != 4 || ipm_read_le64(mailbox + 8) != 1)
 		finish(3);
@@ -310,6 +318,38 @@ static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 	    memcmp(frame + IpmFrameHeaderSize, expected, expected_size) != 0)
 		finish(4);
 }
+
+#ifdef IPM_MEASURE_STATUS
+/* Diagnostic only. The guest clock never authorizes an operation. */
+static uint64_t timestamp(void) {
+	uint32_t low, high;
+	__asm__ volatile("lfence; rdtsc; lfence" : "=a"(low), "=d"(high) : : "memory");
+	return ((uint64_t)high << 32) | low;
+}
+
+static void measure_status(const uint8_t *control, size_t size, const uint8_t *stopped, size_t length) {
+	enum { Batch = 128, Samples = 9 };
+	uint64_t ticks[Samples];
+	uint64_t sequence = 13;
+	for (unsigned batch = 0; batch <= Samples; batch++) {
+		const uint64_t start = timestamp();
+		for (unsigned i = 0; i < Batch; i++)
+			request(IpmEa01ControlStatus, sequence++, control, size, stopped, length);
+		const uint64_t end = timestamp();
+		if (end <= start) finish(49);
+		if (batch != 0) ticks[batch - 1] = (end - start) / Batch;
+	}
+
+	for (unsigned i = 0; i < Samples; i++) {
+		char line[] = "EA01 STATUS ticks: 00000000000000000000\n";
+		for (size_t j = sizeof(line) - 3; ticks[i] != 0; j--) {
+			line[j] = (char)('0' + ticks[i] % 10);
+			ticks[i] /= 10;
+		}
+		report(line);
+	}
+}
+#endif
 
 static void test_submit(void) {
 	uint8_t submit[] = {
@@ -354,6 +394,12 @@ static void test_submit(void) {
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 	if (call(Send, 12, 1) != InvalidArgument || call(Control, 1, 0) != InvalidArgument)
 		finish(7);
+#ifdef IPM_MBOOT_SERVICE
+	if (call3(SendWait, 11, 1, UINT64_C(1) << 12) != InvalidArgument ||
+	    call3(SendWait, 11, 0, UINT64_C(1) << 11) != InvalidArgument ||
+	    call3(SendWait, 11, 1, UINT64_C(1) << MailboxSizeShift) != InvalidArgument)
+		finish(7);
+#endif
 	request(IpmEa01Submit, 1, submit, sizeof(submit), done, sizeof(done));
 #ifdef IPM_MBOOT_SERVICE
 	for (size_t i = 0; i < WordsPerPage; i++) {
@@ -392,6 +438,9 @@ static void test_submit(void) {
 	request(IpmEa01Ack, 10, ack, sizeof(ack), retired, sizeof(retired));
 	request(IpmEa01Status, 11, status, sizeof(status), denied, sizeof(denied));
 	request(IpmEa01ControlStatus, 12, control, sizeof(control), stopped, sizeof(stopped));
+#ifdef IPM_MEASURE_STATUS
+	measure_status(control, sizeof(control), stopped, sizeof(stopped));
+#endif
 	report("EA01 CONTROL: old mapping revoked despite full ledger; ACK preserved stop record\n");
 #endif
 #else

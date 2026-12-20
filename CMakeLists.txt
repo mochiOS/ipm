@@ -8,7 +8,9 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 set(IPM_CORE_SOURCES
         src/endian.c
+        src/boot_link.c
         src/boot_modules.c
+        src/boot_policy.c
         src/abi/frame.c
         src/abi/message.c
         src/cbor.c
@@ -34,7 +36,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian frame cbor message eap1_status ea01_dispatch memory)
+foreach (test_name IN ITEMS endian frame cbor boot_link boot_policy message eap1_status ea01_dispatch memory)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
@@ -71,6 +73,7 @@ set_target_properties(ipm_domain PROPERTIES OUTPUT_NAME "IPM" SUFFIX ".ELF"
 
 option(IPM_BUILD_MBOOT_STATUS_GUESTS "Build the freestanding x86-64 mBoot fixtures" OFF)
 if (IPM_BUILD_MBOOT_STATUS_GUESTS)
+    option(IPM_MEASURE_STATUS "Measure verified control round trips in the System guest" OFF)
     set(IPM_MBOOT_TEST "status" CACHE STRING "mBoot fixture: status, failure, service, publish-close, submit, range, revoke, write or execute")
     if (NOT IPM_MBOOT_TEST MATCHES "^(status|failure|service|publish-close|submit|range|revoke|write|execute)$")
         message(FATAL_ERROR "Unknown mBoot fixture: ${IPM_MBOOT_TEST}")
@@ -86,6 +89,9 @@ if (IPM_BUILD_MBOOT_STATUS_GUESTS)
             target_compile_definitions(${target} PRIVATE IPM_MBOOT_SUBMIT)
             if (IPM_MBOOT_TEST STREQUAL "service")
                 target_compile_definitions(${target} PRIVATE IPM_MBOOT_SERVICE)
+                if (IPM_MEASURE_STATUS AND domain EQUAL 1)
+                    target_compile_definitions(${target} PRIVATE IPM_MEASURE_STATUS)
+                endif ()
             elseif (IPM_MBOOT_TEST STREQUAL "publish-close")
                 target_compile_definitions(${target} PRIVATE IPM_MBOOT_PUBLISH_CLOSE)
             elseif (IPM_MBOOT_TEST STREQUAL "range")

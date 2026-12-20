@@ -14,10 +14,12 @@ enum {
 	Send = 0x45410100,
 	Receive = 0x45410101,
 	WaitMailbox = 0x45410109,
+	SendWait = 0x4541010a,
 	Control = 0x45410102,
 	Measure = 0x45410108,
 	Seal = 0x45410103,
 	ReadView = 0x45410107,
+	MailboxSizeShift = 48,
 	MailboxPrefix = 16,
 	MailboxLimit = 128,
 };
@@ -31,6 +33,7 @@ enum {
 	StatusFrameLimit = 256,
 };
 
+#define MailboxPorts ((UINT64_C(1) << MailboxSizeShift) - 1)
 #define InvalidArgument (UINT64_MAX - 1)
 
 struct boot_prefix {
@@ -65,14 +68,18 @@ int memcmp(const void *left, const void *right, size_t len) {
 	return 0;
 }
 
-static uint64_t call(uint64_t number, uint64_t arg0, uint64_t arg1) {
+static uint64_t call3(uint64_t number, uint64_t arg0, uint64_t arg1, uint64_t arg2) {
 	if (backend == 1)
 		__asm__ volatile("vmcall" : "+a"(number), "+D"(arg0), "+S"(arg1)
-				 : "d"(UINT64_C(0)) : "memory");
+				 : "d"(arg2) : "memory");
 	else
 		__asm__ volatile("vmmcall" : "+a"(number), "+D"(arg0), "+S"(arg1)
-				 : "d"(UINT64_C(0)) : "memory");
+				 : "d"(arg2) : "memory");
 	return number;
+}
+
+static uint64_t call(uint64_t number, uint64_t arg0, uint64_t arg1) {
+	return call3(number, arg0, arg1, 0);
 }
 
 static void finish(uint64_t code) __attribute__((noreturn));

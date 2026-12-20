@@ -1,0 +1,6 @@
+module provider {
+    interface Rules {
+        @ea::invariant
+        ea::PolicyResult initial();
+    };
+};

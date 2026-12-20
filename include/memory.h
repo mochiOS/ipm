@@ -52,6 +52,7 @@ typedef struct ipm_memory_capability {
 	/* Protected controls may only narrow the original grant. */
 	uint64_t mask;
 	bool limited;
+	bool closing;
 	uint64_t remaining;
 } ipm_memory_capability_t;
 

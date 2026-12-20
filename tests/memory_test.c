@@ -28,7 +28,7 @@ static ipm_ea01_result_t publish(void *context, const ipm_ea01_submit_t *submit,
 				 const ipm_memory_mapping_t *mapping) {
 	struct fixture *test = context;
 	Assert(mapping->count == 2);
-	Assert(mapping->lineage[0].ref.id == 5 && mapping->lineage[0].version == 3);
+	Assert(mapping->lineage[0].ref.id == 5 && mapping->lineage[0].version == test->objects[4].version);
 	Assert(mapping->lineage[1].ref.id == submit->authority.id);
 	Assert(mapping->extent.start == 4096 && mapping->extent.length == 4096);
 	Assert(mapping->extent.resource.id == 17 && mapping->extent.resource.generation == 2);
@@ -167,6 +167,40 @@ static void shares_ancestor_budget_across_siblings(void) {
 	Assert(test.issued == 2 && test.objects[4].value.capability.remaining == 0);
 }
 
+static void ancestor_cutoff_precedes_reissue(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_object_t *parent = &test.objects[4];
+	parent->value.capability.rights |= IpmMemoryWrite;
+
+	/* Read survives the restriction, but cannot reuse the old projection
+	 * while the close is unconfirmed. Both siblings depend on this gate. */
+	const uint64_t keep = ~(uint64_t)IpmMemoryWrite;
+	Assert(!ipm_memory_restrict(&test.policy, parent->ref, keep));
+	Assert(parent->version == 4);
+	denied(&test);
+	ipm_ea01_submit_t sibling = request;
+	sibling.authority.id = 9;
+	Assert(ipm_memory_issue(&test.policy, &sibling).reason == IpmEa01ReasonDenied);
+	Assert(test.issued == 0 && parent->value.capability.remaining == 1);
+
+	Assert(ipm_memory_restrict(&test.policy, parent->ref, keep));
+	Assert(parent->version == 4);
+	Assert(ipm_memory_issue(&test.policy, &sibling).phase == IpmEa01Completed);
+	Assert(test.issued == 1 && test.closes == 2);
+}
+
+static void exhausted_version_still_allows_cutoff(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_object_t *parent = &test.objects[4];
+	parent->version = UINT64_MAX;
+	Assert(!ipm_memory_restrict(&test.policy, parent->ref, ~(uint64_t)IpmMemoryWrite));
+	Assert(ipm_memory_revoke(&test.policy, parent->ref));
+	Assert(parent->version == UINT64_MAX && parent->value.capability.mask == 0);
+	denied(&test);
+}
+
 static void cutoff_survives_lost_reply_and_retirement(void) {
 	struct fixture test;
 	setup(&test);
@@ -189,6 +223,8 @@ int main(void) {
 	RunTest(checks_claim_and_lineage);
 	RunTest(checks_canonical_arguments);
 	RunTest(shares_ancestor_budget_across_siblings);
+	RunTest(ancestor_cutoff_precedes_reissue);
+	RunTest(exhausted_version_still_allows_cutoff);
 	RunTest(cutoff_survives_lost_reply_and_retirement);
 	return ipm_test_end();
 }

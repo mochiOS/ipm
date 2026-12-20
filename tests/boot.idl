@@ -2,5 +2,8 @@ module boot {
     interface Rules {
         @ea::invariant
         ea::PolicyResult initial();
+
+        @ea::invariant
+        ea::PolicyResult secondary();
     };
 };
