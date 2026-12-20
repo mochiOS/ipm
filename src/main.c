@@ -43,16 +43,15 @@ static bool publish(ipm_eap1_status_session_t *session, ipm_cbor_span_t candidat
 	ipm_eap1_descriptor_t descriptor = {.candidate = {1, 1}, .projection = {2, 1}};
 	if (!measure(candidate.data, candidate.len, descriptor.candidate_digest)) return false;
 
-	uint8_t projection[StatusFrameLimit];
-	const size_t length = ipm_memory_projection(mapping, &permit, descriptor.candidate_digest,
-						projection, sizeof(projection));
-	if (length > StatusFrameLimit - candidate.len ||
-	    !measure(projection, length, descriptor.projection_digest))
-		return false;
-
 	memcpy(page, candidate.data, candidate.len);
-	memcpy(page + candidate.len, projection, length);
-	if (call(Seal, candidate.len + length, 0) != descriptor.candidate.id) return false;
+	const size_t length = ipm_memory_projection(mapping, &permit, descriptor.candidate_digest,
+						page + candidate.len, StatusFrameLimit - candidate.len);
+	if (length == 0) return false;
+
+	/* Seal returns the digest of the validated projection in the control page. */
+	const size_t digest_size = sizeof(descriptor.projection_digest);
+	if (call(Seal, candidate.len + length, digest_size) != descriptor.candidate.id) return false;
+	memcpy(descriptor.projection_digest, page, digest_size);
 
 	size_t size;
 	if (ipm_eap1_publish_begin(session, 1, &descriptor, NULL,

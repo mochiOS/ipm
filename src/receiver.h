@@ -107,8 +107,8 @@ static ipm_memory_capability_t serve(
 			if (size > MailboxLimit) finish(3);
 			const ipm_ea01_ref_t sender = {ipm_read_le64(mailbox),
 						       ipm_read_le64(mailbox + 8)};
-			uint8_t frame[MailboxLimit];
-			memcpy(frame, mailbox + MailboxPrefix, (size_t)size);
+			const uint8_t *frame = mailbox + MailboxPrefix;
+
 			/* This manifest assigns each guest exactly one EA01 channel. */
 			const ipm_ea01_source_t source = {sender, sender};
 			const size_t reply = ipm_ea01_receive(&scope, source, frame,

@@ -124,7 +124,8 @@ typedef struct ipm_ea01_scope {
 /* One serialized receiver owns the protected record and envelope buffers. */
 bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config);
 
-/* The protected channel supplies the principal and the endpoint used for the reply. */
+/* The protected channel supplies the principal and the endpoint used for the reply.
+ * The serialized receiver consumes the frame before writing an overlapping reply. */
 size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 		       ipm_ea01_source_t source,
 		       const uint8_t *frame,

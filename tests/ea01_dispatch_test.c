@@ -80,6 +80,26 @@ static size_t send(struct test_scope *test, ipm_ea01_ref_t sender, uint16_t kind
 			 payload, size, reply);
 }
 
+static void test_mailbox_reuse(void) {
+	struct test_scope test = {0};
+	bind(&test, (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone});
+
+	uint8_t mailbox[16 + IpmFrameHeaderSize + sizeof(submitted) + IpmEa01ReplyCapacity];
+	uint8_t *frame = mailbox + 16;
+	const ipm_ea01_source_t source = {owner, recipient};
+	for (uint64_t sequence = 1; sequence <= 2; sequence++) {
+		ipm_write_frame_header(frame, '0', IpmEa01Submit, sizeof(submitted), sequence);
+		memcpy(frame + IpmFrameHeaderSize, submitted, sizeof(submitted));
+		const size_t length = ipm_ea01_receive(&test.scope, source, frame,
+						      IpmFrameHeaderSize + sizeof(submitted),
+						      mailbox, IpmEa01ReplyCapacity);
+		ipm_frame_header_t decoded;
+		Assert(ipm_decode_frame(IpmFrameEa01Reply, mailbox, length, &decoded) == IpmFrameOk);
+		Assert(decoded.sequence == sequence && mailbox[32] == IpmEa01Completed);
+		Assert(test.issues == 1 && memcmp(test.envelopes, submitted, sizeof(submitted)) == 0);
+	}
+}
+
 static void test_retransmission_and_retirement(void) {
 	struct test_scope test = {0};
 	bind(&test, (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone});
@@ -200,6 +220,7 @@ static void test_stop_uses_its_reserved_record(void) {
 }
 
 int main(void) {
+	RunTest(test_mailbox_reuse);
 	RunTest(test_retransmission_and_retirement);
 	RunTest(test_unknown_and_storage_exhaustion);
 	RunTest(test_reply_requires_the_bound_endpoint);
