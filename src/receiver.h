@@ -6,6 +6,7 @@
 #ifndef IPM_RECEIVER_H
 #define IPM_RECEIVER_H
 
+#include "block.h"
 #include "memory.h"
 #include "eap1_status.h"
 #include "ipm_endian.h"
@@ -79,8 +80,14 @@ static ipm_memory_capability_t serve(
 	    state.generation != 1 || call(Ready, 0, 0) != 0)
 		finish(42);
 
+	enum block_phase phase = BlockAvailable;
+	bool client = true, adapter = true;
 	bool connected[2] = {true, true};
-	while (connected[0] || connected[1]) {
+	while (connected[0] || connected[1] || client || adapter) {
+		if (client) client = block_poll(BlockClient, &phase);
+		if (adapter) adapter = block_poll(BlockAdapter, &phase);
+		if (!adapter && phase == BlockIssued) finish(45);
+
 		for (unsigned i = 0; i < 2; i++) {
 			if (!connected[i]) continue;
 			const unsigned port = 11 + i;
@@ -102,7 +109,7 @@ static ipm_memory_capability_t serve(
 			/* An invalid request or a busy caller cannot stop the monitor. */
 			if (reply != 0) call(Send, port, reply);
 		}
-		if (connected[0] || connected[1]) call(Yield, 0, 0);
+		if (connected[0] || connected[1] || client || adapter) call(Yield, 0, 0);
 	}
 	return objects[5].value.capability;
 }
