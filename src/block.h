@@ -8,12 +8,25 @@
 
 #include <stdbool.h>
 
+#include "device.h"
 #include "ipm_endian.h"
 #include "platform.h"
 
 enum { BlockClient = 14, BlockAdapter = 15 };
 enum { BlockRead = 1, BlockCompleted, BlockDenied, BlockAck };
 enum block_phase { BlockAvailable, BlockIssued, BlockConsumed };
+
+static ipm_device_table_t devices;
+static const ipm_device_lease_t *block_lease;
+
+static bool bind_devices(void) {
+	const uint64_t size = call(DeviceInventory, 0, 0);
+	if (size == 0) return true;
+	if (size > sizeof(page)) return false;
+
+	block_lease = ipm_device_bind_block(&devices, page, (size_t)size);
+	return block_lease != NULL;
+}
 
 static void block_send(unsigned port, uint8_t message) {
 	mailbox[0] = message;
@@ -32,7 +45,7 @@ static bool block_receive(unsigned port, enum block_phase *phase) {
 	const uint8_t message = mailbox[MailboxPrefix];
 	if (port == BlockClient) {
 		if (sender != 5 || generation != 1 || size != 1 || message != BlockRead ||
-		    *phase != BlockAvailable) {
+		    *phase != BlockAvailable || !block_lease || block_lease->phase != IpmDeviceIssued) {
 			/* A busy or disconnected client must not take down IPM. */
 			mailbox[0] = BlockDenied;
 			call(Send, BlockClient, 1);
@@ -47,6 +60,14 @@ static bool block_receive(unsigned port, enum block_phase *phase) {
 		    *phase != BlockIssued)
 			finish(44);
 
+		/* mBoot only delivers this report after DMA denial. No proof of
+		 * reset or erasure exists, so keep the device reserved until reboot. */
+		if (!block_lease) finish(44);
+		const ipm_resource_ref_t group = block_lease->contract.group;
+		const uint64_t sequence = block_lease->sequence;
+		if (!ipm_device_stop(&devices, group, sequence) ||
+		    !ipm_device_quarantine(&devices, group, sequence))
+			finish(44);
 		*phase = BlockConsumed;
 		block_send(BlockAdapter, BlockAck);
 		mailbox[0] = BlockCompleted;

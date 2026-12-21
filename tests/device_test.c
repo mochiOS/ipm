@@ -85,7 +85,30 @@ static void test_quarantine(void) {
 	}
 }
 
+static void test_mediated_inventory(void) {
+	ipm_device_table_t table = {0};
+	uint8_t frame[24] = {1, 1, 255, 1, 24, 0, 0xf4, 0x1a, 0x42, 0x10, 0, 0,
+			     2, 0, 0, 0, 1};
+	Assert(!ipm_device_bind_block(&table, frame, sizeof(frame) - 1));
+	for (size_t i = 0; i < sizeof(frame); ++i) {
+		if (i == 2) continue;
+		frame[i] ^= 1;
+		Assert(!ipm_device_bind_block(&table, frame, sizeof(frame)));
+		frame[i] ^= 1;
+	}
+
+	const ipm_device_lease_t *lease = ipm_device_bind_block(&table, frame, sizeof(frame));
+	Assert(lease && lease->contract.members.words[3] == (UINT64_C(1) << 63));
+	Assert(!ipm_device_bind_block(&table, frame, sizeof(frame)));
+	Assert(!ipm_device_quarantine(&table, lease->contract.group, lease->sequence));
+	Assert(ipm_device_stop(&table, lease->contract.group, lease->sequence));
+	Assert(ipm_device_quarantine(&table, lease->contract.group, lease->sequence));
+	Assert(lease->phase == IpmDeviceQuarantined);
+	Assert(!ipm_device_retire(&table, lease->contract.group, lease->sequence, true, true, true));
+}
+
 int main(void) {
+	RunTest(test_mediated_inventory);
 	RunTest(test_exact_contract);
 	RunTest(test_exclusive_owner);
 	RunTest(test_retirement);

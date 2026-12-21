@@ -15,6 +15,7 @@ enum {
 	Receive = 0x45410101,
 	WaitMailbox = 0x45410109,
 	SendWait = 0x4541010a,
+	DeviceInventory = 0x4541010b,
 	Control = 0x45410102,
 	Measure = 0x45410108,
 	Seal = 0x45410103,

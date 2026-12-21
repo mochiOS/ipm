@@ -15,6 +15,10 @@ mDriver は mBoot に準備完了を通知する。
 停止・リセット・消去のいずれかが不明な場合の隔離を検査する。入力は認証後の値を想定する。
 mBoot との通信や実機の停止を検証する試験には含めない。
 
+mBoot の make system-device-io-test は、仲介契約用の機器情報を IPM が受理してから
+mochiOS と Linux を起動し、読み取り後の DMA 遮断と再割り当て禁止を確認する。
+この試験では Linux に物理デバイスを直接公開しない。
+
 mBoot の make protected-device-io-test で IPM と mDriver の起動、読み取り、
 機器のアクセス権の回収、ディスクイメージに変更がないことを確認する。
 対象は QEMU の virtio-blk 1台、DMA は6ページ。実機の遅延 DMA や割り込みの

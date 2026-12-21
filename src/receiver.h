@@ -84,7 +84,7 @@ static ipm_memory_capability_t serve(
 		finish(41);
 	const ipm_eap1_state_t state = receive_control(session, state_size).state;
 	if (!state.gate_closed || state.permanent_closed || state.published ||
-	    state.generation != 1 || call(Ready, 0, 0) != 0)
+	    state.generation != 1 || !bind_devices() || call(Ready, 0, 0) != 0)
 		finish(42);
 
 	enum block_phase phase = BlockAvailable;

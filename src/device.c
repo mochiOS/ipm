@@ -4,6 +4,7 @@
  */
 
 #include "device.h"
+#include "ipm_endian.h"
 
 #include <stddef.h>
 
@@ -57,6 +58,30 @@ const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 	return lease;
 }
 
+const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
+					       const uint8_t *frame, size_t size) {
+	if (!frame || size != 24 || frame[0] != 1 || frame[1] != 1 || frame[3] != 1 ||
+	    ipm_read_le16(frame + 4) != 0x18 || ipm_read_le16(frame + 6) != 0x1af4 ||
+	    ipm_read_le16(frame + 10) != 0)
+		return NULL;
+
+	const uint16_t device = ipm_read_le16(frame + 8);
+	if (device != 0x1001 && device != 0x1042) return NULL;
+
+	/* The index is assigned by mBoot, never supplied by the Linux client.
+	 * This adapter can issue one read and cannot restart or be reassigned. */
+	const unsigned index = frame[2];
+	ipm_device_contract_t registered = {
+		.group = {1, 1}, .driver = {2, 1}, .profile = {1, 1}, .expires = UINT64_MAX,
+	};
+	registered.members.words[index / 64] = UINT64_C(1) << (index % 64);
+
+	ipm_device_contract_t observed = registered;
+	observed.driver.id = ipm_read_le32(frame + 12);
+	observed.driver.generation = ipm_read_le64(frame + 16);
+	return ipm_device_issue(table, &registered, &observed, 0);
+}
+
 static ipm_device_lease_t *current(ipm_device_table_t *table, ipm_resource_ref_t group,
 				   uint64_t sequence) {
 	ipm_device_lease_t *lease = lookup(table, group);
@@ -70,6 +95,14 @@ bool ipm_device_stop(ipm_device_table_t *table, ipm_resource_ref_t group, uint64
 	if (!lease || lease->phase != IpmDeviceIssued) return false;
 
 	lease->phase = IpmDeviceStopping;
+	return true;
+}
+
+bool ipm_device_quarantine(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence) {
+	ipm_device_lease_t *lease = current(table, group, sequence);
+	if (!lease || lease->phase != IpmDeviceStopping) return false;
+
+	lease->phase = IpmDeviceQuarantined;
 	return true;
 }
 

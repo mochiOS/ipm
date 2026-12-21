@@ -7,6 +7,7 @@
 #define IPM_DEVICE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "memory.h"
@@ -55,7 +56,14 @@ typedef struct ipm_device_table {
 const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
 		uint64_t now);
+
+/* Version 1 registers only the disposable block adapter for this boot. */
+const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
+					       const uint8_t *frame, size_t size);
+
 bool ipm_device_stop(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);
+
+bool ipm_device_quarantine(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);
 
 /* Only an authenticated mBoot completion for this epoch may retire a lease. */
 bool ipm_device_retire(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence,
