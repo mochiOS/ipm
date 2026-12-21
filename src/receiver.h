@@ -56,11 +56,11 @@ static void serve_stream(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
 	*last = first + (count - 1);
 	ipm_status_template_t status = {0};
 
-	/* Paired vCPUs must both exit to resume a preempted peer. Reserve
-	 * the rest of the burst budget for one retry after that rendezvous. */
-	enum { FirstWait = 16384, TotalWait = 65536 };
-	unsigned budget = FirstWait;
-	bool yielded = false;
+	/* Both vCPUs must exit before mBoot can resume a preempted peer.
+	 * Share the wait limit across all tickets, including repeated stalls. */
+	enum { Slices = 4, WaitSlice = 65536 / Slices };
+	unsigned budget = WaitSlice;
+	unsigned retries = Slices - 1;
 
 	for (unsigned i = 0; i < count; i++) {
 		const uint64_t ticket = first + i;
@@ -72,10 +72,10 @@ static void serve_stream(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
 		}
 
 		const volatile ipm_stream_slot_t *slot = &stream.in[ticket % IpmStreamSlots];
-		if (!yielded && !ipm_stream_wait(slot, ticket, &budget)) {
+		while (retries && !ipm_stream_wait(slot, ticket, &budget)) {
 			if (call(Yield, 0, 0) != 0) return;
-			yielded = true;
-			budget = TotalWait - FirstWait;
+			budget = WaitSlice;
+			retries--;
 		}
 
 		const size_t size = ipm_stream_read(stream, ticket, request, &budget);
@@ -85,7 +85,8 @@ static void serve_stream(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
 		const size_t length = ipm_ea01_receive(scope, source, request, size, reply,
 						       sizeof(reply));
 		if (!ipm_stream_publish(stream, ticket, reply, length)) return;
-		remember_status(&status, scope, source, request, size, reply, length);
+		if (i + 1 < count)
+			remember_status(&status, scope, source, request, size, reply, length);
 	}
 }
 

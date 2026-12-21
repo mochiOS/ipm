@@ -414,9 +414,9 @@ static bool check_stream_reply(ipm_stream_t stream, uint64_t ticket, const uint8
 	return true;
 }
 
-static bool notify_stream(uint64_t first, bool registers) {
+static bool notify_stream(uint64_t first, unsigned count, bool registers) {
 	uint8_t notice[IpmStreamNotice];
-	if (!ipm_stream_notice(notice, first, IpmStreamBurst)) return false;
+	if (!ipm_stream_notice(notice, first, count)) return false;
 	if (registers)
 		return call3(IpmStreamNotify, 11, ipm_read_le64(notice), ipm_read_le64(notice + 8)) == 0;
 
@@ -468,11 +468,13 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 			for (unsigned i = 0; i < IpmStreamBurst; i += width) {
 				for (unsigned k = 0; !fallback && k < width; k++) {
 					const uint64_t ticket = first + i + k;
-					frame[sizeof(frame) - 1] = !round && i + k == 1 ? 2 : control[3];
+					if (!round)
+						frame[sizeof(frame) - 1] = i + k == 1 ? 2 : control[3];
 					if (!ipm_stream_repeat(stream, ticket, frame, sizeof(frame)))
 						finish(71);
 				}
-				if (!i && !notify_stream(first, registers && round != 0)) finish(72);
+				if (!i && !notify_stream(first, IpmStreamBurst, registers && round != 0))
+					finish(72);
 				if (!i) sent = timestamp();
 
 				for (unsigned k = 0; k < width; k++) {
@@ -493,8 +495,9 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 				}
 				if (!i) warm = timestamp();
 
-				/* Interrupt each unmeasured burst while IPM waits for the next ticket. */
-				if (!round && i == IpmStreamBurst / 2 && call(Yield, 0, 0) != 0)
+				/* Exercise two separate interruptions in each unmeasured burst. */
+				if (!round && (i == IpmStreamBurst / 4 || i == 3 * IpmStreamBurst / 4) &&
+				    call(Yield, 0, 0) != 0)
 					finish(79);
 			}
 			const uint64_t end = timestamp();
@@ -535,6 +538,33 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 		stream_sample(width2, sizeof(width2), samples[i].width2);
 		char width8[] = "EA stream width 8 ticks: 00000000000000000000\n";
 		stream_sample(width8, sizeof(width8), samples[i].width8);
+	}
+
+	/* A completed mailbox exchange parks IPM before each single query.
+	 * Compare both transports from that state with a fresh reply decoder. */
+	for (unsigned round = 0; round <= Samples; round++) {
+		request(IpmEa01ControlStatus, first++, control, 4, stopped, 8);
+
+		const uint64_t start = timestamp();
+		request(IpmEa01ControlStatus, first++, control, 4, stopped, 8);
+		const uint64_t split = timestamp();
+
+		const uint64_t ticket = first++;
+		ipm_write_frame_header(frame, '0', IpmEa01ControlStatus, 4, ticket);
+		memcpy(frame + IpmFrameHeaderSize, control, 4);
+		confirmed = false;
+		if (!ipm_stream_publish(stream, ticket, frame, sizeof(frame)) ||
+		    !notify_stream(ticket, 1, registers))
+			finish(72);
+		if (!check_stream_reply(stream, ticket, stopped, false, previous, &confirmed))
+			finish(81);
+		const uint64_t end = timestamp();
+		if (!round) continue;
+
+		char direct[] = "EA stream single ticks: 00000000000000000000\n";
+		char ordinary[] = "EA mailbox single ticks: 00000000000000000000\n";
+		stream_sample(direct, sizeof(direct), end - split);
+		stream_sample(ordinary, sizeof(ordinary), split - start);
 	}
 
 	request(IpmEa01ControlStatus, first, control, 4, stopped, 8);
