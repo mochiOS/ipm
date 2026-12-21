@@ -83,6 +83,9 @@ void domain_entry(const struct boot_prefix *info) {
 	    info->magic != UINT64_C(0x00004d4f44554e4d) || info->domain != IPM_MBOOT_DOMAIN ||
 	    info->vcpu != 0 || (backend != 1 && backend != 2))
 		finish(1);
+#ifdef IPM_MEASURE_STATUS
+	grant_start = info->grant_start;
+#endif
 #ifdef IPM_MBOOT_SUBMIT
 	test_submit();
 #elif IPM_MBOOT_DOMAIN == 4

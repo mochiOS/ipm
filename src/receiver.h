@@ -6,7 +6,10 @@
 #ifndef IPM_RECEIVER_H
 #define IPM_RECEIVER_H
 
+#include "abi/frame.h"
 #include "block.h"
+#include "ea01.h"
+#include "ea01_stream.h"
 #include "memory.h"
 #include "eap1_status.h"
 #include "ipm_endian.h"
@@ -39,9 +42,37 @@ static ipm_eap1_status_reply_t receive_control(ipm_eap1_status_session_t *sessio
 	return reply;
 }
 
+/* One bounded burst per mailbox wakeup. Other ports and disconnects must
+ * regain service even if the producer stops or continues writing forever. */
+static void serve_stream(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
+			 ipm_stream_t stream, const uint8_t *notice, uint64_t *last) {
+	const unsigned count = notice[4];
+	const uint64_t first = ipm_read_le64(notice + 8);
+	if (notice[5] || notice[6] || notice[7] || !count || count > IpmStreamBurst ||
+	    first <= *last || first > UINT64_MAX - (count - 1))
+		return;
+
+	*last = first + (count - 1);
+	unsigned budget = 65536;
+	for (unsigned i = 0; i < count; i++) {
+		const uint64_t ticket = first + i;
+		uint8_t request[IpmStreamBytes], reply[IpmEa01ReplyCapacity];
+		const size_t size = ipm_stream_read(stream, ticket, request, &budget);
+		ipm_frame_header_t header;
+		if (!size || ipm_decode_frame_header(request, size, &header) != IpmFrameOk ||
+		    header.kind != IpmEa01ControlStatus || header.sequence != ticket)
+			return;
+
+		const size_t length = ipm_ea01_receive(scope, source, request, size, reply,
+						       sizeof(reply));
+		if (!ipm_stream_publish(stream, ticket, reply, length)) return;
+	}
+}
+
 /* The measured boot registry owns the scope, parent grant and stop record.
  * Only the protected receiver can modify them during this boot. */
 static ipm_memory_capability_t serve(
+	ipm_stream_t stream,
 	ipm_eap1_status_session_t *session, void *context,
 	ipm_ea01_result_t (*issue_mapping)(void *, const ipm_ea01_submit_t *,
 					  const ipm_memory_mapping_t *),
@@ -93,6 +124,7 @@ static ipm_memory_capability_t serve(
 	uint64_t connected = client | adapter | (UINT64_C(1) << 11) | (UINT64_C(1) << 12);
 	size_t reply = 0;
 	unsigned recipient = 0;
+	uint64_t last_ticket = 0;
 	while (connected != 0) {
 		/* Only defer the last reply. A failed send must not stall other clients. */
 		uint64_t ready = InvalidArgument;
@@ -100,6 +132,8 @@ static ipm_memory_capability_t serve(
 			ready = call3(SendWait, recipient, reply, connected);
 			reply = 0;
 		}
+		if (ready == InvalidArgument && stream.in)
+			ready = call(WaitMailbox, connected, 1);
 		if (ready == InvalidArgument) ready = call(WaitMailbox, connected, 0);
 		const uint64_t delivered = ready >> MailboxSizeShift;
 		ready &= MailboxPorts;
@@ -126,6 +160,11 @@ static ipm_memory_capability_t serve(
 
 			/* This manifest assigns each guest exactly one EA01 channel. */
 			const ipm_ea01_source_t source = {sender, sender};
+			if (stream.in && port == 11 && size == IpmStreamNotice &&
+			    memcmp(frame, "EAS1", 4) == 0) {
+				serve_stream(&scope, source, stream, frame, &last_ticket);
+				continue;
+			}
 			reply = ipm_ea01_receive(&scope, source, frame, (size_t)size, mailbox, MailboxLimit);
 			recipient = port;
 			if (reply != 0 && port == 11 && (ready & (UINT64_C(1) << 12))) {

@@ -42,6 +42,7 @@ struct boot_prefix {
 	uint64_t magic;
 	uint32_t version, size, domain, vcpu, backend, role;
 	uint64_t memory_size, module_start, module_size;
+	uint64_t features, grant_start, grant_size;
 };
 
 static uint32_t backend;

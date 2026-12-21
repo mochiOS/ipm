@@ -138,6 +138,12 @@ void domain_entry(const struct boot_prefix *info) {
 
 	for (size_t i = 0; i < sizeof(window); i++) window[i] = 0;
 	ipm_eap1_status_session_t session;
-	serve(&session, &session, issue_mapping, close_mapping, observe_mapping);
+
+	ipm_stream_t stream = {0};
+	if (info->grant_size >= 2 * IpmStreamPage &&
+	    call3(IpmStreamBind, 11, info->grant_start, IpmStreamVersion) == 0)
+		stream = ipm_stream_pages(info->grant_start);
+
+	serve(stream, &session, &session, issue_mapping, close_mapping, observe_mapping);
 	finish(0);
 }

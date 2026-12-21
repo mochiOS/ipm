@@ -37,7 +37,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian device frame cbor boot_link boot_policy message eap1_status ea01_dispatch memory)
+foreach (test_name IN ITEMS endian device frame cbor boot_link boot_policy message eap1_status ea01_dispatch memory stream)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c

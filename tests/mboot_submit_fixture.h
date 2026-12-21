@@ -276,7 +276,7 @@ static ipm_ea01_control_phase_t observe_mapping(void *context, ipm_ea01_ref_t ta
 
 static void test_submit(void) {
 	struct fixture fixture = {0};
-	ipm_memory_capability_t parent = serve(&fixture.session, &fixture, issue_mapping,
+	ipm_memory_capability_t parent = serve((ipm_stream_t){0}, &fixture.session, &fixture, issue_mapping,
 					      close_mapping, observe_mapping);
 	if (fixture.attempts != 1 || parent.remaining != 0) finish(5);
 #if defined(IPM_MBOOT_WRITE) || defined(IPM_MBOOT_EXECUTE)
@@ -320,12 +320,80 @@ static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 }
 
 #ifdef IPM_MEASURE_STATUS
+#include "ea01_stream.h"
+
+static uint64_t grant_start;
+
 /* Diagnostic only. The guest clock never authorizes an operation. */
 static uint64_t timestamp(void) {
 	uint32_t low, high;
 	__asm__ volatile("lfence; rdtsc; lfence" : "=a"(low), "=d"(high) : : "memory");
 	return ((uint64_t)high << 32) | low;
 }
+
+static void stream_sample(char *line, size_t size, uint64_t ticks) {
+	for (size_t i = size - 3; ticks && i; i--) {
+		line[i] = (char)('0' + ticks % 10);
+		ticks /= 10;
+	}
+	report(line);
+}
+
+static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
+	if (call3(IpmStreamBind, 11, grant_start + IpmStreamPage, IpmStreamVersion) != InvalidArgument ||
+	    call3(IpmStreamBind, 11, grant_start, IpmStreamVersion + 1) != InvalidArgument ||
+	    call3(IpmStreamBind, 12, grant_start, IpmStreamVersion) != InvalidArgument)
+		finish(69);
+
+	if (call3(IpmStreamBind, 11, grant_start, IpmStreamVersion) != 0) {
+		report("EA stream: mailbox fallback\n");
+		return;
+	}
+	if (call3(IpmStreamBind, 11, grant_start, IpmStreamVersion) != InvalidArgument)
+		finish(70);
+
+	const ipm_stream_t stream = ipm_stream_pages(grant_start);
+	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
+	uint64_t ticket = 2000;
+	for (unsigned round = 0; round < 10; round++) {
+		uint64_t warm = 0;
+		const uint64_t start = timestamp();
+		for (unsigned i = 0; i < IpmStreamBurst; i++, ticket++) {
+			uint8_t frame[IpmStreamBytes];
+			ipm_write_frame_header(frame, '0', IpmEa01ControlStatus, 4, ticket);
+			memcpy(frame + IpmFrameHeaderSize, control, 4);
+			const bool stale = round == 0 && i == 1;
+			if (stale) frame[IpmFrameHeaderSize + 3] = 2;
+			if (!ipm_stream_publish(stream, ticket, frame, IpmFrameHeaderSize + 4))
+				finish(71);
+			if (!i && (!ipm_stream_notice(mailbox, ticket, IpmStreamBurst) ||
+				   call(Send, 11, IpmStreamNotice) != 0))
+				finish(72);
+
+			unsigned budget = 1000000;
+			const size_t n = ipm_stream_read(stream, ticket, frame, &budget);
+			ipm_frame_header_t header;
+			const size_t length = stale ? sizeof(denied) : 8;
+			if (n != IpmFrameHeaderSize + length ||
+			    ipm_decode_frame(IpmFrameEa01Reply, frame, n, &header) != IpmFrameOk ||
+			    header.sequence != ticket ||
+			    memcmp(frame + IpmFrameHeaderSize, stale ? denied : stopped, length))
+				finish(73);
+			if (!i) warm = timestamp();
+		}
+		const uint64_t end = timestamp();
+		if (!round) continue;
+
+		char active[] = "EA stream active ticks: 00000000000000000000\n";
+		char total[] = "EA stream inclusive ticks: 00000000000000000000\n";
+		stream_sample(active, sizeof(active), (end - warm) / (IpmStreamBurst - 1));
+		stream_sample(total, sizeof(total), (end - start) / IpmStreamBurst);
+	}
+
+	request(IpmEa01ControlStatus, ticket, control, 4, stopped, 8);
+	report("EA stream: stale generation denied and mailbox resumed\n");
+}
+
 
 static void measure_status(const uint8_t *control, size_t size, const uint8_t *stopped, size_t length) {
 	enum { Batch = 128, Samples = 9 };
@@ -440,6 +508,7 @@ static void test_submit(void) {
 	request(IpmEa01ControlStatus, 12, control, sizeof(control), stopped, sizeof(stopped));
 #ifdef IPM_MEASURE_STATUS
 	measure_status(control, sizeof(control), stopped, sizeof(stopped));
+	measure_stream(control, stopped);
 #endif
 	report("EA01 CONTROL: old mapping revoked despite full ledger; ACK preserved stop record\n");
 #endif
