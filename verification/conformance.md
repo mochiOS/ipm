@@ -15,6 +15,11 @@ mDriver は mBoot に準備完了を通知する。
 停止・リセット・消去のいずれかが不明な場合の隔離を検査する。入力は認証後の値を想定する。
 mBoot との通信や実機の停止を検証する試験には含めない。
 
+mBoot の make isolated-nvme-test は、IPM が試験用 NVMe と Linux 専用 VM の組を
+受理した後、Linux が先頭セクタの識別文字列を確認する。QEMU の読み取りと MSI の変換、
+mBoot の DMA 解除と再割り当て禁止、試験用ディスクのハッシュを確認する。
+実機や別の機種、Linux の報告内容の信頼性、リセット後の消去は検証対象外とする。
+
 mBoot の make system-device-io-test は、仲介契約用の機器情報を IPM が受理してから
 mochiOS と Linux を起動し、読み取り後の DMA 遮断と再割り当て禁止を確認する。
 この試験では Linux に物理デバイスを直接公開しない。

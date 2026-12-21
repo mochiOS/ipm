@@ -61,6 +61,9 @@ const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
 					       const uint8_t *frame, size_t size);
 
+const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
+					      const uint8_t *frame, size_t size);
+
 bool ipm_device_stop(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);
 
 bool ipm_device_quarantine(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);

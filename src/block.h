@@ -22,7 +22,9 @@ static const ipm_device_lease_t *block_lease;
 static bool bind_devices(void) {
 	const uint64_t size = call(DeviceInventory, 0, 0);
 	if (size == 0) return true;
-	if (size > sizeof(page)) return false;
+	if (size < 2 || size > sizeof(page)) return false;
+	if (page[1] == 2)
+		return ipm_device_bind_nvme(&devices, page, (size_t)size) != NULL;
 
 	block_lease = ipm_device_bind_block(&devices, page, (size_t)size);
 	return block_lease != NULL;

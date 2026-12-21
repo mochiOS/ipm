@@ -82,6 +82,27 @@ const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
 	return ipm_device_issue(table, &registered, &observed, 0);
 }
 
+/* The isolated profile is exclusive to a disposable QEMU controller.
+ * A storage capability for a file or partition cannot authorize it. */
+const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
+					      const uint8_t *frame, size_t size) {
+	if (!frame || size != 24 || frame[0] != 1 || frame[1] != 2 || frame[3] != 1 ||
+	    ipm_read_le16(frame + 4) != 0x18 || ipm_read_le16(frame + 6) != 0x1b36 ||
+	    ipm_read_le16(frame + 8) != 0x10 || ipm_read_le16(frame + 10) != 0)
+		return NULL;
+
+	const unsigned index = frame[2];
+	ipm_device_contract_t registered = {
+		.group = {1, 1}, .driver = {5, 1}, .profile = {2, 1}, .expires = UINT64_MAX,
+	};
+	registered.members.words[index / 64] = UINT64_C(1) << (index % 64);
+
+	ipm_device_contract_t observed = registered;
+	observed.driver.id = ipm_read_le32(frame + 12);
+	observed.driver.generation = ipm_read_le64(frame + 16);
+	return ipm_device_issue(table, &registered, &observed, 0);
+}
+
 static ipm_device_lease_t *current(ipm_device_table_t *table, ipm_resource_ref_t group,
 				   uint64_t sequence) {
 	ipm_device_lease_t *lease = lookup(table, group);
