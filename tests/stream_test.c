@@ -45,6 +45,19 @@ static void checks_private_copy_and_slot_reuse(void) {
 	Assert(ipm_stream_read(stream, 1 + IpmStreamSlots, copy, &budget) == 3);
 }
 
+static void checks_wait_budget(void) {
+	ipm_stream_slot_t slot = {.ticket = 1};
+	for (unsigned limit = 0; limit <= 128; limit++) {
+		unsigned budget = limit;
+		Assert(ipm_stream_wait(&slot, 1, &budget));
+		Assert(budget == limit);
+
+		Assert(!ipm_stream_wait(&slot, 2, &budget));
+		Assert(budget == 0);
+		Assert(ipm_stream_wait(&slot, 1, &budget));
+	}
+}
+
 static void checks_all_frame_lengths(void) {
 	ipm_stream_slot_t slots[IpmStreamSlots] = {0};
 	const ipm_stream_t stream = {slots, slots};
@@ -158,6 +171,7 @@ static void checks_stopped_template(void) {
 int main(void) {
 	RunTest(checks_ticket_ranges);
 	RunTest(checks_private_copy_and_slot_reuse);
+	RunTest(checks_wait_budget);
 	RunTest(checks_all_frame_lengths);
 	RunTest(checks_repeated_frames);
 	RunTest(checks_stopped_template);

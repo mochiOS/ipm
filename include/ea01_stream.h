@@ -111,17 +111,25 @@ static inline bool ipm_stream_repeat(ipm_stream_t stream, uint64_t ticket,
 
 static inline bool ipm_stream_wait(const volatile ipm_stream_slot_t *slot, uint64_t ticket,
 				   unsigned *budget) {
+	unsigned remaining = *budget;
 #if defined(__x86_64__) || defined(__i386__)
-	unsigned spins = 0;
+	/* Retry once immediately, then pause between probes while the peer
+	 * publishes the cache line. All probes share the caller's budget. */
+	const unsigned pause_at = remaining > 1 ? remaining - 1 : 0;
 #endif
+
 	while (__atomic_load_n(&slot->ticket, __ATOMIC_ACQUIRE) != ticket) {
-		if (!*budget) return false;
-		(*budget)--;
+		if (!remaining) {
+			*budget = 0;
+			return false;
+		}
 #if defined(__x86_64__) || defined(__i386__)
-		if (++spins > 64) __asm__ volatile("pause");
+		if (remaining <= pause_at) __asm__ volatile("pause");
 #endif
+		remaining--;
 	}
 
+	*budget = remaining;
 	return true;
 }
 
