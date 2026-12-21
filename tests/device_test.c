@@ -151,7 +151,35 @@ static void test_isolated_inventory(void) {
 	Assert(!ipm_device_bind_nvme(&table, frame, sizeof(frame)));
 }
 
+static void test_isolated_pair(void) {
+	ipm_device_table_t table = {0};
+	ipm_nvme_batch_t batch = {0};
+	uint8_t frames[2][IpmNvmeFrame] = {
+		{3, 2, 2, 1, 24, 0, 0x36, 0x1b, 16, 0, 0x10, 0x27,
+		 [12] = 5, [16] = 1, [27] = 0x20, [33] = 0x20, [41] = 2, [42] = 3, [43] = 1},
+		{3, 2, 3, 1, 40, 0, 0x36, 0x1b, 16, 0, 0x10, 0x27,
+		 [12] = 6, [16] = 1, [27] = 0x20, [33] = 0x20, [41] = 2, [42] = 3, [43] = 1},
+	};
+	const uint8_t *data = (const uint8_t *)frames;
+	Assert(!ipm_device_bind_inventory(&table, &batch, data, sizeof(frames) - 1));
+	for (size_t i = 0; i < IpmNvmeFrame; ++i) {
+		if (frames[0][i] == frames[1][i]) continue;
+		uint8_t saved = frames[1][i];
+		frames[1][i] = frames[0][i];
+		Assert(!ipm_device_bind_inventory(&table, &batch, data, sizeof(frames)));
+		Assert(!batch.count && !table.high_water && !table.occupied.words[0]);
+		frames[1][i] = saved;
+	}
+
+	Assert(ipm_device_bind_inventory(&table, &batch, data, sizeof(frames)));
+	Assert(batch.count == 2 && batch.leases[1]->contract.driver.id == 6);
+	Assert(!ipm_device_bind_inventory(&table, &batch, data, sizeof(frames)));
+	Assert(ipm_device_stop(&table, batch.leases[1]->contract.group, 1));
+	Assert(batch.leases[0]->phase == IpmDeviceIssued);
+}
+
 int main(void) {
+	RunTest(test_isolated_pair);
 	RunTest(test_isolated_inventory);
 	RunTest(test_mediated_inventory);
 	RunTest(test_exact_contract);

@@ -99,9 +99,9 @@ const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
 
 /* Only the disposable controller may access this VM's private RAM.
  * Neither the MSI-X table nor the pending bits belong to the driver. */
-const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
-					      const uint8_t *frame, size_t size) {
-	if (!frame || size != 48 || frame[0] != 3 || frame[1] != 2 || frame[3] != 1 ||
+static const ipm_device_lease_t *bind_nvme(ipm_device_table_t *table, uint32_t owner,
+					  const uint8_t *frame, size_t size) {
+	if (!frame || size != IpmNvmeFrame || frame[0] != 3 || frame[1] != 2 || frame[3] != 1 ||
 	    ipm_read_le16(frame + 6) != 0x1b36 || ipm_read_le16(frame + 8) != 0x10)
 		return NULL;
 
@@ -112,7 +112,7 @@ const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
 
 	const ipm_device_contract_t registered = {
 		.group = {(requester >> 3) - 2, 1},
-		.driver = {5, 1}, .profile = {2, 1}, .expires = 10000,
+		.driver = {owner, 1}, .profile = {2, 1}, .expires = 10000,
 		.access = {
 			.dma_bytes = 512 * 1024 * 1024, .mmio_bytes = 8192,
 			.interrupts = 2, .dma_permissions = 3, .reset = 1,
@@ -128,6 +128,32 @@ const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
 		.mmio_offset = ipm_read_le32(frame + 44),
 	};
 	return bind_function(table, frame, registered, observed, ipm_read_le16(frame + 10));
+}
+
+const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
+					      const uint8_t *frame, size_t size) {
+	return bind_nvme(table, 5, frame, size);
+}
+
+bool ipm_device_bind_inventory(ipm_device_table_t *table, ipm_nvme_batch_t *batch,
+			       const uint8_t *frames, size_t size) {
+	if (!table || table->high_water || !batch || batch->count || !frames ||
+	    !size || size % IpmNvmeFrame || size / IpmNvmeFrame > IpmNvmeOwners)
+		return false;
+
+	/* The boot gate is still closed. Publish only a complete inventory. */
+	const size_t count = size / IpmNvmeFrame;
+	for (size_t i = 0; i < count; ++i) {
+		batch->leases[i] = bind_nvme(table, 5 + (uint32_t)i,
+					    frames + i * IpmNvmeFrame, IpmNvmeFrame);
+		if (!batch->leases[i]) {
+			*table = (ipm_device_table_t){0};
+			*batch = (ipm_nvme_batch_t){0};
+			return false;
+		}
+	}
+	batch->count = count;
+	return true;
 }
 
 static ipm_device_lease_t *current(ipm_device_table_t *table, ipm_resource_ref_t group,

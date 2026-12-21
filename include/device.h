@@ -75,6 +75,18 @@ const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
 const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
 					      const uint8_t *frame, size_t size);
 
+/* Eight domains leave six slots after System and IPM. Each frame binds
+ * a separate driver VM, in ascending order starting at Domain 5. */
+enum { IpmNvmeOwners = 6, IpmNvmeFrame = 48 };
+
+typedef struct ipm_nvme_batch {
+	const ipm_device_lease_t *leases[IpmNvmeOwners];
+	size_t count;
+} ipm_nvme_batch_t;
+
+bool ipm_device_bind_inventory(ipm_device_table_t *table, ipm_nvme_batch_t *batch,
+			       const uint8_t *frames, size_t size);
+
 bool ipm_device_stop(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);
 
 bool ipm_device_quarantine(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);

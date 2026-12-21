@@ -18,16 +18,14 @@ enum block_phase { BlockAvailable, BlockIssued, BlockConsumed };
 
 static ipm_device_table_t devices;
 static const ipm_device_lease_t *block_lease;
-static const ipm_device_lease_t *isolated_lease;
+static ipm_nvme_batch_t isolated;
 
 static bool bind_devices(void) {
 	const uint64_t size = call(DeviceInventory, 0, 0);
 	if (size == 0) return true;
 	if (size < 2 || size > sizeof(page)) return false;
-	if (page[1] == 2) {
-		isolated_lease = ipm_device_bind_nvme(&devices, page, (size_t)size);
-		return isolated_lease != NULL;
-	}
+	if (page[1] == 2)
+		return ipm_device_bind_inventory(&devices, &isolated, page, (size_t)size);
 
 	block_lease = ipm_device_bind_block(&devices, page, (size_t)size);
 	return block_lease != NULL;
@@ -47,13 +45,16 @@ static bool accept_devices(void) {
 
 	/* With no mailboxes mBoot parks IPM in Ready. Only the host can
 	 * resume it with the sequence whose DMA and mappings it revoked. */
-	const uint64_t result = call(Ready, 0, 0);
-	if (!isolated_lease) return result == 0;
-	if (result != isolated_lease->sequence || !quarantine_device(isolated_lease))
-		return false;
+	uint64_t result = call(Ready, 0, 0);
+	if (!isolated.count) return result == 0;
 
-	const ipm_resource_ref_t group = isolated_lease->contract.group;
-	call3(DeviceQuarantined, group.id, group.generation, result);
+	for (size_t i = 0; i < isolated.count; ++i) {
+		const ipm_device_lease_t *lease = isolated.leases[i];
+		if (result != lease->sequence || !quarantine_device(lease)) return false;
+
+		const ipm_resource_ref_t group = lease->contract.group;
+		result = call3(DeviceQuarantined, group.id, group.generation, result);
+	}
 	return false; /* The single-use domain must never be resumed again. */
 }
 
