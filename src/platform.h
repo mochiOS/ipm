@@ -53,6 +53,19 @@ void *memcpy(void *dest, const void *src, size_t len) {
 	return dest;
 }
 
+void *memmove(void *dest, const void *src, size_t len) {
+	uint8_t *out = dest;
+	const uint8_t *in = src;
+	if (out == in || !len) return dest;
+
+	if ((uintptr_t)out < (uintptr_t)in) {
+		for (size_t i = 0; i < len; i++) out[i] = in[i];
+	} else {
+		for (size_t i = len; i > 0; i--) out[i - 1] = in[i - 1];
+	}
+	return dest;
+}
+
 void *memset(void *dest, int value, size_t len) {
 	uint8_t *out = dest;
 	for (size_t i = 0; i < len; i++) out[i] = (uint8_t)value;

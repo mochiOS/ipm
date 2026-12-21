@@ -1,0 +1,64 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_DEVICE_H
+#define IPM_DEVICE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "memory.h"
+
+/* One bit per function in the immutable, generation-bound PCI inventory. */
+enum { IpmDeviceWords = 4 };
+
+typedef struct ipm_device_set {
+	uint64_t words[IpmDeviceWords];
+} ipm_device_set_t;
+
+typedef struct ipm_device_contract {
+	ipm_resource_ref_t group;
+	ipm_resource_ref_t driver;
+	ipm_resource_ref_t profile;
+	ipm_device_set_t members;
+	uint64_t expires;
+} ipm_device_contract_t;
+
+typedef enum ipm_device_phase {
+	IpmDeviceIdle,
+	IpmDeviceIssued,
+	IpmDeviceStopping,
+	IpmDeviceQuarantined,
+} ipm_device_phase_t;
+
+typedef struct ipm_device_lease {
+	ipm_device_contract_t contract;
+	uint64_t sequence;
+	ipm_device_phase_t phase;
+} ipm_device_lease_t;
+
+/* A single IPM writer owns this table for one boot epoch. Group IDs are
+ * dense indices starting at one. A lease survives a lost handoff reply. */
+enum { IpmDeviceGroups = IpmDeviceWords * 64 };
+
+typedef struct ipm_device_table {
+	ipm_device_set_t occupied;
+	unsigned high_water;
+	ipm_device_lease_t leases[IpmDeviceGroups];
+} ipm_device_table_t;
+
+/* The registered contract is supplied by IPM policy. The observed contract
+ * must come from mBoot after isolation and stop-path verification. Neither
+ * input is a driver message. No lease operation is needed for individual I/O. */
+const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
+		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
+		uint64_t now);
+bool ipm_device_stop(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);
+
+/* Only an authenticated mBoot completion for this epoch may retire a lease. */
+bool ipm_device_retire(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence,
+		       bool stopped, bool reset, bool cleared);
+
+#endif

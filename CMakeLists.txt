@@ -8,6 +8,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 set(IPM_CORE_SOURCES
         src/endian.c
+        src/device.c
         src/boot_link.c
         src/boot_modules.c
         src/boot_policy.c
@@ -36,7 +37,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian frame cbor boot_link boot_policy message eap1_status ea01_dispatch memory)
+foreach (test_name IN ITEMS endian device frame cbor boot_link boot_policy message eap1_status ea01_dispatch memory)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
