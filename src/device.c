@@ -102,12 +102,17 @@ const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
 const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
 					      const uint8_t *frame, size_t size) {
 	if (!frame || size != 48 || frame[0] != 3 || frame[1] != 2 || frame[3] != 1 ||
-	    ipm_read_le16(frame + 4) != 0x18 || ipm_read_le16(frame + 6) != 0x1b36 ||
-	    ipm_read_le16(frame + 8) != 0x10)
+	    ipm_read_le16(frame + 6) != 0x1b36 || ipm_read_le16(frame + 8) != 0x10)
 		return NULL;
 
+	/* mBoot matches the exact requester to the manifest. Q35 slots 3..30
+	 * form distinct groups, with only function zero eligible for this profile. */
+	const uint16_t requester = ipm_read_le16(frame + 4);
+	if (requester < 0x18 || requester > 0xf0 || (requester & 7)) return NULL;
+
 	const ipm_device_contract_t registered = {
-		.group = {1, 1}, .driver = {5, 1}, .profile = {2, 1}, .expires = 10000,
+		.group = {(requester >> 3) - 2, 1},
+		.driver = {5, 1}, .profile = {2, 1}, .expires = 10000,
 		.access = {
 			.dma_bytes = 512 * 1024 * 1024, .mmio_bytes = 8192,
 			.interrupts = 2, .dma_permissions = 3, .reset = 1,

@@ -124,6 +124,18 @@ static void test_isolated_inventory(void) {
 		frame[i] ^= 1;
 	}
 
+	frame[4] = 0x10;
+	Assert(!ipm_device_bind_nvme(&table, frame, sizeof(frame)));
+	frame[4] = 0xf8;
+	Assert(!ipm_device_bind_nvme(&table, frame, sizeof(frame)));
+	frame[4] = 0x28;
+	const ipm_device_lease_t *moved = ipm_device_bind_nvme(&table, frame, sizeof(frame));
+	Assert(moved && moved->contract.group.id == 3);
+	frame[4] = 0x18;
+	Assert(!ipm_device_bind_nvme(&table, frame, sizeof(frame)));
+	Assert(!ipm_device_stop(&table, (ipm_resource_ref_t){1, 1}, moved->sequence));
+
+	table = (ipm_device_table_t){0};
 	const ipm_device_lease_t *lease = ipm_device_bind_nvme(&table, frame, sizeof(frame));
 	Assert(lease && lease->contract.members.words[1] == 1);
 	Assert(lease->contract.expires == 10000);
