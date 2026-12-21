@@ -26,7 +26,11 @@ enum {
 typedef struct {
 	uint64_t ticket;
 	uint64_t size;
-	uint8_t frame[IpmStreamBytes];
+	__extension__ union {
+		uint8_t frame[IpmStreamBytes];
+		uint64_t words[IpmStreamBytes / 8];
+		uint32_t halves[IpmStreamBytes / 4];
+	};
 } ipm_stream_slot_t;
 
 typedef struct {
@@ -62,7 +66,19 @@ static inline bool ipm_stream_publish(ipm_stream_t stream, uint64_t ticket,
 	if (!ticket || !size || size > IpmStreamBytes) return false;
 
 	volatile ipm_stream_slot_t *slot = &stream.out[ticket % IpmStreamSlots];
-	for (size_t i = 0; i < size; i++) slot->frame[i] = frame[i];
+	size_t i = 0;
+	for (; i + 8 <= size; i += 8) {
+		uint64_t word;
+		__builtin_memcpy(&word, frame + i, 8);
+		slot->words[i / 8] = word;
+	}
+	if (i + 4 <= size) {
+		uint32_t word;
+		__builtin_memcpy(&word, frame + i, 4);
+		slot->halves[i / 4] = word;
+		i += 4;
+	}
+	for (; i < size; i++) slot->frame[i] = frame[i];
 	slot->size = size;
 	__atomic_store_n(&slot->ticket, ticket, __ATOMIC_RELEASE);
 	return true;
@@ -72,19 +88,62 @@ static inline size_t ipm_stream_read(ipm_stream_t stream, uint64_t ticket,
 				     uint8_t frame[IpmStreamBytes], unsigned *budget) {
 	if (!ticket) return 0;
 	const volatile ipm_stream_slot_t *slot = &stream.in[ticket % IpmStreamSlots];
+#if defined(__x86_64__) || defined(__i386__)
+	unsigned spins = 0;
+#endif
 	while (__atomic_load_n(&slot->ticket, __ATOMIC_ACQUIRE) != ticket) {
 		if (!*budget) return 0;
 		(*budget)--;
 #if defined(__x86_64__) || defined(__i386__)
-		__asm__ volatile("pause");
+		if (++spins > 64) __asm__ volatile("pause");
 #endif
 	}
 
 	/* Peer memory is untrusted. Only parse the bounded private copy. */
 	const uint64_t size = slot->size;
 	if (!size || size > IpmStreamBytes) return 0;
-	for (size_t i = 0; i < size; i++) frame[i] = slot->frame[i];
+	size_t i = 0;
+	for (; i + 8 <= size; i += 8) {
+		const uint64_t word = slot->words[i / 8];
+		__builtin_memcpy(frame + i, &word, 8);
+	}
+	if (i + 4 <= size) {
+		const uint32_t word = slot->halves[i / 4];
+		__builtin_memcpy(frame + i, &word, 4);
+		i += 4;
+	}
+	for (; i < size; i++) frame[i] = slot->frame[i];
 	return __atomic_load_n(&slot->ticket, __ATOMIC_ACQUIRE) == ticket ? (size_t)size : 0;
+}
+
+/* Compare a private copy against a previously validated EA01 frame.
+ * All fields except the sequence must match byte for byte. */
+static inline bool ipm_stream_matches(const uint8_t *frame, size_t size,
+				      const uint8_t *previous, size_t length, uint64_t ticket) {
+	if (!ticket || size != length || size < 24 || size > IpmStreamBytes) return false;
+
+	uint64_t actual, expected;
+	for (size_t offset = 0; offset < 16; offset += 8) {
+		__builtin_memcpy(&actual, frame + offset, 8);
+		__builtin_memcpy(&expected, previous + offset, 8);
+		if (actual != expected) return false;
+	}
+
+	__builtin_memcpy(&actual, frame + 16, 8);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	ticket = __builtin_bswap64(ticket);
+#endif
+	if (actual != ticket) return false;
+
+	size_t i = 24;
+	for (; i + 8 <= size; i += 8) {
+		__builtin_memcpy(&actual, frame + i, 8);
+		__builtin_memcpy(&expected, previous + i, 8);
+		if (actual != expected) return false;
+	}
+	for (; i < size; i++)
+		if (frame[i] != previous[i]) return false;
+	return true;
 }
 
 #endif

@@ -339,6 +339,73 @@ static void stream_sample(char *line, size_t size, uint64_t ticks) {
 	report(line);
 }
 
+/* Mirror the fixture's confirmed stopped record in this guest. The reference
+ * path decodes the same EA01 frames without a cross-domain transfer. */
+static void measure_local(const uint8_t *control, const uint8_t *stopped, bool reuse) {
+	ipm_ea01_control_record_t record = {
+		.target = {10, 1}, .id = {9, 1}, .stopper = {1, 1}, .observer = {1, 1},
+		.closed = true, .phase = IpmEa01ControlStopped};
+	ipm_ea01_scope_t scope = {.config.controls = {.records = &record, .count = 1}};
+	const ipm_ea01_source_t source = {{1, 1}, {1, 1}};
+	uint8_t input[IpmFrameHeaderSize + 4], output[IpmEa01ReplyCapacity];
+	uint8_t previous[IpmFrameHeaderSize + 8];
+	bool confirmed = false;
+
+	for (unsigned round = 0; round < 10; round++) {
+		const uint64_t start = timestamp();
+		for (unsigned i = 1; i <= 2048; i++) {
+			const uint64_t ticket = 1 + round * 2048 + i;
+			ipm_write_frame_header(input, '0', IpmEa01ControlStatus, 4, ticket);
+			memcpy(input + IpmFrameHeaderSize, control, 4);
+			const size_t n = ipm_ea01_receive(&scope, source, input, sizeof(input),
+							 output, sizeof(output));
+			if (reuse && confirmed &&
+			    ipm_stream_matches(output, n, previous, sizeof(previous), ticket))
+				continue;
+			ipm_frame_header_t header;
+			if (n != sizeof(previous) ||
+			    ipm_decode_frame(IpmFrameEa01Reply, output, n, &header) != IpmFrameOk ||
+			    header.sequence != ticket || memcmp(output + IpmFrameHeaderSize, stopped, 8))
+				finish(74);
+			if (reuse) {
+				memcpy(previous, output, n);
+				confirmed = true;
+			}
+		}
+		const uint64_t end = timestamp();
+		char line[] = "EA local ticks: 00000000000000000000\n";
+		char cached[] = "EA local matched ticks: 00000000000000000000\n";
+		if (!round) continue;
+		if (reuse) stream_sample(cached, sizeof(cached), (end - start) / 2048);
+		else stream_sample(line, sizeof(line), (end - start) / 2048);
+	}
+}
+
+static bool check_stream_reply(ipm_stream_t stream, uint64_t ticket, const uint8_t *stopped,
+			       bool stale, uint8_t *previous, bool *confirmed) {
+	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
+	uint8_t frame[IpmStreamBytes];
+	unsigned budget = 1000000;
+	const size_t n = ipm_stream_read(stream, ticket, frame, &budget);
+	if (!n && !budget) return false;
+	if (*confirmed && !stale &&
+	    ipm_stream_matches(frame, n, previous, IpmFrameHeaderSize + 8, ticket))
+		return true;
+
+	ipm_frame_header_t header;
+	const size_t length = stale ? sizeof(denied) : 8;
+	if (n != IpmFrameHeaderSize + length ||
+	    ipm_decode_frame(IpmFrameEa01Reply, frame, n, &header) != IpmFrameOk ||
+	    header.sequence != ticket ||
+	    memcmp(frame + IpmFrameHeaderSize, stale ? denied : stopped, length))
+		finish(73);
+	if (!stale) {
+		memcpy(previous, frame, n);
+		*confirmed = true;
+	}
+	return true;
+}
+
 static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 	if (call3(IpmStreamBind, 11, grant_start + IpmStreamPage, IpmStreamVersion) != InvalidArgument ||
 	    call3(IpmStreamBind, 11, grant_start, IpmStreamVersion + 1) != InvalidArgument ||
@@ -353,47 +420,69 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 		finish(70);
 
 	const ipm_stream_t stream = ipm_stream_pages(grant_start);
-	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
-	uint64_t ticket = 2000;
+	uint8_t previous[IpmFrameHeaderSize + 8];
+	bool confirmed = false;
+	uint64_t first = 2000;
 	for (unsigned round = 0; round < 10; round++) {
-		uint64_t warm = 0;
-		const uint64_t start = timestamp();
-		for (unsigned i = 0; i < IpmStreamBurst; i++, ticket++) {
-			uint8_t frame[IpmStreamBytes];
-			ipm_write_frame_header(frame, '0', IpmEa01ControlStatus, 4, ticket);
-			memcpy(frame + IpmFrameHeaderSize, control, 4);
-			const bool stale = round == 0 && i == 1;
-			if (stale) frame[IpmFrameHeaderSize + 3] = 2;
-			if (!ipm_stream_publish(stream, ticket, frame, IpmFrameHeaderSize + 4))
-				finish(71);
-			if (!i && (!ipm_stream_notice(mailbox, ticket, IpmStreamBurst) ||
-				   call(Send, 11, IpmStreamNotice) != 0))
-				finish(72);
+		for (unsigned mode = 0; mode < 3; mode++) {
+			const unsigned widths[] = {1, 2, 8};
+			const unsigned width = widths[(round + mode) % 3];
+			const uint64_t start = timestamp();
+			uint64_t warm = 0;
+			bool fallback = false;
+			for (unsigned i = 0; i < IpmStreamBurst; i += width) {
+				for (unsigned k = 0; !fallback && k < width; k++) {
+					const uint64_t ticket = first + i + k;
+					uint8_t frame[IpmFrameHeaderSize + 4];
+					ipm_write_frame_header(frame, '0', IpmEa01ControlStatus, 4, ticket);
+					memcpy(frame + IpmFrameHeaderSize, control, 4);
+					if (!round && i + k == 1) frame[sizeof(frame) - 1] = 2;
+					if (!ipm_stream_publish(stream, ticket, frame, sizeof(frame)))
+						finish(71);
+				}
+				if (!i && (!ipm_stream_notice(mailbox, first, IpmStreamBurst) ||
+					   call(Send, 11, IpmStreamNotice) != 0))
+					finish(72);
 
-			unsigned budget = 1000000;
-			const size_t n = ipm_stream_read(stream, ticket, frame, &budget);
-			ipm_frame_header_t header;
-			const size_t length = stale ? sizeof(denied) : 8;
-			if (n != IpmFrameHeaderSize + length ||
-			    ipm_decode_frame(IpmFrameEa01Reply, frame, n, &header) != IpmFrameOk ||
-			    header.sequence != ticket ||
-			    memcmp(frame + IpmFrameHeaderSize, stale ? denied : stopped, length))
-				finish(73);
-			if (!i) warm = timestamp();
+				for (unsigned k = 0; k < width; k++) {
+					const uint64_t ticket = first + i + k;
+					const bool stale = !round && i + k == 1;
+					if (!fallback && check_stream_reply(stream, ticket, stopped, stale,
+									    previous, &confirmed))
+						continue;
+
+					/* Retire the whole ticket range. Only read-only status
+					 * requests can be retried after an uncertain delivery. */
+					const uint8_t denied[] = {0x83, 1, 0, 0xf6};
+					const uint8_t old[] = {0x81, 0x82, 9, 2};
+					fallback = true;
+					request(IpmEa01ControlStatus, ticket + IpmStreamBurst,
+						stale ? old : control, 4, stale ? denied : stopped,
+						stale ? sizeof(denied) : 8);
+				}
+				if (!i) warm = timestamp();
+			}
+			const uint64_t end = timestamp();
+			if (fallback) report("EA stream: timeout, remaining queries used mailbox\n");
+			first += fallback ? 2 * IpmStreamBurst : IpmStreamBurst;
+			if (!round) continue;
+
+			char active[] = "EA stream active ticks: 00000000000000000000\n";
+			char multi[] = "EA stream width 0 ticks: 00000000000000000000\n";
+			char total[] = "EA stream inclusive ticks: 00000000000000000000\n";
+			const uint64_t ticks = (end - warm) / (IpmStreamBurst - width);
+			if (width == 1) {
+				stream_sample(active, sizeof(active), ticks);
+				stream_sample(total, sizeof(total), (end - start) / IpmStreamBurst);
+			} else {
+				multi[16] = (char)('0' + width);
+				stream_sample(multi, sizeof(multi), ticks);
+			}
 		}
-		const uint64_t end = timestamp();
-		if (!round) continue;
-
-		char active[] = "EA stream active ticks: 00000000000000000000\n";
-		char total[] = "EA stream inclusive ticks: 00000000000000000000\n";
-		stream_sample(active, sizeof(active), (end - warm) / (IpmStreamBurst - 1));
-		stream_sample(total, sizeof(total), (end - start) / IpmStreamBurst);
 	}
-
-	request(IpmEa01ControlStatus, ticket, control, 4, stopped, 8);
+	request(IpmEa01ControlStatus, first, control, 4, stopped, 8);
 	report("EA stream: stale generation denied and mailbox resumed\n");
 }
-
 
 static void measure_status(const uint8_t *control, size_t size, const uint8_t *stopped, size_t length) {
 	enum { Batch = 128, Samples = 9 };
@@ -508,6 +597,8 @@ static void test_submit(void) {
 	request(IpmEa01ControlStatus, 12, control, sizeof(control), stopped, sizeof(stopped));
 #ifdef IPM_MEASURE_STATUS
 	measure_status(control, sizeof(control), stopped, sizeof(stopped));
+	measure_local(control, stopped, false);
+	measure_local(control, stopped, true);
 	measure_stream(control, stopped);
 #endif
 	report("EA01 CONTROL: old mapping revoked despite full ledger; ACK preserved stop record\n");

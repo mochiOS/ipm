@@ -14,6 +14,7 @@
 #include "eap1_status.h"
 #include "ipm_endian.h"
 #include "platform.h"
+#include "status_stream.h"
 
 enum { WindowSize = 3 * 4096 };
 
@@ -53,19 +54,25 @@ static void serve_stream(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
 		return;
 
 	*last = first + (count - 1);
+	ipm_status_template_t status = {0};
 	unsigned budget = 65536;
 	for (unsigned i = 0; i < count; i++) {
 		const uint64_t ticket = first + i;
 		uint8_t request[IpmStreamBytes], reply[IpmEa01ReplyCapacity];
 		const size_t size = ipm_stream_read(stream, ticket, request, &budget);
-		ipm_frame_header_t header;
-		if (!size || ipm_decode_frame_header(request, size, &header) != IpmFrameOk ||
-		    header.kind != IpmEa01ControlStatus || header.sequence != ticket)
-			return;
+		if (matches_status(&status, source, request, size, ticket)) {
+			__builtin_memcpy(status.reply + 16, request + 16, 8);
+			if (!ipm_stream_publish(stream, ticket, status.reply, status.length)) return;
+			continue;
+		}
 
+		if (size < IpmFrameHeaderSize || ipm_read_le64(request + 16) != ticket ||
+		    ipm_read_le16(request + 8) != IpmEa01ControlStatus)
+			return;
 		const size_t length = ipm_ea01_receive(scope, source, request, size, reply,
 						       sizeof(reply));
 		if (!ipm_stream_publish(stream, ticket, reply, length)) return;
+		remember_status(&status, scope, source, request, size, reply, length);
 	}
 }
 

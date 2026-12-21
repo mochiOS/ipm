@@ -4,6 +4,8 @@
  */
 
 #include "ea01_stream.h"
+#include "../src/status_stream.h"
+#include "../src/wire_write.h"
 #include "framework/test.h"
 #include "ipm_endian.h"
 
@@ -43,8 +45,80 @@ static void checks_private_copy_and_slot_reuse(void) {
 	Assert(ipm_stream_read(stream, 1 + IpmStreamSlots, copy, &budget) == 3);
 }
 
+static void checks_all_frame_lengths(void) {
+	ipm_stream_slot_t slots[IpmStreamSlots] = {0};
+	const ipm_stream_t stream = {slots, slots};
+	uint8_t frame[IpmStreamBytes + 1], copy[IpmStreamBytes + 1];
+	unsigned budget = 0;
+	for (size_t i = 0; i < sizeof(frame); i++) frame[i] = (uint8_t)i;
+
+	for (size_t n = 1; n <= IpmStreamBytes; n++) {
+		memset(copy, 0xff, sizeof(copy));
+		Assert(ipm_stream_publish(stream, n, frame + 1, n));
+		Assert(ipm_stream_read(stream, n, copy + 1, &budget) == n);
+		Assert(!memcmp(copy + 1, frame + 1, n));
+		Assert(copy[0] == 0xff);
+		if (n < IpmStreamBytes) Assert(copy[n + 1] == 0xff);
+	}
+}
+
+static void checks_stopped_template(void) {
+	ipm_ea01_control_record_t record = {
+		.target = {10, 1}, .id = {9, 1}, .observer = {1, 1},
+		.closed = true, .phase = IpmEa01ControlStopped};
+	ipm_ea01_scope_t scope = {.config.controls = {.records = &record, .count = 1}};
+	ipm_ea01_source_t source = {{1, 1}, {1, 1}};
+	ipm_status_template_t status = {0};
+	uint8_t request[IpmFrameHeaderSize + 4], reply[IpmEa01ReplyCapacity];
+	const uint8_t body[] = {0x81, 0x82, 9, 1};
+	ipm_write_frame_header(request, '0', IpmEa01ControlStatus, sizeof(body), 1);
+	memcpy(request + IpmFrameHeaderSize, body, sizeof(body));
+
+	const size_t n = ipm_ea01_receive(&scope, source, request, sizeof(request), reply, sizeof(reply));
+	Assert(!matches_status(&status, source, request, sizeof(request), 1));
+	remember_status(&status, &scope, source, request, sizeof(request), reply, n);
+	Assert(n == IpmFrameHeaderSize + 8);
+	for (size_t i = 0; i < n; i++) {
+		reply[i] ^= 1;
+		Assert(!ipm_stream_matches(reply, n, status.reply, status.length, 1));
+		reply[i] ^= 1;
+	}
+
+	ipm_write_frame_header(request, '0', IpmEa01ControlStatus, sizeof(body), UINT64_MAX);
+	Assert(matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	Assert(!matches_status(&status, source, request, sizeof(request), 1));
+	Assert(!matches_status(&status, source, request, sizeof(request) - 1, UINT64_MAX));
+
+	for (size_t i = 0; i < sizeof(request); i++) {
+		request[i] ^= 1;
+		Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+		request[i] ^= 1;
+	}
+
+	source.principal.generation++;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	source.principal.generation--;
+	record.observer.id++;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	record.observer.id--;
+	record.id.generation++;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	record.id.generation--;
+	record.closed = false;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	record.closed = true;
+	record.phase = IpmEa01ControlDraining;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	ipm_status_template_t pending = {0};
+	remember_status(&pending, &scope, source, request, sizeof(request), reply, n);
+	Assert(pending.record == NULL);
+}
+
+
 int main(void) {
 	RunTest(checks_ticket_ranges);
 	RunTest(checks_private_copy_and_slot_reuse);
+	RunTest(checks_all_frame_lengths);
+	RunTest(checks_stopped_template);
 	return ipm_test_end();
 }
