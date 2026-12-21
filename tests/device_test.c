@@ -109,8 +109,13 @@ static void test_mediated_inventory(void) {
 
 static void test_isolated_inventory(void) {
 	ipm_device_table_t table = {0};
-	uint8_t frame[24] = {2, 2, 64, 1, 24, 0, 0x36, 0x1b, 16, 0, 0x10, 0x27,
-			     5, 0, 0, 0, 1};
+	uint8_t frame[48] = {
+		3, 2, 64, 1, 24, 0, 0x36, 0x1b, 16, 0, 0x10, 0x27,
+		[12] = 5, [16] = 1, [27] = 0x20, [33] = 0x20,
+		[41] = 2, [42] = 3, [43] = 1,
+	};
+	Assert(!ipm_device_bind_nvme(&table, frame, 24));
+	Assert(!ipm_device_bind_nvme(&table, frame, sizeof(frame) - 1));
 	Assert(!ipm_device_bind_block(&table, frame, sizeof(frame)));
 	for (size_t i = 0; i < sizeof(frame); ++i) {
 		if (i == 2) continue;
@@ -122,7 +127,15 @@ static void test_isolated_inventory(void) {
 	const ipm_device_lease_t *lease = ipm_device_bind_nvme(&table, frame, sizeof(frame));
 	Assert(lease && lease->contract.members.words[1] == 1);
 	Assert(lease->contract.expires == 10000);
+	Assert(lease->contract.access.dma_bytes == 512 * 1024 * 1024);
+	Assert(lease->contract.access.mmio_bytes == 8192);
+	Assert(lease->contract.access.interrupts == 2);
 	Assert(lease->contract.driver.id == 5 && lease->contract.profile.id == 2);
+	Assert(!ipm_device_stop(&table, lease->contract.group, lease->sequence + 1));
+	Assert(ipm_device_stop(&table, lease->contract.group, lease->sequence));
+	Assert(ipm_device_quarantine(&table, lease->contract.group, lease->sequence));
+	Assert(lease->phase == IpmDeviceQuarantined);
+	Assert(!ipm_device_quarantine(&table, lease->contract.group, lease->sequence));
 	Assert(!ipm_device_bind_nvme(&table, frame, sizeof(frame)));
 }
 

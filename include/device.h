@@ -19,11 +19,22 @@ typedef struct ipm_device_set {
 	uint64_t words[IpmDeviceWords];
 } ipm_device_set_t;
 
+typedef struct ipm_device_access {
+	uint64_t dma_bytes;
+	uint64_t mmio_bytes;
+	uint32_t mmio_offset;
+	uint8_t bar;
+	uint8_t interrupts;
+	uint8_t dma_permissions;
+	uint8_t reset;
+} ipm_device_access_t;
+
 typedef struct ipm_device_contract {
 	ipm_resource_ref_t group;
 	ipm_resource_ref_t driver;
 	ipm_resource_ref_t profile;
 	ipm_device_set_t members;
+	ipm_device_access_t access;
 	uint64_t expires;
 } ipm_device_contract_t;
 
