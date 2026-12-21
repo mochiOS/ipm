@@ -53,15 +53,11 @@ static inline void remember_status(ipm_status_template_t *status, const ipm_ea01
 	}
 }
 
-static inline bool matches_status(const ipm_status_template_t *status, ipm_ea01_source_t source,
-				 const uint8_t *request, size_t size, uint64_t ticket) {
+static inline bool status_is_current(const ipm_status_template_t *status, ipm_ea01_source_t source) {
 	const ipm_ea01_control_record_t *record = status->record;
-	if (!record || !record->closed || record->phase != IpmEa01ControlStopped ||
-	    !same_ref(record->observer, source.principal) || !valid_ref(source.reply_endpoint) ||
-	    !same_ref(record->id, status->id) || size != status->size)
-		return false;
-
-	return ipm_stream_matches(request, size, status->request, status->size, ticket);
+	return record && record->closed && record->phase == IpmEa01ControlStopped &&
+	       same_ref(record->observer, source.principal) && valid_ref(source.reply_endpoint) &&
+	       same_ref(record->id, status->id);
 }
 
 #endif

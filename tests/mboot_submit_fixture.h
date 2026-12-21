@@ -386,12 +386,12 @@ static bool check_stream_reply(ipm_stream_t stream, uint64_t ticket, const uint8
 	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
 	uint8_t frame[IpmStreamBytes];
 	unsigned budget = 1000000;
-	const size_t n = ipm_stream_read(stream, ticket, frame, &budget);
-	if (!n && !budget) return false;
 	if (*confirmed && !stale &&
-	    ipm_stream_matches(frame, n, previous, IpmFrameHeaderSize + 8, ticket))
+	    ipm_stream_expect(stream, ticket, previous, IpmFrameHeaderSize + 8, &budget))
 		return true;
 
+	const size_t n = ipm_stream_read(stream, ticket, frame, &budget);
+	if (!n && !budget) return false;
 	ipm_frame_header_t header;
 	const size_t length = stale ? sizeof(denied) : 8;
 	if (n != IpmFrameHeaderSize + length ||
@@ -422,6 +422,10 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 	const ipm_stream_t stream = ipm_stream_pages(grant_start);
 	uint8_t previous[IpmFrameHeaderSize + 8];
 	bool confirmed = false;
+	uint8_t frame[IpmFrameHeaderSize + 4];
+	ipm_write_frame_header(frame, '0', IpmEa01ControlStatus, 4, 1);
+	memcpy(frame + IpmFrameHeaderSize, control, 4);
+
 	uint64_t first = 2000;
 	for (unsigned round = 0; round < 10; round++) {
 		for (unsigned mode = 0; mode < 3; mode++) {
@@ -433,11 +437,8 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 			for (unsigned i = 0; i < IpmStreamBurst; i += width) {
 				for (unsigned k = 0; !fallback && k < width; k++) {
 					const uint64_t ticket = first + i + k;
-					uint8_t frame[IpmFrameHeaderSize + 4];
-					ipm_write_frame_header(frame, '0', IpmEa01ControlStatus, 4, ticket);
-					memcpy(frame + IpmFrameHeaderSize, control, 4);
-					if (!round && i + k == 1) frame[sizeof(frame) - 1] = 2;
-					if (!ipm_stream_publish(stream, ticket, frame, sizeof(frame)))
+					frame[sizeof(frame) - 1] = !round && i + k == 1 ? 2 : control[3];
+					if (!ipm_stream_repeat(stream, ticket, frame, sizeof(frame)))
 						finish(71);
 				}
 				if (!i && (!ipm_stream_notice(mailbox, first, IpmStreamBurst) ||

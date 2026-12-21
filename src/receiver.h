@@ -59,13 +59,13 @@ static void serve_stream(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
 	for (unsigned i = 0; i < count; i++) {
 		const uint64_t ticket = first + i;
 		uint8_t request[IpmStreamBytes], reply[IpmEa01ReplyCapacity];
-		const size_t size = ipm_stream_read(stream, ticket, request, &budget);
-		if (matches_status(&status, source, request, size, ticket)) {
-			__builtin_memcpy(status.reply + 16, request + 16, 8);
-			if (!ipm_stream_publish(stream, ticket, status.reply, status.length)) return;
+		if (status_is_current(&status, source) &&
+		    ipm_stream_expect(stream, ticket, status.request, status.size, &budget)) {
+			if (!ipm_stream_repeat(stream, ticket, status.reply, status.length)) return;
 			continue;
 		}
 
+		const size_t size = ipm_stream_read(stream, ticket, request, &budget);
 		if (size < IpmFrameHeaderSize || ipm_read_le64(request + 16) != ticket ||
 		    ipm_read_le16(request + 8) != IpmEa01ControlStatus)
 			return;

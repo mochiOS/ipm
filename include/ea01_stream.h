@@ -61,12 +61,26 @@ static inline bool ipm_stream_notice(uint8_t notice[IpmStreamNotice], uint64_t f
 	return true;
 }
 
-static inline bool ipm_stream_publish(ipm_stream_t stream, uint64_t ticket,
-				      const uint8_t *frame, size_t size) {
+static inline bool ipm_stream_store(ipm_stream_t stream, uint64_t ticket,
+				    const uint8_t *frame, size_t size, bool repeat) {
 	if (!ticket || !size || size > IpmStreamBytes) return false;
 
 	volatile ipm_stream_slot_t *slot = &stream.out[ticket % IpmStreamSlots];
 	size_t i = 0;
+	if (repeat) {
+		if (size < 24) return false;
+		for (; i < 16; i += 8) {
+			uint64_t word;
+			__builtin_memcpy(&word, frame + i, 8);
+			slot->words[i / 8] = word;
+		}
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+		slot->words[2] = __builtin_bswap64(ticket);
+#else
+		slot->words[2] = ticket;
+#endif
+		i = 24;
+	}
 	for (; i + 8 <= size; i += 8) {
 		uint64_t word;
 		__builtin_memcpy(&word, frame + i, 8);
@@ -84,20 +98,74 @@ static inline bool ipm_stream_publish(ipm_stream_t stream, uint64_t ticket,
 	return true;
 }
 
-static inline size_t ipm_stream_read(ipm_stream_t stream, uint64_t ticket,
-				     uint8_t frame[IpmStreamBytes], unsigned *budget) {
-	if (!ticket) return 0;
-	const volatile ipm_stream_slot_t *slot = &stream.in[ticket % IpmStreamSlots];
+static inline bool ipm_stream_publish(ipm_stream_t stream, uint64_t ticket,
+				      const uint8_t *frame, size_t size) {
+	return ipm_stream_store(stream, ticket, frame, size, false);
+}
+
+/* Reissue a private EA01 frame with a fresh sequence, without modifying it. */
+static inline bool ipm_stream_repeat(ipm_stream_t stream, uint64_t ticket,
+				     const uint8_t *frame, size_t size) {
+	return ipm_stream_store(stream, ticket, frame, size, true);
+}
+
+static inline bool ipm_stream_wait(const volatile ipm_stream_slot_t *slot, uint64_t ticket,
+				   unsigned *budget) {
 #if defined(__x86_64__) || defined(__i386__)
 	unsigned spins = 0;
 #endif
 	while (__atomic_load_n(&slot->ticket, __ATOMIC_ACQUIRE) != ticket) {
-		if (!*budget) return 0;
+		if (!*budget) return false;
 		(*budget)--;
 #if defined(__x86_64__) || defined(__i386__)
 		if (++spins > 64) __asm__ volatile("pause");
 #endif
 	}
+
+	return true;
+}
+
+/* Only use the trusted private template on a hit. Never expose or parse the
+ * peer buffer. A miss requires an independent, fully validated copy. */
+static inline bool ipm_stream_expect(ipm_stream_t stream, uint64_t ticket,
+				     const uint8_t *previous, size_t size, unsigned *budget) {
+	if (!ticket || size < 24 || size > IpmStreamBytes) return false;
+	const volatile ipm_stream_slot_t *slot = &stream.in[ticket % IpmStreamSlots];
+	if (!ipm_stream_wait(slot, ticket, budget) || slot->size != size) return false;
+
+	uint64_t sequence = ticket;
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	sequence = __builtin_bswap64(sequence);
+#endif
+	uint64_t first, second;
+	__builtin_memcpy(&first, previous, 8);
+	__builtin_memcpy(&second, previous + 8, 8);
+	if (slot->words[0] != first || slot->words[1] != second || slot->words[2] != sequence)
+		return false;
+
+	size_t i = 24;
+	for (; i + 8 <= size; i += 8) {
+		uint64_t word;
+		__builtin_memcpy(&word, previous + i, 8);
+		if (slot->words[i / 8] != word) return false;
+	}
+	if (i + 4 <= size) {
+		uint32_t word;
+		__builtin_memcpy(&word, previous + i, 4);
+		if (slot->halves[i / 4] != word) return false;
+		i += 4;
+	}
+	for (; i < size; i++)
+		if (slot->frame[i] != previous[i]) return false;
+
+	return __atomic_load_n(&slot->ticket, __ATOMIC_ACQUIRE) == ticket;
+}
+
+static inline size_t ipm_stream_read(ipm_stream_t stream, uint64_t ticket,
+				     uint8_t frame[IpmStreamBytes], unsigned *budget) {
+	if (!ticket) return 0;
+	const volatile ipm_stream_slot_t *slot = &stream.in[ticket % IpmStreamSlots];
+	if (!ipm_stream_wait(slot, ticket, budget)) return 0;
 
 	/* Peer memory is untrusted. Only parse the bounded private copy. */
 	const uint64_t size = slot->size;

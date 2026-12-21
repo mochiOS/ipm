@@ -62,6 +62,47 @@ static void checks_all_frame_lengths(void) {
 	}
 }
 
+static void checks_repeated_frames(void) {
+	ipm_stream_slot_t slots[IpmStreamSlots] = {0};
+	const ipm_stream_t stream = {slots, slots};
+	uint8_t original[IpmStreamBytes], frame[IpmStreamBytes];
+	unsigned budget = 0;
+
+	for (size_t i = 0; i < sizeof(original); i++) original[i] = (uint8_t)i;
+	Assert(!ipm_stream_repeat(stream, 0, original, sizeof(original)));
+	Assert(!ipm_stream_repeat(stream, 1, original, IpmFrameHeaderSize - 1));
+	Assert(!ipm_stream_repeat(stream, 1, original, sizeof(original) + 1));
+	for (size_t n = IpmFrameHeaderSize; n <= sizeof(original); n++) {
+		const uint64_t ticket = UINT64_MAX - n;
+		volatile ipm_stream_slot_t *slot = &slots[ticket % IpmStreamSlots];
+		Assert(ipm_stream_repeat(stream, ticket, original, n));
+		Assert(ipm_stream_expect(stream, ticket, original, n, &budget));
+		Assert(!ipm_stream_expect(stream, ticket, original, n - 1, &budget));
+		Assert(!ipm_stream_expect(stream, ticket - IpmStreamSlots, original, n, &budget));
+		Assert(ipm_stream_read(stream, ticket, frame, &budget) == n);
+		Assert(ipm_stream_matches(frame, n, original, n, ticket));
+		Assert(ipm_read_le64(frame + 16) == ticket);
+		for (size_t i = 0; i < n; i++) {
+			slot->frame[i] ^= 1;
+			Assert(!ipm_stream_expect(stream, ticket, original, n, &budget));
+			slot->frame[i] ^= 1;
+		}
+		slot->size = UINT64_MAX;
+		Assert(!ipm_stream_expect(stream, ticket, original, n, &budget));
+	}
+	for (size_t i = 0; i < sizeof(original); i++) Assert(original[i] == i);
+}
+
+static bool matches_status(const ipm_status_template_t *status, ipm_ea01_source_t source,
+			   const uint8_t *request, size_t size, uint64_t ticket) {
+	ipm_stream_slot_t slots[IpmStreamSlots] = {0};
+	const ipm_stream_t stream = {slots, slots};
+	unsigned budget = 0;
+	return ipm_stream_publish(stream, ticket, request, size) &&
+	       status_is_current(status, source) &&
+	       ipm_stream_expect(stream, ticket, status->request, status->size, &budget);
+}
+
 static void checks_stopped_template(void) {
 	ipm_ea01_control_record_t record = {
 		.target = {10, 1}, .id = {9, 1}, .observer = {1, 1},
@@ -114,11 +155,11 @@ static void checks_stopped_template(void) {
 	Assert(pending.record == NULL);
 }
 
-
 int main(void) {
 	RunTest(checks_ticket_ranges);
 	RunTest(checks_private_copy_and_slot_reuse);
 	RunTest(checks_all_frame_lengths);
+	RunTest(checks_repeated_frames);
 	RunTest(checks_stopped_template);
 	return ipm_test_end();
 }
