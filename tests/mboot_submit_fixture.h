@@ -453,8 +453,12 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 	ipm_write_frame_header(frame, '0', IpmEa01ControlStatus, 4, 1);
 	memcpy(frame + IpmFrameHeaderSize, control, 4);
 
+	enum { Samples = 9 };
+	struct sample {
+		uint64_t send, wait, first, active, inclusive, width2, width8;
+	} samples[Samples] = {0};
 	uint64_t first = 2000;
-	for (unsigned round = 0; round < 10; round++) {
+	for (unsigned round = 0; round <= Samples; round++) {
 		for (unsigned mode = 0; mode < 3; mode++) {
 			const unsigned widths[] = {1, 2, 8};
 			const unsigned width = widths[(round + mode) % 3];
@@ -499,26 +503,40 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 			first += fallback ? 2 * IpmStreamBurst : IpmStreamBurst;
 			if (!round) continue;
 
-			char active[] = "EA stream active ticks: 00000000000000000000\n";
-			char multi[] = "EA stream width 0 ticks: 00000000000000000000\n";
-			char total[] = "EA stream inclusive ticks: 00000000000000000000\n";
+			struct sample *sample = &samples[round - 1];
 			const uint64_t ticks = (end - warm) / (IpmStreamBurst - width);
 			if (width == 1) {
-				char send[] = "EA stream send ticks: 00000000000000000000\n";
-				char wait[] = "EA stream wait ticks: 00000000000000000000\n";
-				char initial[] = "EA stream first ticks: 00000000000000000000\n";
-
-				stream_sample(send, sizeof(send), sent - start);
-				stream_sample(wait, sizeof(wait), warm - sent);
-				stream_sample(initial, sizeof(initial), warm - start);
-				stream_sample(active, sizeof(active), ticks);
-				stream_sample(total, sizeof(total), (end - start) / IpmStreamBurst);
+				sample->send = sent - start;
+				sample->wait = warm - sent;
+				sample->first = warm - start;
+				sample->active = ticks;
+				sample->inclusive = (end - start) / IpmStreamBurst;
+			} else if (width == 2) {
+				sample->width2 = ticks;
 			} else {
-				multi[16] = (char)('0' + width);
-				stream_sample(multi, sizeof(multi), ticks);
+				sample->width8 = ticks;
 			}
 		}
 	}
+
+	/* Serial output exits the VM. Keep it out of the gaps between notifications. */
+	for (unsigned i = 0; i < Samples; i++) {
+		char send[] = "EA stream send ticks: 00000000000000000000\n";
+		stream_sample(send, sizeof(send), samples[i].send);
+		char wait[] = "EA stream wait ticks: 00000000000000000000\n";
+		stream_sample(wait, sizeof(wait), samples[i].wait);
+		char initial[] = "EA stream first ticks: 00000000000000000000\n";
+		stream_sample(initial, sizeof(initial), samples[i].first);
+		char active[] = "EA stream active ticks: 00000000000000000000\n";
+		stream_sample(active, sizeof(active), samples[i].active);
+		char inclusive[] = "EA stream inclusive ticks: 00000000000000000000\n";
+		stream_sample(inclusive, sizeof(inclusive), samples[i].inclusive);
+		char width2[] = "EA stream width 2 ticks: 00000000000000000000\n";
+		stream_sample(width2, sizeof(width2), samples[i].width2);
+		char width8[] = "EA stream width 8 ticks: 00000000000000000000\n";
+		stream_sample(width8, sizeof(width8), samples[i].width8);
+	}
+
 	request(IpmEa01ControlStatus, first, control, 4, stopped, 8);
 	report("EA stream: stale generation denied and mailbox resumed\n");
 }
