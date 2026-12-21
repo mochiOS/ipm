@@ -15,6 +15,7 @@
  * A sender must consume the previous reply before reusing a slot. */
 enum {
 	IpmStreamBind = 0x4541010d,
+	IpmStreamNotify = 0x4541010e,
 	IpmStreamVersion = 1,
 	IpmStreamPage = 4096,
 	IpmStreamSlots = 16,
@@ -44,7 +45,8 @@ static inline ipm_stream_t ipm_stream_pages(uintptr_t base) {
 		.in = (const volatile ipm_stream_slot_t *)(base + IpmStreamPage)};
 }
 
-/* Send this notice on the bound mailbox after publishing the first request.
+/* After publishing the first request, send the notice with IpmStreamNotify
+ * (bound port, first eight bytes LE, last eight bytes LE) or mailbox SEND.
  * A fresh ticket range is required even after a timeout. */
 static inline bool ipm_stream_notice(uint8_t notice[IpmStreamNotice], uint64_t first,
 				     unsigned count) {

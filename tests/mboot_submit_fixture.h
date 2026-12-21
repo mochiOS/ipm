@@ -406,7 +406,21 @@ static bool check_stream_reply(ipm_stream_t stream, uint64_t ticket, const uint8
 	return true;
 }
 
+static bool notify_stream(uint64_t first, bool registers) {
+	uint8_t notice[IpmStreamNotice];
+	if (!ipm_stream_notice(notice, first, IpmStreamBurst)) return false;
+	if (registers)
+		return call3(IpmStreamNotify, 11, ipm_read_le64(notice), ipm_read_le64(notice + 8)) == 0;
+
+	memcpy(mailbox, notice, sizeof(notice));
+	return call(Send, 11, sizeof(notice)) == 0;
+}
+
 static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
+	const uint64_t probe = call(IpmStreamNotify, 11, 0);
+	if (probe != InvalidArgument && probe != UINT64_MAX) finish(75);
+	const bool registers = probe == InvalidArgument;
+
 	if (call3(IpmStreamBind, 11, grant_start + IpmStreamPage, IpmStreamVersion) != InvalidArgument ||
 	    call3(IpmStreamBind, 11, grant_start, IpmStreamVersion + 1) != InvalidArgument ||
 	    call3(IpmStreamBind, 12, grant_start, IpmStreamVersion) != InvalidArgument)
@@ -418,6 +432,11 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 	}
 	if (call3(IpmStreamBind, 11, grant_start, IpmStreamVersion) != InvalidArgument)
 		finish(70);
+
+	if (registers) {
+		if (call(IpmStreamNotify, 12, 0) != InvalidArgument) finish(76);
+		report("EA stream: register notice enabled\n");
+	}
 
 	const ipm_stream_t stream = ipm_stream_pages(grant_start);
 	uint8_t previous[IpmFrameHeaderSize + 8];
@@ -441,9 +460,7 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 					if (!ipm_stream_repeat(stream, ticket, frame, sizeof(frame)))
 						finish(71);
 				}
-				if (!i && (!ipm_stream_notice(mailbox, first, IpmStreamBurst) ||
-					   call(Send, 11, IpmStreamNotice) != 0))
-					finish(72);
+				if (!i && !notify_stream(first, registers && round != 0)) finish(72);
 				if (!i) sent = timestamp();
 
 				for (unsigned k = 0; k < width; k++) {
