@@ -55,7 +55,13 @@ static void serve_stream(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
 
 	*last = first + (count - 1);
 	ipm_status_template_t status = {0};
-	unsigned budget = 65536;
+
+	/* Paired vCPUs must both exit to resume a preempted peer. Reserve
+	 * the rest of the burst budget for one retry after that rendezvous. */
+	enum { FirstWait = 16384, TotalWait = 65536 };
+	unsigned budget = FirstWait;
+	bool yielded = false;
+
 	for (unsigned i = 0; i < count; i++) {
 		const uint64_t ticket = first + i;
 		uint8_t request[IpmStreamBytes], reply[IpmEa01ReplyCapacity];
@@ -63,6 +69,13 @@ static void serve_stream(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
 		    ipm_stream_expect(stream, ticket, status.request, status.size, &budget)) {
 			if (!ipm_stream_repeat(stream, ticket, status.reply, status.length)) return;
 			continue;
+		}
+
+		const volatile ipm_stream_slot_t *slot = &stream.in[ticket % IpmStreamSlots];
+		if (!yielded && !ipm_stream_wait(slot, ticket, &budget)) {
+			if (call(Yield, 0, 0) != 0) return;
+			yielded = true;
+			budget = TotalWait - FirstWait;
 		}
 
 		const size_t size = ipm_stream_read(stream, ticket, request, &budget);

@@ -385,10 +385,18 @@ static bool check_stream_reply(ipm_stream_t stream, uint64_t ticket, const uint8
 			       bool stale, uint8_t *previous, bool *confirmed) {
 	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
 	uint8_t frame[IpmStreamBytes];
-	unsigned budget = 1000000;
+	enum { FirstWait = 16384, TotalWait = 1000000 };
+	unsigned budget = FirstWait;
+
 	if (*confirmed && !stale &&
 	    ipm_stream_expect(stream, ticket, previous, IpmFrameHeaderSize + 8, &budget))
 		return true;
+
+	const volatile ipm_stream_slot_t *slot = &stream.in[ticket % IpmStreamSlots];
+	if (!ipm_stream_wait(slot, ticket, &budget)) {
+		if (call(Yield, 0, 0) != 0) return false;
+		budget = TotalWait - FirstWait;
+	}
 
 	const size_t n = ipm_stream_read(stream, ticket, frame, &budget);
 	if (!n && !budget) return false;
@@ -480,8 +488,13 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 						stale ? sizeof(denied) : 8);
 				}
 				if (!i) warm = timestamp();
+
+				/* Interrupt each unmeasured burst while IPM waits for the next ticket. */
+				if (!round && i == IpmStreamBurst / 2 && call(Yield, 0, 0) != 0)
+					finish(79);
 			}
 			const uint64_t end = timestamp();
+			if (!round && fallback) finish(80);
 			if (fallback) report("EA stream: timeout, remaining queries used mailbox\n");
 			first += fallback ? 2 * IpmStreamBurst : IpmStreamBurst;
 			if (!round) continue;
