@@ -18,6 +18,8 @@ mBoot との通信や実機の停止を検証する試験には含めない。
 mBoot の make isolated-nvme-test は、IPM が試験用 NVMe と Linux 専用 VM の組を
 受理した後、Linux が先頭セクタの識別文字列を確認する。QEMU の読み取りと MSI の変換、
 mBoot の DMA 解除と再割り当て禁止、試験用ディスクのハッシュを確認する。
+make isolated-nvme-timeout-test は先頭セクタを変えて完了通知を抑止し、
+期限切れによる DMA 回収とリセット後の機器応答を確認する。
 実機や別の機種、Linux の報告内容の信頼性、リセット後の消去は検証対象外とする。
 
 mBoot の make system-device-io-test は、仲介契約用の機器情報を IPM が受理してから

@@ -86,14 +86,14 @@ const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
  * A storage capability for a file or partition cannot authorize it. */
 const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
 					      const uint8_t *frame, size_t size) {
-	if (!frame || size != 24 || frame[0] != 1 || frame[1] != 2 || frame[3] != 1 ||
+	if (!frame || size != 24 || frame[0] != 2 || frame[1] != 2 || frame[3] != 1 ||
 	    ipm_read_le16(frame + 4) != 0x18 || ipm_read_le16(frame + 6) != 0x1b36 ||
-	    ipm_read_le16(frame + 8) != 0x10 || ipm_read_le16(frame + 10) != 0)
+	    ipm_read_le16(frame + 8) != 0x10 || ipm_read_le16(frame + 10) != 10000)
 		return NULL;
 
 	const unsigned index = frame[2];
 	ipm_device_contract_t registered = {
-		.group = {1, 1}, .driver = {5, 1}, .profile = {2, 1}, .expires = UINT64_MAX,
+		.group = {1, 1}, .driver = {5, 1}, .profile = {2, 1}, .expires = 10000,
 	};
 	registered.members.words[index / 64] = UINT64_C(1) << (index % 64);
 
