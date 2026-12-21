@@ -432,7 +432,7 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 			const unsigned widths[] = {1, 2, 8};
 			const unsigned width = widths[(round + mode) % 3];
 			const uint64_t start = timestamp();
-			uint64_t warm = 0;
+			uint64_t warm = 0, sent = 0;
 			bool fallback = false;
 			for (unsigned i = 0; i < IpmStreamBurst; i += width) {
 				for (unsigned k = 0; !fallback && k < width; k++) {
@@ -444,6 +444,7 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 				if (!i && (!ipm_stream_notice(mailbox, first, IpmStreamBurst) ||
 					   call(Send, 11, IpmStreamNotice) != 0))
 					finish(72);
+				if (!i) sent = timestamp();
 
 				for (unsigned k = 0; k < width; k++) {
 					const uint64_t ticket = first + i + k;
@@ -473,6 +474,13 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 			char total[] = "EA stream inclusive ticks: 00000000000000000000\n";
 			const uint64_t ticks = (end - warm) / (IpmStreamBurst - width);
 			if (width == 1) {
+				char send[] = "EA stream send ticks: 00000000000000000000\n";
+				char wait[] = "EA stream wait ticks: 00000000000000000000\n";
+				char initial[] = "EA stream first ticks: 00000000000000000000\n";
+
+				stream_sample(send, sizeof(send), sent - start);
+				stream_sample(wait, sizeof(wait), warm - sent);
+				stream_sample(initial, sizeof(initial), warm - start);
 				stream_sample(active, sizeof(active), ticks);
 				stream_sample(total, sizeof(total), (end - start) / IpmStreamBurst);
 			} else {
