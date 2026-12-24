@@ -10,13 +10,14 @@
 
 #include <string.h>
 
-static size_t write_ref(uint8_t *reply, ipm_ea01_ref_t ref) {
+static size_t write_ref(uint8_t *reply, const ipm_ea01_ref_t ref) {
 	reply[0] = 0x82;
 	const size_t length = 1 + ipm_write_cbor_uint(reply + 1, ref.id);
 	return length + ipm_write_cbor_uint(reply + length, ref.generation);
 }
 
-static size_t reply_header(uint8_t *reply, uint64_t sequence, size_t end) {
+static size_t
+reply_header(uint8_t *reply, const uint64_t sequence, const size_t end) {
 	ipm_write_frame_header(reply, '0', IpmEa01Reply,
 			       (uint32_t)(end - IpmFrameHeaderSize), sequence);
 	return end;
@@ -32,8 +33,8 @@ static size_t no_result(uint8_t *reply, uint64_t sequence) {
 }
 
 static size_t operation_reply(uint8_t *reply,
-			      uint64_t sequence,
-			      ipm_ea01_ref_t scope,
+			      const uint64_t sequence,
+			      const ipm_ea01_ref_t scope,
 			      const ipm_ea01_record_t *record) {
 	size_t end = IpmFrameHeaderSize;
 	reply[end++] = 0x83;
@@ -49,7 +50,8 @@ static size_t operation_reply(uint8_t *reply,
 	return reply_header(reply, sequence, end);
 }
 
-static size_t ack_reply(uint8_t *reply, uint64_t sequence, bool accepted) {
+static size_t
+ack_reply(uint8_t *reply, const uint64_t sequence, const bool accepted) {
 	size_t end = IpmFrameHeaderSize;
 	reply[end++] = 0x83;
 	reply[end++] = 0;
@@ -94,7 +96,8 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 	return true;
 }
 
-static size_t control_reply(uint8_t *reply, uint64_t sequence,
+static size_t control_reply(uint8_t *reply,
+			    const uint64_t sequence,
 			    const ipm_ea01_control_record_t *record) {
 	size_t end = IpmFrameHeaderSize;
 	reply[end++] = 0x83;
@@ -107,7 +110,8 @@ static size_t control_reply(uint8_t *reply, uint64_t sequence,
 }
 
 static size_t receive_control(const ipm_ea01_controls_t *controls,
-			      ipm_ea01_ref_t sender, const ipm_frame_header_t *header,
+			      const ipm_ea01_ref_t sender,
+			      const ipm_frame_header_t *header,
 			      ipm_cbor_reader_t *reader, uint8_t *reply) {
 	uint64_t fields;
 	ipm_ea01_ref_t requested;
@@ -141,7 +145,7 @@ static bool terminal(ipm_ea01_phase_t phase) {
 	return phase == IpmEa01NotIssued || phase == IpmEa01Completed;
 }
 
-static bool acknowledge(ipm_ea01_scope_t *scope, uint64_t through) {
+static bool acknowledge(ipm_ea01_scope_t *scope, const uint64_t through) {
 	if (through <= scope->retired_through) return true;
 	for (size_t i = 0; i < scope->config.count; i++) {
 		const ipm_ea01_record_t *record = &scope->config.records[i];
@@ -158,7 +162,7 @@ static bool acknowledge(ipm_ea01_scope_t *scope, uint64_t through) {
 }
 
 static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
-			ipm_ea01_source_t source) {
+			const ipm_ea01_source_t source) {
 	uint64_t mode;
 	uint64_t version;
 	ipm_ea01_ref_t recipient;
@@ -180,7 +184,7 @@ static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
 	return true;
 }
 
-static ipm_ea01_result_t normalize(ipm_ea01_result_t result) {
+static ipm_ea01_result_t normalize(const ipm_ea01_result_t result) {
 	if ((unsigned)result.reason <= IpmEa01ReasonUnsupported) {
 		switch (result.phase) {
 		case IpmEa01NotIssued:
@@ -201,10 +205,10 @@ static ipm_ea01_result_t normalize(ipm_ea01_result_t result) {
 				  IpmEa01ReasonResultUnavailable};
 }
 
-static const ipm_ea01_record_t *submit_once(ipm_ea01_scope_t *scope,
-					   ipm_cbor_reader_t *reader,
-					   ipm_ea01_source_t source,
-					   uint64_t serial) {
+static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
+					    ipm_cbor_reader_t *reader,
+					    const ipm_ea01_source_t source,
+					    const uint64_t serial) {
 	ipm_ea01_submit_t submit = {.serial = serial};
 	if (!read_submit(reader, &submit, source))
 		return NULL;

@@ -8,11 +8,11 @@
 
 #include "ea01_dispatch.h"
 
-static inline bool valid_ref(ipm_ea01_ref_t ref) {
+static inline bool valid_ref(const ipm_ea01_ref_t ref) {
 	return ref.id != 0 && ref.generation != 0;
 }
 
-static inline bool same_ref(ipm_ea01_ref_t a, ipm_ea01_ref_t b) {
+static inline bool same_ref(const ipm_ea01_ref_t a, const ipm_ea01_ref_t b) {
 	return a.id == b.id && a.generation == b.generation;
 }
 
