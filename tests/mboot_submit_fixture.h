@@ -124,7 +124,10 @@ static ipm_eap1_ref_t publish_mapping(ipm_eap1_status_session_t *session,
 
 /* The pinned view predates registration, even after the mapping has been issued. */
 static void check_view(ipm_eap1_status_session_t *session, ipm_eap1_ref_t view) {
-	if (call(ReadView, view.id, view.generation + 1) != InvalidArgument) finish(28);
+	if (view.id != session->boot_epoch ||
+	    call(ReadView, view.id ^ 1, view.generation) != InvalidArgument ||
+	    call(ReadView, view.id, view.generation + 1) != InvalidArgument)
+		finish(28);
 	if (call(ReadView, view.id, view.generation) != 131 ||
 	    ipm_read_le64(page) != session->boot_epoch || ipm_read_le64(page + 8) != 2 ||
 	    ipm_read_le64(page + 56) != 0 ||
@@ -186,18 +189,15 @@ static bool protected_exchange(ipm_eap1_status_session_t *session, ipm_eap1_kind
 static const uint8_t execute[] = {0x86, 0x82, 7, 1, 1, 1, 0xf6, 0xf6, 0xf6};
 
 static ipm_ea01_result_t issue_mapping(void *context, const ipm_ea01_submit_t *submit,
-				       const ipm_memory_mapping_t *authorized) {
+				       const ipm_memory_mapping_t *authorized, ipm_cbor_span_t plan) {
 	struct fixture *fixture = context;
-	uint8_t plan[MailboxLimit];
-	const size_t length = ipm_memory_plan(authorized, &permit, plan, sizeof(plan));
-	if (length == 0) finish(33);
 
 	static const uint8_t reserved[] = {0x82, 0, 0};
 	ipm_eap1_status_session_t *session = &fixture->session;
 	if (++fixture->attempts != 1) finish(10);
 	const ipm_eap1_ref_t view = publish_mapping(session, submit->arguments, authorized);
-	if (!protected_exchange(session, IpmEap1PlanRegister, plan,
-				length, reserved, sizeof(reserved)))
+	if (!protected_exchange(session, IpmEap1PlanRegister, plan.data,
+				plan.len, reserved, sizeof(reserved)))
 		finish(13);
 
 	mark_window(MappingWitness);
@@ -274,12 +274,63 @@ static ipm_ea01_control_phase_t observe_mapping(void *context, ipm_ea01_ref_t ta
 	return IpmEa01ControlStopped;
 }
 
+#ifdef IPM_MBOOT_RANGE
+/* 共有予定の最後の1バイトに旧内容が残る場合を、実際のゲスト領域で検査する。 */
+static void reject_residual_data(void) {
+	const ipm_memory_backing_t backing = {{1, 1}, (uintptr_t)window, sizeof(window)};
+	const ipm_memory_object_t region = {
+		{2, 1}, 1, IpmMemoryRegion, IpmActive,
+		{.region = {{{1, 1}, 0, sizeof(window)}, {1, 1}, true}}};
+	ipm_memory_policy_t policy = {.backings = &backing, .backing_count = 1};
+	ipm_frame_table_t frames = {0};
+	volatile uint8_t *last = (volatile uint8_t *)&window + sizeof(window) - 1;
+	if (*last) finish(51);
+
+	/* 最後の1バイトへの DMA 予約は、停止申請だけでは消えない。 */
+	const ipm_frame_plan_t dma = {
+		{3, 1}, 1, IpmDmaWrite, {{1, 1}, sizeof(window) - 1, 1}};
+	ipm_frame_ticket_t ticket;
+	if (!ipm_frame_reserve(&frames, &policy, &dma, 1, &ticket) ||
+	    !ipm_frame_close(&frames, ticket) ||
+	    ipm_frame_bind(&frames, &policy, &region, window, sizeof(window)))
+		finish(53);
+
+	const uint64_t page_index = (uintptr_t)last >> 12;
+	const ipm_frame_stop_t stopped = {ticket, IpmDmaWrite, page_index, page_index, true, true, true};
+	if (!ipm_frame_release(&frames, &stopped)) finish(54);
+	report("EA MAP: pending DMA reservation blocked publication\n");
+
+	*last = 1;
+	if (ipm_frame_bind(&frames, &policy, &region, window, sizeof(window)) ||
+	    policy.allocation || frames.sequence != 1 || *last != 1)
+		finish(52);
+
+	*last = 0;
+	report("EA MAP: residual byte blocked before publication\n");
+}
+#endif
+
 static void test_submit(void) {
+#ifdef IPM_MBOOT_RANGE
+	reject_residual_data();
+#endif
+#if defined(IPM_MBOOT_CLOCK_WRITE) || defined(IPM_MBOOT_CLOCK_EXECUTE)
+	if (!ipm_clock_read(&boot_clock, NULL)) finish(49);
+#ifdef IPM_MBOOT_CLOCK_WRITE
+	report("EA CLOCK: attempting write\n");
+	*(volatile uint64_t *)(uintptr_t)&clock_page = 0;
+#else
+	report("EA CLOCK: attempting execute\n");
+	((void (*)(void))(uintptr_t)&clock_page)();
+#endif
+	finish(8);
+#endif
 	struct fixture fixture = {0};
-	ipm_memory_capability_t parent = serve((ipm_stream_t){0}, &fixture.session, &fixture, issue_mapping,
+	ipm_memory_capability_t parent = serve(NULL, window, sizeof(window), &fixture.session, &fixture, issue_mapping,
 					      close_mapping, observe_mapping);
 	if (fixture.attempts != 1 || parent.remaining != 0) finish(5);
-#if defined(IPM_MBOOT_WRITE) || defined(IPM_MBOOT_EXECUTE)
+#if defined(IPM_MBOOT_WRITE) || defined(IPM_MBOOT_EXECUTE) || \
+    defined(IPM_MBOOT_TEXT_WRITE) || defined(IPM_MBOOT_DATA_EXECUTE)
 	if (fixture.closes != 0 || !matches_window(MappingWitness, MappingWitness)) finish(5);
 	report("EA MAP: IPM backing unchanged after target isolation\n");
 #else
@@ -294,7 +345,11 @@ static void test_submit(void) {
 #else
 static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 		    size_t size, const uint8_t *expected, size_t expected_size) {
+#if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
+	const unsigned port = 17;
+#else
 	const unsigned port = IPM_MBOOT_DOMAIN == 1 ? 11u : 12u;
+#endif
 	ipm_write_frame_header(mailbox, '0', kind, (uint32_t)size, sequence);
 	memcpy(mailbox + IpmFrameHeaderSize, payload, size);
 #ifdef IPM_MBOOT_SERVICE
@@ -595,6 +650,208 @@ static void measure_status(const uint8_t *control, size_t size, const uint8_t *s
 }
 #endif
 
+#if defined(IPM_TEST_EFFECT) && IPM_MBOOT_DOMAIN == 1
+#include "mboot_effect_fixture.h"
+#elif defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
+#ifndef IPM_TEST_RESTRICTED_QUERY
+static void test_repeat(void) {
+	const uint8_t ack[] = {0x82, 0x82, 21, 1, 13};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	request(IpmEa01Ack, 18, ack, sizeof(ack), retired, sizeof(retired));
+
+	/* 9バイトの値は2回まで。状態だけの照会では枠を消費しない。 */
+	const uint8_t submit[] = {
+		0x8a, 0x82, 21, 1, 14, 0, 0x76, ':', ':', 'i', 'p', 'm', ':', ':',
+		'Q', 'u', 'e', 'r', 'i', 'e', 's', ':', ':', 'r', 'e', 'p', 'o', 'r', 't',
+		1, 0x82, 1, 1, 0x82, 19, 1, 0xf6, 0x82, 1, 1,
+		0x83, 0xf5, 0x83, 1, 0, 0xf4, 0x82, 1, 3};
+	const uint8_t value[] = {
+		0x83, 0, 1, 0x86, 0x82, 21, 1, 14, 2, 1, 0,
+		0x83, 0xf5, 0x83, 2, 0, 0xf5, 0x82, 3, 1};
+	const uint8_t empty[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 14, 2, 1, 0, 0xf6};
+	uint8_t status[] = {0x83, 0x82, 21, 1, 14, 0xf4};
+	request(IpmEa01Submit, 19, submit, sizeof(submit), value, sizeof(value));
+	request(IpmEa01Status, 20, status, sizeof(status), empty, sizeof(empty));
+	status[5] = 0xf5;
+	request(IpmEa01Status, 21, status, sizeof(status), value, sizeof(value));
+	request(IpmEa01Submit, 22, submit, sizeof(submit), empty, sizeof(empty));
+	report("EA01 QUERY: signed repeat budget exhausted after two deliveries\n");
+}
+
+static void test_report(void) {
+	/* 応答は上限の18バイト。入れ子の項目を更新し、配列の順序を反転する。 */
+	const uint8_t submit[] = {
+		0x8a, 0x82, 21, 1, 13, 0, 0x76, ':', ':', 'i', 'p', 'm', ':', ':',
+		'Q', 'u', 'e', 'r', 'i', 'e', 's', ':', ':', 'r', 'e', 'p', 'o', 'r', 't',
+		1, 0x82, 1, 1, 0x82, 19, 1, 0xf6, 0x82, 1, 1,
+		0x83, 0xf5, 0x83, 1, 0x38, 24, 0xf4, 0x82, 3, 0x1b, 255, 255, 255, 255, 255, 255, 255, 255};
+	const uint8_t report_value[] = {
+		0x83, 0, 1, 0x86, 0x82, 21, 1, 13, 2, 1, 0,
+		0x83, 0xf5, 0x83, 2, 0x38, 24, 0xf5, 0x82, 0x1b, 255, 255, 255, 255, 255, 255, 255, 255, 3};
+	const uint8_t empty[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 13, 2, 1, 0, 0xf6};
+	request(IpmEa01Submit, 16, submit, sizeof(submit), report_value, sizeof(report_value));
+	request(IpmEa01Submit, 17, submit, sizeof(submit), empty, sizeof(empty));
+	report("EA01 QUERY: nested report delivered once at byte limit\n");
+}
+#endif
+
+static void test_submit(void) {
+	uint8_t submit[] = {
+		0x8a, 0x82, 21, 1, 7, 0, 0x75, ':', ':', 'i', 'p', 'm', ':', ':',
+		'Q', 'u', 'e', 'r', 'i', 'e', 's', ':', ':', 'c', 'o', 'u', 'n', 't',
+		1, 0x82, 1, 1, 0x82, 19, 1, 0xf6, 0x82, 1, 1, 0x82, 2, 0xf5};
+	const uint8_t first[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 7, 2, 1, 0, 2};
+	const uint8_t empty[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 7, 2, 1, 0, 0xf6};
+	const uint8_t status[] = {0x83, 0x82, 21, 1, 7, 0xf5};
+	uint8_t ack[] = {0x82, 0x82, 21, 1, 7};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	uint8_t denied[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 8, 0, 2, 1, 0xf6};
+
+	mark_window(PrivateWitness);
+#ifdef IPM_TEST_TIMED_OPERATION
+	const uint8_t hidden_time[] = {0x83, 1, 0, 0xf6};
+	request(IpmEa01Submit, 1, submit, sizeof(submit), hidden_time, sizeof(hidden_time));
+	request(IpmEa01Submit, 2, submit, sizeof(submit), hidden_time, sizeof(hidden_time));
+	request(IpmEa01Status, 3, status, sizeof(status), hidden_time, sizeof(hidden_time));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+	report("EA01 QUERY: unbounded clock denied disclosure and status\n");
+	return;
+#endif
+	request(IpmEa01Submit, 1, submit, sizeof(submit), first, sizeof(first));
+	request(IpmEa01Submit, 2, submit, sizeof(submit), empty, sizeof(empty));
+	request(IpmEa01Status, 3, status, sizeof(status), empty, sizeof(empty));
+	request(IpmEa01Ack, 4, ack, sizeof(ack), retired, sizeof(retired));
+
+	/* 認可関数による拒否、本体による拒否、引数の型違いを区別して試す。 */
+	submit[4]++;
+	submit[sizeof(submit) - 1] = 0xf4;
+	request(IpmEa01Submit, 5, submit, sizeof(submit), denied, sizeof(denied));
+	ack[4]++;
+	request(IpmEa01Ack, 6, ack, sizeof(ack), retired, sizeof(retired));
+	submit[4]++;
+	denied[7]++;
+	submit[sizeof(submit) - 1] = 0xf5;
+	submit[sizeof(submit) - 2] = 3;
+	request(IpmEa01Submit, 7, submit, sizeof(submit), denied, sizeof(denied));
+	ack[4]++;
+	request(IpmEa01Ack, 8, ack, sizeof(ack), retired, sizeof(retired));
+	submit[4]++;
+	denied[7]++;
+	submit[sizeof(submit) - 2] = 0xf5;
+	denied[10] = 2;
+	request(IpmEa01Submit, 9, submit, sizeof(submit), denied, sizeof(denied));
+
+	/* 23 は正準表現で1バイト、24 は2バイト。署名された上限は1バイト。 */
+	ack[4]++;
+	request(IpmEa01Ack, 10, ack, sizeof(ack), retired, sizeof(retired));
+	submit[4]++;
+	memcpy(submit + 23, "limit", 5);
+#ifdef IPM_TEST_RESTRICTED_QUERY
+	denied[7] = 11;
+	request(IpmEa01Submit, 11, submit, sizeof(submit), denied, sizeof(denied));
+	ack[4]++;
+	request(IpmEa01Ack, 12, ack, sizeof(ack), retired, sizeof(retired));
+
+	const uint8_t hidden[] = {0x83, 1, 0, 0xf6};
+	memcpy(submit + 23, "count", 5);
+	submit[4]++;
+	submit[33] = 8;
+	request(IpmEa01Submit, 13, submit, sizeof(submit), hidden, sizeof(hidden));
+	ack[4]++;
+	request(IpmEa01Ack, 14, ack, sizeof(ack), retired, sizeof(retired));
+	const uint8_t stop[] = {0x81, 0x82, 19, 1};
+	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 20, 1, 2};
+	request(IpmEa01ControlStop, 15, stop, sizeof(stop), stopped, sizeof(stopped));
+	submit[33] = 19;
+	submit[4]++;
+	request(IpmEa01Submit, 16, submit, sizeof(submit), hidden, sizeof(hidden));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+	report("EA01 QUERY: unlisted operation and memory authority denied\n");
+#else
+	submit[sizeof(submit) - 2] = 23;
+	const uint8_t last[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 11, 2, 1, 0, 23};
+	request(IpmEa01Submit, 11, submit, sizeof(submit), last, sizeof(last));
+	ack[4]++;
+	request(IpmEa01Ack, 12, ack, sizeof(ack), retired, sizeof(retired));
+
+	uint8_t larger[sizeof(submit) + 1];
+	memcpy(larger, submit, sizeof(submit));
+	larger[4]++;
+	larger[sizeof(submit) - 2] = 0x18;
+	larger[sizeof(submit) - 1] = 24;
+	larger[sizeof(submit)] = 0xf5;
+	denied[7] = 12;
+	denied[10] = 5;
+	request(IpmEa01Submit, 13, larger, sizeof(larger), denied, sizeof(denied));
+	request(IpmEa01Submit, 14, larger, sizeof(larger), denied, sizeof(denied));
+	ack[4]++;
+	request(IpmEa01Ack, 15, ack, sizeof(ack), retired, sizeof(retired));
+	test_report();
+	test_repeat();
+
+	/* 認可関数と件数制約は通るが、二つ目の操作制約が値22を拒否する。 */
+	ack[4] = 14;
+	request(IpmEa01Ack, 23, ack, sizeof(ack), retired, sizeof(retired));
+	submit[4] = 15;
+	submit[sizeof(submit) - 2] = 22;
+	denied[7] = 15;
+	denied[10] = 1;
+	request(IpmEa01Submit, 24, submit, sizeof(submit), denied, sizeof(denied));
+	request(IpmEa01Submit, 25, submit, sizeof(submit), denied, sizeof(denied));
+	report("EA01 QUERY: second operation constraint denied disclosure\n");
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+	report("EA01 QUERY: signed count once; authorization, threshold and type checked\n");
+#endif
+}
+#elif defined(IPM_TEST_QUERY)
+static void test_submit(void) {
+	uint8_t submit[] = {
+		0x8a, 0x82, 11, 1, 7, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 's', 'a', 'm', 'p', 'l', 'e',
+		1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1, 0x80};
+	const uint8_t stop[] = {0x81, 0x82, 8, 1};
+#if IPM_MBOOT_DOMAIN == 1
+	const uint8_t first[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 2, 1, 0, 0x82, 1, 2};
+	const uint8_t empty[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 2, 1, 0, 0xf6};
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf5};
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	const uint8_t denied[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 0, 2, 1, 0xf6};
+	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
+
+	mark_window(PrivateWitness);
+	request(IpmEa01Submit, 1, submit, sizeof(submit), first, sizeof(first));
+	request(IpmEa01Submit, 2, submit, sizeof(submit), empty, sizeof(empty));
+	request(IpmEa01Status, 3, status, sizeof(status), empty, sizeof(empty));
+	request(IpmEa01Ack, 4, ack, sizeof(ack), retired, sizeof(retired));
+	submit[4]++;
+	request(IpmEa01Submit, 5, submit, sizeof(submit), denied, sizeof(denied));
+	report("EA01 QUERY: original version once; private replacement denied\n");
+
+	const uint8_t retire_second[] = {0x82, 0x82, 11, 1, 8};
+	const uint8_t part1[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 9, 2, 1, 0, 0x82, 1, 5};
+	const uint8_t part2[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 9, 2, 1, 0, 0x82, 2, 6};
+	const uint8_t withheld[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 9, 2, 1, 0, 0xf6};
+	const uint8_t minimal[] = {0x83, 0x82, 11, 1, 9, 0xf4};
+	const uint8_t next[] = {0x83, 0x82, 11, 1, 9, 0xf5};
+	request(IpmEa01Ack, 6, retire_second, sizeof(retire_second), retired, sizeof(retired));
+	submit[4]++;
+	memcpy(submit + 7, "::ea::stream", 12);
+	request(IpmEa01Submit, 7, submit, sizeof(submit), part1, sizeof(part1));
+	request(IpmEa01Status, 8, minimal, sizeof(minimal), withheld, sizeof(withheld));
+	request(IpmEa01Status, 9, next, sizeof(next), part2, sizeof(part2));
+	request(IpmEa01ControlStop, 10, stop, sizeof(stop), stopped, sizeof(stopped));
+	request(IpmEa01Status, 11, next, sizeof(next), withheld, sizeof(withheld));
+	request(IpmEa01Submit, 12, submit, sizeof(submit), withheld, sizeof(withheld));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+	report("EA01 QUERY: two units delivered; last unit cancelled before handoff\n");
+#else
+	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
+	request(IpmEa01Submit, 1, submit, sizeof(submit), denied, sizeof(denied));
+	request(IpmEa01ControlStop, 2, stop, sizeof(stop), denied, sizeof(denied));
+	report("EA01 SUBMIT: foreign scope denied\n");
+#endif
+}
+#else
 static void test_submit(void) {
 	uint8_t submit[] = {
 		0x8a, 0x82, 11, 1, 7, 0, 0x76,
@@ -607,22 +864,93 @@ static void test_submit(void) {
 #else
 		0x20, 0, 0, 0x19, 0x10, 0, 1};
 #endif
-#if IPM_MBOOT_DOMAIN != 1 || (!defined(IPM_MBOOT_REVOKE) && !defined(IPM_MBOOT_PUBLISH_CLOSE))
+#if IPM_MBOOT_DOMAIN != 1 || \
+	(!defined(IPM_MBOOT_REVOKE) && !defined(IPM_MBOOT_PUBLISH_CLOSE) && \
+	 !defined(IPM_MBOOT_EXECUTE_LOSS) && !defined(IPM_EXPECT_POLICY_REASON))
 	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
 #endif
+#if !defined(IPM_TEST_RECOVERY) || IPM_MBOOT_DOMAIN != 1
 	const uint8_t stop[] = {0x81, 0x82, 10, 1};
+#endif
 #if IPM_MBOOT_DOMAIN == 1
+#ifndef IPM_TEST_RECOVERY
 	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
+#endif
 	mark_window(PrivateWitness);
-#ifdef IPM_MBOOT_PUBLISH_CLOSE
+#ifdef IPM_EXPECT_POLICY_REASON
+	const uint8_t rejected[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 0, 2, IPM_EXPECT_POLICY_REASON, 0xf6};
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
+	request(IpmEa01Submit, 1, submit, sizeof(submit), rejected, sizeof(rejected));
+	request(IpmEa01Submit, 2, submit, sizeof(submit), rejected, sizeof(rejected));
+	request(IpmEa01Status, 3, status, sizeof(status), rejected, sizeof(rejected));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+	request(IpmEa01ControlStop, 4, stop, sizeof(stop), stopped, sizeof(stopped));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(6);
+	report("EA01 SUBMIT: candidate rejected; private window retained and stop confirmed\n");
+#elif defined(IPM_MBOOT_EXECUTE_LOSS)
 	const uint8_t unknown[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 3, 0, 7, 0xf6};
 	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
 	request(IpmEa01Submit, 1, submit, sizeof(submit), unknown, sizeof(unknown));
-	request(IpmEa01Submit, 2, submit, sizeof(submit), unknown, sizeof(unknown));
-	request(IpmEa01Status, 3, status, sizeof(status), unknown, sizeof(unknown));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+	request(IpmEa01Submit, 2, submit, sizeof(submit), unknown, sizeof(unknown));
+	request(IpmEa01ControlStop, 3, stop, sizeof(stop), stopped, sizeof(stopped));
+
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
+	const uint8_t retained[] = {0x83, 0, 3, 1};
+	request(IpmEa01Ack, 4, ack, sizeof(ack), retained, sizeof(retained));
+	request(IpmEa01Status, 5, status, sizeof(status), unknown, sizeof(unknown));
+	request(IpmEa01Submit, 6, submit, sizeof(submit), unknown, sizeof(unknown));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(6);
+	report("EA MAP: handoff unresolved after stop; private backing retained\n");
+#elif defined(IPM_MBOOT_PUBLISH_CLOSE)
+#ifdef IPM_TEST_HANDOFF_RECOVERY
+	const uint8_t original[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 2, 1, 0, 0xf6};
+#else
+	const uint8_t original[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 2, 2, 6, 0xf6};
+#endif
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
+	request(IpmEa01Submit, 1, submit, sizeof(submit), original, sizeof(original));
+	request(IpmEa01Submit, 2, submit, sizeof(submit), original, sizeof(original));
+	request(IpmEa01Status, 3, status, sizeof(status), original, sizeof(original));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+#ifdef IPM_TEST_RECOVERY
+	if (call(Send, 18, 1) != InvalidArgument) finish(7);
+#ifdef IPM_TEST_SECOND_USE
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	request(IpmEa01Ack, 4, ack, sizeof(ack), retired, sizeof(retired));
+	submit[4] = 8;
+#ifdef IPM_TEST_RESUME_CLOSE
+	/* 再開の公開直後に閉鎖。重複要求と状態照会でも新しい操作を発行しない。 */
+	const uint8_t failed[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 2, 2, 6, 0xf6};
+	const uint8_t retry_status[] = {0x83, 0x82, 11, 1, 8, 0xf4};
+	request(IpmEa01Submit, 5, submit, sizeof(submit), failed, sizeof(failed));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(8);
+	request(IpmEa01Submit, 6, submit, sizeof(submit), failed, sizeof(failed));
+	request(IpmEa01Status, 7, retry_status, sizeof(retry_status), failed, sizeof(failed));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(9);
+	report("EA MAP: second publication closed; private backing retained\n");
+#else
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 2, 1, 0, 0xf6};
+	const uint8_t revoke[] = {0x81, 0x82, 10, 1};
+	const uint8_t closed[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
+	request(IpmEa01Submit, 5, submit, sizeof(submit), done, sizeof(done));
+	for (size_t i = 0; i < WordsPerPage; i++) {
+		if (window[FirstPage][i] != 0) finish(8);
+	}
+	request(IpmEa01ControlStop, 6, revoke, sizeof(revoke), closed, sizeof(closed));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(9);
+	report("EA MAP: fresh request mapped and revoked under the second epoch\n");
+#endif
+#endif
+#else
 	request(IpmEa01ControlStop, 4, stop, sizeof(stop), stopped, sizeof(stopped));
+#endif
+#ifdef IPM_TEST_HANDOFF_RECOVERY
+	report("EA MAP: original handoff confirmed after release; private backing retained\n");
+#else
 	report("EA MAP: publication closed before registration; private backing retained\n");
+#endif
 #elif defined(IPM_MBOOT_REVOKE)
 	const uint8_t pending[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 1, 0, 0, 0xf6};
 	request(IpmEa01Submit, 1, submit, sizeof(submit), pending, sizeof(pending));
@@ -652,7 +980,15 @@ static void test_submit(void) {
 #else
 	if (!matches_window(MappingWitness, PrivateWitness)) finish(5);
 #endif
-#if defined(IPM_MBOOT_WRITE)
+#if defined(IPM_MBOOT_TEXT_WRITE)
+	report("EA MAP: attempting text-write\n");
+	*(volatile uint8_t *)(uintptr_t)0x10000 = 0;
+	finish(8);
+#elif defined(IPM_MBOOT_DATA_EXECUTE)
+	report("EA MAP: attempting data-execute\n");
+	((void (*)(void))(uintptr_t)&window[2][0])();
+	finish(8);
+#elif defined(IPM_MBOOT_WRITE)
 	report("EA MAP: attempting write\n");
 	window[FirstPage][0] = 0;
 	finish(8);
@@ -698,4 +1034,5 @@ static void test_submit(void) {
 	report("EA01 SUBMIT: foreign scope denied\n");
 #endif
 }
+#endif
 #endif

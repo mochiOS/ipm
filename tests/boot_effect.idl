@@ -1,0 +1,132 @@
+#include <effect.idl>
+
+module ipm {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Logical { uint64 state; };
+
+    @ea::reference("::ipm::Logical")
+    struct LogicalRef { ea::ObjectRef value; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    @ea::retention(ea::REF_RETENTION_STRONG)
+    @ea::dependency
+    struct Edge { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct EdgeAudit { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    @ea::retention(ea::REF_RETENTION_STRONG)
+    struct EdgeOwner { uint64 state; };
+
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Watch {
+        uint64 state;
+        @ea::reference_field(
+            role = ea::REF_ROLE_ASSOCIATION,
+            retention = ea::REF_RETENTION_STRONG,
+            has_dependency = TRUE,
+            authority = ea::REF_AUTH_NONE,
+            revocation = ea::REF_REVOKE_NONE)
+        LogicalRef target;
+    };
+
+    @ea::reference("::ipm::Watch")
+    struct WatchRef { ea::ObjectRef value; };
+
+    struct Request {
+        uint64 index;
+        uint64 value;
+    };
+
+    interface Ops {
+        @ea::effect
+        @ea::writes("::ipm::Logical")
+        ea::OperationResult add(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::Logical")
+        ea::OperationResult set(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::Logical")
+        ea::OperationResult del(in Request request);
+
+        @ea::effect
+        @ea::writes("::ipm::Logical")
+        ea::OperationResult duo(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::Logical")
+        ea::OperationResult put(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::Edge")
+        ea::OperationResult tie(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Edge")
+        @ea::writes("::ipm::Edge")
+        ea::OperationResult cut(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Edge")
+        @ea::writes("::ipm::Edge")
+        ea::OperationResult rev(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::EdgeAudit")
+        ea::OperationResult aud(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::EdgeOwner")
+        ea::OperationResult own(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::Watch")
+        ea::OperationResult use(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical,::ipm::Watch")
+        @ea::writes("::ipm::Watch")
+        ea::OperationResult via(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Watch")
+        @ea::writes("::ipm::Watch")
+        ea::OperationResult zap(in Request request);
+
+        @ea::query
+        @ea::reads("::ipm::Logical")
+        @ea::return_budget(deliveries = 2, bytes = 18)
+        uint64 get(in Request request);
+
+        @ea::operation_constraint("::ipm::Ops::set")
+        ea::PolicyResult bound();
+
+        @ea::resource_constraint("::ipm::Logical")
+        @ea::reads("::ipm::Logical")
+        ea::PolicyResult preserve();
+
+        @ea::invariant
+        @ea::reads("::ipm::Logical")
+        ea::PolicyResult capacity();
+
+        @ea::invariant
+        @ea::reads("::ipm::Edge")
+        ea::PolicyResult links();
+
+        @ea::invariant
+        @ea::reads("::ipm::Logical,::ipm::Watch")
+        ea::PolicyResult watch();
+    };
+};

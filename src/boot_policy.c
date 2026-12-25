@@ -8,23 +8,28 @@
 #include <stdbool.h>
 #include <string.h>
 
-/* Type indexes are valid only after checking the complete Core table. */
 enum {
-	ApiStatus, Bool, Context, I16, I32, I64, I8, PolicyResult, RequestMode,
-	Transition, U16, U32, U64, U8, View
-};
-
-enum {
-	Nop, Constant, Get, Set, Drop = 7, Dup,
+	Nop, Constant, Get, Set, Drop = 7, Dup, Field, WithField, Construct = 0x0b, Index, WithIndex, MakeArray,
 	Add = 0x10, Sub, Mul, Div, Rem, Neg, And, Or, Xor, Not, Shl, Shr, Cast,
 	Eq = 0x20, Lt, Le, BoolNot, BoolAnd, BoolOr,
-	Jump = 0x30, JumpFalse, Return = 0x33
+	Jump = 0x30, JumpFalse, Call, Return, Host = 0x34
 };
 
-enum { MaxCode = 256, MaxSlots = 256, MaxStack = 256 };
+enum { Mode = 2, Before, After, Count = 10, At, Exists, Read };
+
+enum { MaxCode = 256, MaxSlots = 256, MaxStack = 256, FrameWords = 512 };
 
 struct program {
+	ipm_boot_order_t order;
 	uint8_t slots[MaxSlots];
+	uint16_t offsets[MaxSlots];
+	uint8_t words[MaxBootTypes];
+	const ipm_boot_types_t *types;
+	uint32_t reads;
+	uint8_t result;
+	uint16_t arity;
+	const ipm_boot_function_t *functions;
+	size_t function_count;
 	ipm_instruction_t *code;
 	size_t count;
 };
@@ -40,6 +45,26 @@ static bool integer(uint8_t type) {
 static bool scalar(uint8_t type) {
 	return integer(type) || type == Bool || type == ApiStatus ||
 	       type == PolicyResult || type == RequestMode;
+}
+
+static bool enum_type(const ipm_boot_types_t *types, uint8_t type) {
+	return types && type >= CoreTypes && type < MaxBootTypes && types->enums[type].count;
+}
+
+bool ipm_boot_enum_contains(const ipm_boot_enum_t *variants, uint64_t value) {
+	if (!variants->count || variants->count > MaxBootVariants || value > UINT32_MAX) return false;
+	/* eac が生成する0始まりの連番は、重複と並びを起動時に検査済み。 */
+	if (variants->values[variants->count - 1] == variants->count - 1u)
+		return value < variants->count;
+
+	size_t low = 0, high = variants->count;
+	while (low < high) {
+		const size_t mid = low + (high - low) / 2;
+		if (variants->values[mid] == value) return true;
+		if (variants->values[mid] < value) low = mid + 1;
+		else high = mid;
+	}
+	return false;
 }
 
 static unsigned width(uint8_t type) {
@@ -61,23 +86,30 @@ static bool read_constant(ipm_cbor_reader_t *reader, ipm_instruction_t *ins) {
 	if (type == Bool) {
 		int value;
 		if (ipm_cbor_read_bool(reader, &value) != IpmCborOk) return false;
-		ins->value = (uint64_t)value;
+		ins->operand.value = (uint64_t)value;
 		return true;
 	}
 	if (is_signed(type)) {
 		int64_t value;
 		if (ipm_cbor_read_int(reader, &value) != IpmCborOk || !fits(type, value)) return false;
-		ins->value = (uint64_t)value;
+		ins->operand.value = (uint64_t)value;
 		return true;
 	}
 
-	if (ipm_cbor_read_uint(reader, &ins->value) != IpmCborOk) return false;
+	if (ipm_cbor_read_uint(reader, &ins->operand.value) != IpmCborOk) return false;
 	switch (type) {
-	case ApiStatus: return ins->value <= 6;
-	case PolicyResult: return ins->value <= 3;
-	case RequestMode: return ins->value <= 1;
-	default: return integer(type) && ins->value <= mask(type);
+	case ApiStatus: return ins->operand.value <= 6;
+	case PolicyResult: return ins->operand.value <= 3;
+	case RequestMode: return ins->operand.value <= 1;
+	default: return integer(type) && ins->operand.value <= mask(type);
 	}
+}
+
+bool ipm_boot_read_scalar(ipm_cbor_reader_t *reader, uint8_t type, uint64_t *value) {
+	ipm_instruction_t constant = {.arg = type};
+	if ((!integer(type) && type != Bool) || !read_constant(reader, &constant)) return false;
+	*value = constant.operand.value;
+	return true;
 }
 
 static bool read_byte(ipm_cbor_reader_t *reader, uint8_t *byte) {
@@ -87,16 +119,205 @@ static bool read_byte(ipm_cbor_reader_t *reader, uint8_t *byte) {
 	return true;
 }
 
+static bool read_type(ipm_cbor_reader_t *reader, ipm_boot_order_t order, uint8_t *type) {
+	uint64_t index;
+	if (ipm_cbor_read_uint(reader, &index) != IpmCborOk) return false;
+	*type = ipm_boot_type(order, index);
+	return *type < MaxBootTypes;
+}
+
+bool ipm_boot_declare_in(ipm_cbor_reader_t *reader, ipm_boot_function_t *function, ipm_boot_order_t order) {
+	if (order.count > MaxBootTypes || order.core + CoreTypes > order.count) return false;
+	uint64_t arity;
+	if (ipm_cbor_read_array(reader, &arity) != IpmCborOk || arity > MaxSlots) return false;
+
+	/* 引数型をすべて検査し、検査済みの列を直接保持する。 */
+	const size_t start = reader->offset;
+	for (size_t i = 0; i < arity; i++) {
+		uint8_t type;
+		if (!read_type(reader, order, &type) || !(scalar(type) || type == View || type == Context || type == Transition ||
+						  (type >= CoreTypes && type < MaxBootTypes))) return false;
+	}
+
+	*function = (ipm_boot_function_t){
+		.order = order, .params = reader->buf + start, .arity = (uint16_t)arity, .body = *reader,
+	};
+	return ipm_cbor_skip_value(reader) == IpmCborOk &&
+	       read_type(reader, order, &function->result) &&
+	       (scalar(function->result) || (function->result >= CoreTypes && function->result < MaxBootTypes)) &&
+	       ipm_cbor_skip_value(reader) == IpmCborOk;
+}
+
+bool ipm_boot_is_invariant(const ipm_boot_function_t *function) {
+	return function->arity == 1 && ipm_boot_first_param(function) == View && function->result == PolicyResult;
+}
+
+static bool object(const ipm_boot_types_t *types, uint8_t type) {
+	return types && type < MaxBootTypes && types->kind[type];
+}
+
+static bool record_type(const ipm_boot_types_t *types, uint8_t type) {
+	return types && type >= CoreTypes && type < MaxBootTypes && types->records[type].count;
+}
+
+static uint8_t member_type(const ipm_boot_types_t *types, uint8_t type, uint8_t index) {
+	if (object(types, type)) {
+		if (!index) return U64;
+		return ipm_projected_kind(types->kind[type]) ? types->logical_ref : Bool;
+	}
+	return types->records[type].fields[index];
+}
+
+static bool local_type(const ipm_boot_types_t *types, uint8_t type) {
+	return scalar(type) || enum_type(types, type) || object(types, type) || record_type(types, type) ||
+	       (types && type < MaxBootTypes && types->is_reference[type]);
+}
+
+/* 構造体と配列を宣言順の連続した語として扱う。型の循環と過大な展開をここで拒否する。 */
+static bool record_layout(const ipm_boot_types_t *types, uint8_t type, uint8_t *widths) {
+	if (widths[type]) return widths[type] != UINT8_MAX;
+	const ipm_boot_record_t *record = &types->records[type];
+	if (!record->count || record->count > MaxBootFields) return false;
+
+	widths[type] = UINT8_MAX;
+	const bool result = record->fields[0] == PolicyResult;
+	if (result && (record->count != 2 || types->is_array[type])) return false;
+	unsigned words = 0;
+	for (size_t i = 0; i < record->count; i++) {
+		const uint8_t field = record->fields[i];
+		if (field >= MaxBootTypes) return false;
+		if (types->is_array[type] && field != record->fields[0]) return false;
+		if (record_type(types, field)) {
+			if (types->records[field].fields[0] == PolicyResult ||
+			    !record_layout(types, field, widths)) return false;
+		} else if (field != Bool && !integer(field) && !enum_type(types, field) && !(result && i == 0)) return false;
+		words += widths[field];
+		if (words > MaxBootFields + (unsigned)result) return false;
+	}
+	widths[type] = (uint8_t)words;
+	return true;
+}
+
+static bool layout(const ipm_boot_types_t *types, uint8_t *widths) {
+	memset(widths, 1, MaxBootTypes);
+	if (!types) return true;
+	for (uint8_t type = CoreTypes; type < MaxBootTypes; type++) {
+		if (record_type(types, type)) widths[type] = 0;
+		else if (object(types, type) && (types->has_exhausted[type] ||
+			 ipm_projected_kind(types->kind[type]))) widths[type] = 2;
+	}
+	for (uint8_t type = CoreTypes; type < MaxBootTypes; type++) {
+		if (!widths[type] && !record_layout(types, type, widths)) return false;
+	}
+	return true;
+}
+
+static unsigned words_in(const struct program *program, const uint8_t *types, size_t count) {
+	unsigned total = 0;
+	for (size_t i = 0; i < count; i++) total += program->words[types[i]];
+	return total;
+}
+
+/* 既存の16バイトの値を1単位とし、追加のコピー量を命令に固定する。 */
+static void copy_cost(ipm_instruction_t *ins, unsigned words) {
+	ins->extra = words ? (uint8_t)((words - 1) / 2) : 0;
+}
+
+static bool decode_member(ipm_cbor_reader_t *reader, const struct program *program,
+			  ipm_instruction_t *ins, uint64_t length) {
+	if (length != (ins->op == Construct ? 2u : 3u) || !read_type(reader, program->order, &ins->arg)) return false;
+	const uint8_t type = ins->arg;
+	const ipm_boot_types_t *types = program->types;
+	if (!object(types, type) && !record_type(types, type)) return false;
+	if (types->is_array[type]) return false;
+	const uint8_t fields = object(types, type) ? program->words[type] : types->records[type].count;
+	ins->arity = fields;
+	ins->operand.value = program->words[type];
+	if (ins->op == Construct) {
+		copy_cost(ins, program->words[type]);
+		return true;
+	}
+
+	if (!read_byte(reader, &ins->source) || ins->source >= fields) return false;
+	if (ins->op == WithField && object(types, type)) return false;
+	unsigned offset = 0;
+	for (uint8_t i = 0; i < ins->source; i++)
+		offset += program->words[member_type(types, type, i)];
+
+	ins->target = (uint16_t)offset;
+	ins->arity = program->words[member_type(types, type, ins->source)];
+	copy_cost(ins, ins->op == Field ? ins->arity : program->words[type]);
+	return true;
+}
+
+static bool decode_array(ipm_cbor_reader_t *reader, const struct program *program,
+			 ipm_instruction_t *ins) {
+	if (!read_type(reader, program->order, &ins->arg)) return false;
+	const uint8_t type = ins->arg;
+	const ipm_boot_types_t *types = program->types;
+	if (!record_type(types, type) || !types->is_array[type]) return false;
+
+	const ipm_boot_record_t *record = &types->records[type];
+	ins->target = record->count;
+	ins->arity = ins->op == MakeArray ? record->count : program->words[record->fields[0]];
+	ins->operand.value = program->words[type];
+	copy_cost(ins, ins->op == Index ? ins->arity : program->words[type]);
+	return true;
+}
+
+static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_instruction_t *ins) {
+	uint64_t count;
+	uint8_t type;
+	if (!read_byte(reader, &ins->arg) || ipm_cbor_read_array(reader, &count) != IpmCborOk)
+		return false;
+	if (ins->arg == Mode || ins->arg == Before || ins->arg == After) return count == 0;
+	const bool mutation = ins->arg >= BootCreate && ins->arg <= BootEdgeUpdate;
+	if ((!mutation && (ins->arg < Count || ins->arg > BootEdgeAt)) || count != 1 ||
+	    !read_type(reader, program->order, &type) || !object(program->types, type)) return false;
+
+	ins->source = program->types->kind[type];
+	ins->operand.value = program->words[type];
+	ins->target = type;
+	ins->arity = program->types->reference[type];
+	if (ins->source >= IpmKindLimit || ins->arity >= MaxBootTypes) return false;
+	if (ins->arg != Count && !ins->arity) return false;
+	const bool edge = ins->arg == BootEdgeCount || ins->arg == BootEdgeAt || ins->arg >= BootLink;
+	if (edge != ipm_edge_kind(ins->source)) return false;
+	if (mutation && ipm_projected_kind(ins->source)) return ins->operand.value == 2;
+	if (mutation) return (edge || ins->source == IpmLogical) && ins->operand.value == 1;
+	program->reads |= 1u << ins->source;
+	return true;
+}
+
+static bool decode_constant(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types,
+			    ipm_instruction_t *ins) {
+	const uint8_t type = ins->arg;
+	if (types && type && type == types->logical_ref) {
+		ins->operand.value = 0;
+		return ipm_cbor_read_null(reader) == IpmCborOk;
+	}
+	if (!enum_type(types, type)) return read_constant(reader, ins);
+	return ipm_cbor_read_uint(reader, &ins->operand.value) == IpmCborOk &&
+		ipm_boot_enum_contains(&types->enums[type], ins->operand.value);
+}
+
 static bool decode(ipm_cbor_reader_t *reader, struct program *program, size_t available) {
 	uint64_t locals, count;
-	if (ipm_cbor_read_array(reader, &locals) != IpmCborOk || locals >= MaxSlots) return false;
-	program->slots[0] = View;
-	for (size_t i = 1; i <= locals; i++) {
-		if (!read_byte(reader, &program->slots[i]) || !scalar(program->slots[i])) return false;
+	if (ipm_cbor_read_array(reader, &locals) != IpmCborOk || locals > (uint64_t)MaxSlots - program->arity) return false;
+	const size_t slots = program->arity + (size_t)locals;
+	for (size_t i = program->arity; i < slots; i++) {
+		if (!read_type(reader, program->order, &program->slots[i]) || !local_type(program->types, program->slots[i])) return false;
+	}
+
+	unsigned used = 0;
+	for (size_t i = 0; i < slots; i++) {
+		program->offsets[i] = (uint16_t)used;
+		used += program->words[program->slots[i]];
+		if (used > FrameWords) return false;
 	}
 
 	uint8_t result;
-	if (!read_byte(reader, &result) || result != PolicyResult ||
+	if (!read_type(reader, program->order, &result) || result != program->result ||
 	    ipm_cbor_read_array(reader, &count) != IpmCborOk || count == 0 || count > MaxCode || count > available)
 		return false;
 	program->count = (size_t)count;
@@ -108,7 +329,29 @@ static bool decode(ipm_cbor_reader_t *reader, struct program *program, size_t av
 		    !read_byte(reader, &ins->op)) return false;
 
 		const uint8_t op = ins->op;
+		ins->arity = 0;
 		ins->arg = 0;
+		ins->extra = 0;
+		if (op == Host) {
+			if (length != 3 || !decode_host(reader, program, ins)) return false;
+			continue;
+		}
+		if (op == Index || op == WithIndex || op == MakeArray) {
+			if (length != 2 || !decode_array(reader, program, ins)) return false;
+			continue;
+		}
+		if (op == Field || op == WithField || op == Construct) {
+			if (!decode_member(reader, program, ins, length)) return false;
+			continue;
+		}
+		if (op == Call) {
+			uint64_t index;
+			if (length != 2 || ipm_cbor_read_uint(reader, &index) != IpmCborOk ||
+			    index >= program->function_count) return false;
+			ins->target = (uint16_t)index;
+			ins->arity = program->functions[index].arity;
+			continue;
+		}
 		if (op == Nop || op == Return || op == Drop || op == Dup ||
 		    (op >= BoolNot && op <= BoolOr)) {
 			if (length != 1) return false;
@@ -117,15 +360,23 @@ static bool decode(ipm_cbor_reader_t *reader, struct program *program, size_t av
 		if (length != (op == Constant ? 3u : 2u) || !read_byte(reader, &ins->arg))
 			return false;
 
+		/* スロット番号と分岐先は型番号ではない。 */
+		if (op != Get && op != Set && op != Jump && op != JumpFalse) {
+			ins->arg = ipm_boot_type(program->order, ins->arg);
+			if (ins->arg >= MaxBootTypes) return false;
+		}
 		const uint8_t arg = ins->arg;
 		if (op == Constant) {
-			if (!read_constant(reader, ins)) return false;
+			if (!decode_constant(reader, program->types, ins)) return false;
 		} else if (op == Get || op == Set) {
-			if (arg > locals) return false;
+			if (arg >= slots) return false;
+			ins->target = program->offsets[arg];
+			ins->arity = program->words[program->slots[arg]];
+			copy_cost(ins, ins->arity);
 		} else if (op == Jump || op == JumpFalse) {
 			if (arg >= count) return false;
 		} else if (op == Eq) {
-			if (!scalar(arg)) return false;
+			if (!scalar(arg) && !enum_type(program->types, arg)) return false;
 		} else if (op == Cast) {
 			if (!integer(arg) && arg != Bool) return false;
 		} else if ((op >= Add && op <= Shr) || op == Lt || op == Le) {
@@ -191,23 +442,99 @@ static bool push(struct state *state, uint8_t type) {
 	return true;
 }
 
-static bool transfer(struct state *state, ipm_instruction_t *ins, const uint8_t *slots) {
+static bool edge_signature(struct state *state, const ipm_instruction_t *ins, uint8_t endpoint) {
+	const uint8_t edge = (uint8_t)ins->arity;
+	const uint8_t attrs = (uint8_t)ins->target;
+	switch (ins->arg) {
+	case BootEdgeCount:
+		return pop(state, endpoint) && pop(state, endpoint) && pop(state, View) &&
+		       push(state, ApiStatus) && push(state, U64);
+	case BootEdgeAt:
+		return pop(state, U64) && pop(state, endpoint) && pop(state, endpoint) &&
+		       pop(state, View) && push(state, ApiStatus) && push(state, edge) &&
+		       push(state, endpoint) && push(state, endpoint) && push(state, attrs);
+	case BootLink:
+		return pop(state, attrs) && pop(state, endpoint) && pop(state, endpoint) &&
+		       pop(state, Transition) && push(state, ApiStatus) && push(state, edge);
+	case BootUnlink: case BootEdgeUpdate:
+		return (ins->arg == BootUnlink || pop(state, attrs)) && pop(state, edge) &&
+		       pop(state, Transition) && push(state, ApiStatus);
+	default: return false;
+	}
+}
+
+static bool transfer(struct state *state, ipm_instruction_t *ins, const struct program *program) {
+	const uint8_t *slots = program->slots;
 	const uint8_t arg = ins->arg;
 	const uint64_t bit = UINT64_C(1) << (arg % 64);
 	switch (ins->op) {
 	case Nop: case Jump: return true;
 	case JumpFalse: return pop(state, Bool);
-	case Return: return state->depth == 1 && pop(state, PolicyResult);
+	case Return:
+		ins->arity = program->words[program->result];
+		copy_cost(ins, ins->arity);
+		return state->depth == 1 && pop(state, program->result);
+	case Call: {
+		const ipm_boot_function_t *target = &program->functions[ins->target];
+		if (target->result >= MaxBootTypes || state->depth < target->arity) return false;
+		state->depth -= target->arity;
+		const uint8_t *params = target->params;
+		const uint8_t *arguments = state->types + state->depth;
+		for (size_t i = 0; i < target->arity; i++) {
+			if (arguments[i] != ipm_boot_param(target, &params)) return false;
+		}
+		ins->arity = (uint16_t)words_in(program, arguments, target->arity);
+		if (ins->arity > FrameWords) return false;
+		copy_cost(ins, ins->arity);
+		return push(state, target->result);
+	}
+	case Field: return pop(state, arg) && push(state, member_type(program->types, arg, ins->source));
+	case WithField:
+		return pop(state, member_type(program->types, arg, ins->source)) &&
+		       pop(state, arg) && push(state, arg);
+	case Index:
+		return pop(state, U64) && pop(state, arg) && push(state, member_type(program->types, arg, 0));
+	case WithIndex:
+		return pop(state, member_type(program->types, arg, 0)) &&
+		       pop(state, U64) && pop(state, arg) && push(state, arg);
+	case MakeArray: case Construct:
+		for (uint16_t i = ins->arity; i; i--) {
+			if (!pop(state, member_type(program->types, arg, (uint8_t)(i - 1)))) return false;
+		}
+		return push(state, arg);
+	case Host: {
+		if (arg == Mode || arg == Before || arg == After)
+			return pop(state, Context) && push(state, arg == Mode ? RequestMode : View);
+		if (ipm_edge_kind(ins->source))
+			return edge_signature(state, ins, program->types->logical_ref);
+		const uint8_t reference = (uint8_t)ins->arity;
+		if (arg >= BootCreate) {
+			if (arg != BootDestroy && !pop(state, (uint8_t)ins->target)) return false;
+			if (arg != BootCreate && !pop(state, reference)) return false;
+			if (!pop(state, Transition) || !push(state, ApiStatus)) return false;
+			return arg != BootCreate || push(state, reference);
+		}
+		if (arg == At && !pop(state, U64)) return false;
+		if ((arg == Exists || arg == Read) && !pop(state, reference)) return false;
+		if (!pop(state, View) || !push(state, ApiStatus)) return false;
+		if (arg == At) return push(state, reference);
+		if (arg == Read) return push(state, (uint8_t)ins->target);
+		return push(state, arg == Count ? U64 : Bool);
+	}
 	case Constant: return push(state, arg);
 	case Get: return (state->initialized[arg / 64] & bit) && push(state, slots[arg]);
 	case Set:
 		state->initialized[arg / 64] |= bit;
 		return pop(state, slots[arg]);
-	case Drop:
+	case Drop: case Dup:
 		if (!state->depth) return false;
+		ins->arity = program->words[state->types[state->depth - 1]];
+		if (ins->op == Dup) {
+			copy_cost(ins, ins->arity);
+			return push(state, state->types[state->depth - 1]);
+		}
 		state->depth--;
 		return true;
-	case Dup: return state->depth && push(state, state->types[state->depth - 1]);
 	case BoolNot: return pop(state, Bool) && push(state, Bool);
 	case BoolAnd: case BoolOr: return pop(state, Bool) && pop(state, Bool) && push(state, Bool);
 	case Cast:
@@ -227,14 +554,17 @@ static bool verify(struct program *program) {
 	memset(flow.seen, 0, sizeof(flow.seen));
 	memset(flow.pending, 0, sizeof(flow.pending));
 
-	struct state state = {.initialized = {1}};
+	struct state state = {0};
+	for (size_t i = 0; i < program->arity; i++)
+		state.initialized[i / 64] |= UINT64_C(1) << (i % 64);
 	if (!merge(&flow, 0, &state)) return false;
 	while (flow.count) {
 		const size_t pc = flow.work[--flow.count];
 		flow.pending[pc] = false;
 		copy_state(&state, &flow.entry[pc]);
 		ipm_instruction_t *ins = &program->code[pc];
-		if (!transfer(&state, ins, program->slots)) return false;
+		if (!transfer(&state, ins, program) ||
+		    words_in(program, state.types, state.depth) > FrameWords) return false;
 		if (ins->op == Return) continue;
 		if (ins->op == Jump || ins->op == JumpFalse) {
 			if (!merge(&flow, ins->arg, &state)) return false;
@@ -312,32 +642,240 @@ static bool convert(const ipm_instruction_t *ins, uint64_t *value) {
 	return fits(ins->arg, (int64_t)*value);
 }
 
-/* Verification proves stack bounds and slot initialization for every path.
- * The initial View is opaque and cannot be dereferenced by this profile. */
-ipm_policy_result_t ipm_boot_execute(const ipm_instruction_t *code, uint32_t fuel) {
-	uint64_t slots[MaxSlots], stack[MaxStack];
-	size_t pc = 0, depth = 0;
-	slots[0] = 0;
+/* 第2フィールドは明示的に宣言された権限レコードだけで使用する。 */
+struct frame {
+	const ipm_instruction_t *entry;
+	uint64_t slots[FrameWords], stack[FrameWords];
+	size_t pc, depth;
+};
 
-	while (fuel) {
-		fuel--;
+/* 参照の発行元と位置は評価中だけ有効。別のビューでは識別子と世代で再解決する。 */
+const ipm_fact_t *ipm_boot_source(const ipm_observation_t *view, uint64_t handle) {
+	const bool prior = handle > IpmInvariantCapacity;
+	const ipm_certificates_t *source = prior ? view->before : view->candidate;
+	const uint64_t index = handle - (prior ? IpmInvariantCapacity : 0);
+	if (!source || source->count > IpmInvariantCapacity || !index || index > source->count)
+		return NULL;
+	return &source->facts[index - 1];
+}
+
+/* 状態本体への書込みは行わず、同じ発行枠への二重変更も拒否する。 */
+static bool host_change(const ipm_instruction_t *ins, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
+	ipm_boot_change_t *change = view->change;
+	if (!change) return false;
+	const uint8_t action = ins->arg;
+	const bool projected = ipm_projected_kind(ins->source);
+	uint64_t target = 0;
+	if (projected && action != BootDestroy) {
+		target = ipm_boot_endpoint(view, stack[--*depth]);
+		if (!(logical_bit(target) & change->allowed)) return false;
+	}
+	const uint64_t value = action == BootDestroy ? 0 : stack[--*depth];
+	uint64_t bit;
+	if (action == BootCreate) {
+		if (!change->available) return false;
+		bit = UINT64_C(1) << __builtin_ctzll(change->available);
+		change->available ^= bit;
+		change->created |= bit;
+	} else {
+		const ipm_fact_t *source = ipm_boot_source(view, stack[--*depth]);
+		if (!source || source->kind != ins->source || source->ref.generation != 1) return false;
+		if (projected && !(logical_bit(source->links[0].id) & change->allowed)) return false;
+		bit = logical_bit(source->ref.id);
+		if (!(change->allowed & bit) || (change->touched & bit)) return false;
+		if (action == BootDestroy) change->removed |= bit;
+	}
+
+	const unsigned slot = (unsigned)__builtin_ctzll(bit);
+	change->touched |= bit;
+	change->state[slot] = value;
+	change->kind[slot] = ins->source;
+	change->target[slot] = (uint8_t)target;
+	stack[*depth - 1] = IpmLookupOk;
+	if (action == BootCreate) stack[(*depth)++] = 2 * IpmInvariantCapacity + 1 + slot;
+	return true;
+}
+
+static bool host_read(const ipm_instruction_t *ins, ipm_observation_t *view,
+		      uint64_t *stack, size_t *depth) {
+	const uint64_t input = ins->arg == Count ? 0 : stack[--*depth];
+	const uint64_t selection = stack[*depth - 1];
+	const ipm_certificates_t *registry = selection ? view->before : view->candidate;
+	if (selection > 1 || !registry || registry->count > IpmInvariantCapacity) return false;
+
+	ipm_observation_t selected = *view;
+	selected.candidate = registry;
+	uint64_t output = 0;
+	const ipm_fact_t *fact = NULL;
+	switch (ins->arg) {
+	case Count:
+		ipm_count(&selected, ins->source, &output);
+		break;
+	case At:
+		fact = ipm_enumerate(&selected, ins->source, (size_t)input);
+		if (fact) output = (uint64_t)(fact - registry->facts) + 1 + selection * IpmInvariantCapacity;
+		break;
+	case Exists:
+	case Read: {
+		const ipm_fact_t *source = ipm_boot_source(view, input);
+		if (!source || source->kind != ins->source) return false;
+		fact = ipm_observe(&selected, source->ref);
+		if (fact && fact->kind != ins->source) return false;
+		output = ins->arg == Read && fact ? fact->state : (uint64_t)(fact != NULL);
+		break;
+	}
+	default: return false;
+	}
+
+	uint64_t second = 0;
+	if (ins->arg == Read && fact && ipm_projected_kind(ins->source)) {
+		const ipm_fact_t *target = ipm_observe(&selected, fact->links[0]);
+		if (!target || target->kind != IpmLogical) {
+			view->fault = selected.fault;
+			return false;
+		}
+		second = (uint64_t)(target - registry->facts) + 1 + selection * IpmInvariantCapacity;
+	} else if (fact) second = fact->exhausted;
+
+	/* 実在確認だけは正常な不在を許す。探索の失敗は不在に変換しない。 */
+	view->remaining = selected.remaining;
+	view->reads = selected.reads;
+	view->fault = selected.fault;
+	if (selected.fault || (!fact && (ins->arg == Read || ins->arg == At))) return false;
+	stack[*depth - 1] = IpmLookupOk;
+	stack[(*depth)++] = output;
+	if (ins->arg == Read && ins->operand.value == 2) stack[(*depth)++] = second;
+	return true;
+}
+
+ipm_policy_result_t ipm_boot_execute(const ipm_instruction_t *code, uint32_t fuel) {
+	return ipm_boot_evaluate(code, fuel, NULL);
+}
+
+ipm_policy_result_t ipm_boot_evaluate(const ipm_instruction_t *code, uint32_t fuel,
+				      const ipm_certificates_t *registry) {
+	ipm_observation_t view = {.candidate = registry, .remaining = fuel};
+	return ipm_boot_call(code, &view, NULL, NULL);
+}
+
+/* FIELD は同じスタックの下位へ詰めるため、常に先頭から転送する。 */
+static void copy_words(uint64_t *to, const uint64_t *from, size_t count) {
+	for (size_t i = 0; i < count; i++) to[i] = from[i];
+}
+
+ipm_policy_result_t ipm_boot_call(const ipm_instruction_t *code, ipm_observation_t *view,
+				  const ipm_boot_value_t *args, ipm_boot_value_t *value) {
+	struct frame frames[MaxBootDepth];
+	size_t level = 0;
+	frames[0].slots[0] = 0;
+	if (args) {
+		if (args->count > MaxBootFields) return IpmPolicyInvalid;
+		copy_words(frames[0].slots + 1, args->words, args->count);
+		if (view->change) frames[0].slots[1 + args->count] = 0;
+	}
+	size_t pc = 0, depth = 0;
+
+	while (view->remaining) {
+		struct frame *frame = &frames[level];
+		uint64_t *slots = frame->slots, *stack = frame->stack;
 		const ipm_instruction_t *ins = &code[pc++];
+		if (view->remaining <= ins->extra) {
+			view->remaining = 0;
+			return IpmPolicyLimit;
+		}
+		view->remaining -= 1u + ins->extra;
 		const uint8_t arg = ins->arg;
 		switch (ins->op) {
-		case Nop: break;
-		case Constant: stack[depth++] = ins->value; break;
-		case Get: stack[depth++] = slots[arg]; break;
-		case Set: slots[arg] = stack[--depth]; break;
-		case Drop: depth--; break;
+		/* MAKE の入力は既に宣言順で連続している。 */
+		case Nop: case Construct: case MakeArray: break;
+		case Index: case WithIndex: {
+			/* 添字を64ビットのまま検査してから、検証済みの要素幅で位置を求める。 */
+			const bool update = ins->op == WithIndex;
+			if (update) depth -= ins->arity;
+			const uint64_t index = stack[--depth];
+			if (index >= ins->target) return IpmPolicyError;
+
+			uint64_t *base = stack + depth - ins->operand.value;
+			uint64_t *element = base + index * ins->arity;
+			if (update) copy_words(element, stack + depth + 1, ins->arity);
+			else {
+				copy_words(base, element, ins->arity);
+				depth = depth - ins->operand.value + ins->arity;
+			}
+			break;
+		}
+		case Field:
+			depth -= ins->operand.value;
+			copy_words(stack + depth, stack + depth + ins->target, ins->arity);
+			depth += ins->arity;
+			break;
+		case WithField:
+			depth -= ins->arity;
+			copy_words(stack + depth - ins->operand.value + ins->target, stack + depth, ins->arity);
+			break;
+		case Host:
+			/* 候補のない認可や照会本体から変更後の状態は参照できない。 */
+			if (arg == Mode || arg == Before || arg == After) {
+				if (arg == After && !view->before) return IpmPolicyError;
+				stack[depth - 1] = arg == Before && view->before;
+				break;
+			}
+			if (ipm_edge_kind(ins->source)) {
+				if (ipm_boot_edge(ins, view, stack, &depth)) break;
+				if (view->fault) return IpmPolicyLimit;
+				return arg >= BootLink ? IpmPolicyReject : IpmPolicyError;
+			}
+			if (arg >= BootCreate) {
+				if (!host_change(ins, view, stack, &depth)) return IpmPolicyReject;
+				break;
+			}
+			if (!host_read(ins, view, stack, &depth))
+				return view->fault ? IpmPolicyLimit : IpmPolicyError;
+			break;
+		case Constant: stack[depth++] = ins->operand.value; break;
+		case Get:
+			copy_words(stack + depth, slots + ins->target, ins->arity);
+			depth += ins->arity;
+			break;
+		case Set:
+			depth -= ins->arity;
+			copy_words(slots + ins->target, stack + depth, ins->arity);
+			break;
+		case Drop: depth -= ins->arity; break;
 		case Dup:
-			stack[depth] = stack[depth - 1];
-			depth++;
+			copy_words(stack + depth, stack + depth - ins->arity, ins->arity);
+			depth += ins->arity;
 			break;
 		case Jump: pc = arg; break;
 		case JumpFalse:
 			if (!stack[--depth]) pc = arg;
 			break;
-		case Return: return (ipm_policy_result_t)stack[0];
+		case Call:
+			if (level + 1 >= MaxBootDepth || ins->arity > depth) return IpmPolicyError;
+			frame->entry = code;
+			frame->pc = pc;
+			frame->depth = depth - ins->arity;
+			level++;
+			copy_words(frames[level].slots, stack + frame->depth, ins->arity);
+			code = ins->operand.callee;
+			pc = depth = 0;
+			break;
+		case Return:
+			if (!level) {
+				if (value) {
+					if (depth < 2 || depth - 1 > MaxBootFields) return IpmPolicyInvalid;
+					value->count = depth - 1;
+					copy_words(value->words, stack + 1, value->count);
+				}
+				return (ipm_policy_result_t)stack[0];
+			}
+			frame = &frames[--level];
+			code = frame->entry;
+			pc = frame->pc;
+			depth = frame->depth;
+			copy_words(frame->stack + depth, stack, ins->arity);
+			depth += ins->arity;
+			break;
 		case Cast:
 			if (!convert(ins, &stack[depth - 1])) return IpmPolicyError;
 			break;
@@ -367,9 +905,86 @@ ipm_policy_result_t ipm_boot_execute(const ipm_instruction_t *code, uint32_t fue
 
 const ipm_instruction_t *ipm_boot_verify(ipm_cbor_reader_t *reader, ipm_boot_code_t *code) {
 	if (code->count >= MaxBootCode) return NULL;
-	struct program program;
+	struct program program = {
+		.order = {0, CoreTypes}, .arity = 1, .slots = {View}, .result = PolicyResult,
+	};
+	layout(NULL, program.words);
 	program.code = code->instructions + code->count;
 	if (!decode(reader, &program, MaxBootCode - code->count) || !verify(&program)) return NULL;
 	code->count += program.count;
 	return program.code;
+}
+
+/* 呼び出し元の深さを含めて検査する。検証済みの共有先でも上限を再確認する。 */
+static bool link_calls(ipm_boot_function_t *functions, size_t index, unsigned remaining) {
+	ipm_boot_function_t *function = &functions[index];
+	if (!remaining || function->visiting) return false;
+	if (function->height) return function->height <= remaining;
+
+	function->visiting = true;
+	uint8_t height = 1;
+	for (size_t i = 0; i < function->length; i++) {
+		ipm_instruction_t *ins = &function->entry[i];
+		if (ins->op == Host && ins->arg >= BootCreate) function->writes |= 1u << ins->source;
+		if (ins->op != Call) continue;
+		if (!link_calls(functions, ins->target, remaining - 1)) return false;
+
+		const ipm_boot_function_t *target = &functions[ins->target];
+		function->reads |= target->reads;
+		function->writes |= target->writes;
+		ins->operand.callee = target->entry;
+		if (target->height >= height) height = (uint8_t)(target->height + 1);
+	}
+	function->height = height;
+	function->visiting = false;
+	return true;
+}
+
+bool ipm_boot_verify_functions(ipm_boot_function_t *functions, size_t count, ipm_boot_code_t *code) {
+	return ipm_boot_verify_typed(functions, count, code, NULL);
+}
+
+bool ipm_boot_verify_typed(ipm_boot_function_t *functions, size_t count, ipm_boot_code_t *code,
+			   const ipm_boot_types_t *types) {
+	if (!count || count > MaxBootFunctions || code->count >= MaxBootCode) return false;
+	uint8_t widths[MaxBootTypes];
+	if (!layout(types, widths)) return false;
+	size_t next = code->count;
+
+	for (size_t i = 0; i < count; i++) {
+		ipm_boot_function_t *function = &functions[i];
+		struct program program = {
+			.functions = functions, .function_count = count, .types = types, .order = function->order,
+			.code = code->instructions + next,
+			.arity = function->arity, .result = function->result,
+		};
+		ipm_cbor_reader_t body = function->body;
+		if (function->arity > MaxSlots ||
+		    (!scalar(function->result) && !enum_type(types, function->result) &&
+		     !record_type(types, function->result))) return false;
+		const uint8_t *params = function->params;
+		for (size_t j = 0; j < function->arity; j++) {
+			const uint8_t type = ipm_boot_param(function, &params);
+			program.slots[j] = type;
+			if (type == Context && !j && types) continue;
+			if (type == Transition && j == 2 && function->arity == 3 &&
+			    program.slots[0] == Context && types) continue;
+			if (!scalar(type) && type != View && !enum_type(types, type) && !record_type(types, type)) return false;
+		}
+		memcpy(program.words, widths, sizeof(widths));
+		if (!decode(&body, &program, MaxBootCode - next) || !verify(&program)) return false;
+
+		function->entry = program.code;
+		function->length = (uint16_t)program.count;
+		function->reads = program.reads;
+		function->height = 0;
+		function->visiting = false;
+		next += program.count;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		if (!link_calls(functions, i, MaxBootDepth)) return false;
+	}
+	code->count = next;
+	return true;
 }

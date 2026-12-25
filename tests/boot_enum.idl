@@ -1,0 +1,18 @@
+#include <effect.idl>
+
+module ipm {
+    enum Choice { Read, Write, Stop };
+
+    struct Request {
+        Choice choice;
+    };
+
+    interface Options {
+        @ea::query
+        @ea::return_budget(deliveries = 1, bytes = 5)
+        Choice select(in Request request);
+
+        @ea::invariant
+        ea::PolicyResult valid();
+    };
+};

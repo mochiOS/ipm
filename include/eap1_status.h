@@ -63,6 +63,7 @@ typedef struct ipm_eap1_status_session {
 	uint64_t boot_epoch;
 	uint64_t expected_generation;
 	ipm_eap1_descriptor_t pending_descriptor;
+	ipm_eap1_state_t observed;
 	bool publication_unknown;
 } ipm_eap1_status_session_t;
 

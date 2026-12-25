@@ -6,6 +6,10 @@
 #include "boot_modules.h"
 #include "receiver.h"
 
+#ifdef IPM_TEST_CODE_RULE
+#include "../tests/code_rule_fixture.h"
+#endif
+
 static volatile uint8_t window[WindowSize] __attribute__((section(".ea_mapping"), used));
 
 static bool measure(const uint8_t *bytes, size_t length, uint8_t digest[32]) {
@@ -15,6 +19,8 @@ static bool measure(const uint8_t *bytes, size_t length, uint8_t digest[32]) {
 	memcpy(digest, page, 32);
 	return true;
 }
+
+static uint8_t mapping_epoch = 1;
 
 static bool command(ipm_eap1_status_session_t *session, ipm_eap1_kind_t kind,
 		    const uint8_t *payload, size_t length, int expected) {
@@ -31,31 +37,45 @@ static bool command(ipm_eap1_status_session_t *session, ipm_eap1_kind_t kind,
 	/* A missing reply does not authorize another registration or execution. */
 	if (kind != IpmEap1PlanRegister && kind != IpmEap1Execute) return false;
 	const ipm_eap1_status_query_t query = {
-		.id = permit.operation.id, .generation = permit.operation.generation,
+		.id = permit.operation.id, .generation = mapping_epoch,
 		.has_step = true, .step = permit.step};
 	if (ipm_eap1_status_begin(session, &query, page, sizeof(page), &size) != IpmEap1StatusOk)
 		return false;
 	return exchange_control(session, size, &reply) &&
-	       ipm_eap1_operation_confirmed(&reply, kind, permit.epoch);
+	       ipm_eap1_operation_confirmed(&reply, kind, mapping_epoch);
 }
 
 static bool publish(ipm_eap1_status_session_t *session, ipm_cbor_span_t candidate,
 		    const ipm_memory_mapping_t *mapping) {
-	ipm_eap1_descriptor_t descriptor = {.candidate = {1, 1}, .projection = {2, 1}};
+	const ipm_memory_permit_t *next = &permit;
+#ifdef IPM_RECOVERY
+	if (retired_length) next = &successor;
+#endif
+	ipm_eap1_descriptor_t descriptor = {
+		.candidate = {1, next->epoch}, .projection = {2, next->epoch}};
 	if (!measure(candidate.data, candidate.len, descriptor.candidate_digest)) return false;
 
 	memcpy(page, candidate.data, candidate.len);
-	const size_t length = ipm_memory_projection(mapping, &permit, descriptor.candidate_digest,
+	const size_t length = ipm_memory_projection(mapping, next, descriptor.candidate_digest,
 						page + candidate.len, StatusFrameLimit - candidate.len);
 	if (length == 0) return false;
 
 	/* Seal returns the digest of the validated projection in the control page. */
 	const size_t digest_size = sizeof(descriptor.projection_digest);
-	if (call(Seal, candidate.len + length, digest_size) != descriptor.candidate.id) return false;
+	uint64_t revision = 1;
+#ifdef IPM_RECOVERY
+	if (next == &successor) {
+		revision = call(RecoverySeal, candidate.len + length, 0);
+		if (!revision || revision >= InvalidArgument) return false;
+		mapping_epoch = 2;
+	}
+#endif
+	if (next == &permit && call(Seal, candidate.len + length, digest_size) != descriptor.candidate.id)
+		return false;
 	memcpy(descriptor.projection_digest, page, digest_size);
 
 	size_t size;
-	if (ipm_eap1_publish_begin(session, 1, &descriptor, NULL,
+	if (ipm_eap1_publish_begin(session, revision, &descriptor, NULL,
 				   page, sizeof(page), &size) != IpmEap1StatusOk)
 		return false;
 
@@ -73,7 +93,7 @@ static bool publish(ipm_eap1_status_session_t *session, ipm_cbor_span_t candidat
 enum mapping_stop_cause { MappingRevoked, MappingResultUnavailable };
 
 static bool close_gate(ipm_eap1_status_session_t *session, enum mapping_stop_cause cause) {
-	const uint8_t close[] = {0x84, 0x82, 9, 1, 0x82, 2, 1, 1, (uint8_t)cause};
+	const uint8_t close[] = {0x84, 0x82, 9, mapping_epoch, 0x82, 2, 1, mapping_epoch, (uint8_t)cause};
 	return command(session, IpmEap1CloseGate, close, sizeof(close), 0xf6);
 }
 
@@ -81,39 +101,79 @@ static bool close_mapping(void *context, ipm_ea01_ref_t target) {
 	return target.id == 10 && target.generation == 1 && close_gate(context, MappingRevoked);
 }
 
-static ipm_ea01_control_phase_t observe_mapping(void *context, ipm_ea01_ref_t target) {
-	const ipm_memory_policy_t *policy = context;
-	ipm_eap1_status_session_t *session = policy->context;
-	const ipm_eap1_status_query_t query = {.id = 9, .generation = 1};
-	const uint8_t stopped[] = {0x84, 0x82, 9, 1, 0x82, 2, 1, 1, 2};
+static bool mapping_stopped(ipm_eap1_status_session_t *session) {
+	const ipm_eap1_status_query_t query = {.id = 9, .generation = mapping_epoch};
+	const uint8_t stopped[] = {0x84, 0x82, 9, mapping_epoch, 0x82, 2, 1, mapping_epoch, 2};
+	ipm_eap1_status_reply_t reply;
 	size_t size;
-	if (target.id != 10 || target.generation != 1 ||
-	    ipm_eap1_status_begin(session, &query, page, sizeof(page), &size) != IpmEap1StatusOk)
-		return IpmEa01ControlQuarantined;
+	if (ipm_eap1_status_begin(session, &query, page, sizeof(page), &size) != IpmEap1StatusOk ||
+	    !exchange_control(session, size, &reply) || reply.status != IpmEap1Ok)
+		return false;
 
-	const ipm_cbor_span_t result = receive_control(session, size).value;
-	if (result.len == sizeof(stopped) && memcmp(result.data, stopped, result.len) == 0)
-		return IpmEa01ControlStopped;
-	return IpmEa01ControlQuarantined;
+	return reply.value.len == sizeof(stopped) && memcmp(reply.value.data, stopped, sizeof(stopped)) == 0;
 }
 
-static ipm_ea01_result_t issue_mapping(void *context, const ipm_ea01_submit_t *submit,
-				       const ipm_memory_mapping_t *mapping) {
-	static const uint8_t execute[] = {0x86, 0x82, 7, 1, 1, 1, 0xf6, 0xf6, 0xf6};
-	uint8_t plan[MailboxLimit];
-	const size_t length = ipm_memory_plan(mapping, &permit, plan, sizeof(plan));
-	if (length == 0)
-		return (ipm_ea01_result_t){IpmEa01NotIssued, IpmEa01OutcomeFailure,
-					  IpmEa01ReasonResourceLimit};
+static ipm_ea01_control_phase_t observe_mapping(void *context, ipm_ea01_ref_t target) {
+	const ipm_memory_policy_t *policy = context;
+	if (target.id != 10 || target.generation != 1 || !mapping_stopped(policy->context))
+		return IpmEa01ControlQuarantined;
+	return IpmEa01ControlStopped;
+}
 
-	if (!publish(context, submit->arguments, mapping) ||
-	    !command(context, IpmEap1PlanRegister, plan, length, 0) ||
-	    !command(context, IpmEap1Execute, execute, sizeof(execute), 2)) {
-		if (!close_gate(context, MappingResultUnavailable)) finish(5);
-		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone,
-					  IpmEa01ReasonResultUnavailable};
+#ifdef IPM_RECOVERY
+/* 停止証拠から発行結果を推測せず、旧操作の引き渡し記録も照合する。 */
+static bool handoff_recorded(ipm_eap1_status_session_t *session) {
+	const ipm_eap1_status_query_t query = {
+		.id = permit.operation.id, .generation = mapping_epoch,
+		.has_step = true, .step = permit.step};
+	ipm_eap1_status_reply_t reply;
+	size_t size;
+	if (ipm_eap1_status_begin(session, &query, page, sizeof(page), &size) != IpmEap1StatusOk ||
+	    !exchange_control(session, size, &reply) || reply.status != IpmEap1Ok)
+		return false;
+
+	return reply.operation.issue_epoch == mapping_epoch && reply.operation.stopping &&
+	       reply.operation.spent && reply.operation.permit == 2;
+}
+#endif
+
+static ipm_ea01_result_t issue_mapping(void *context, const ipm_ea01_submit_t *submit,
+				       const ipm_memory_mapping_t *mapping, ipm_cbor_span_t plan) {
+	const bool registered = publish(context, submit->arguments, mapping) &&
+				command(context, IpmEap1PlanRegister, plan.data, plan.len, 0);
+	const uint8_t execute[] = {0x86, 0x82, 7, mapping_epoch, 1, mapping_epoch, 0xf6, 0xf6, 0xf6};
+	if (registered && command(context, IpmEap1Execute, execute, sizeof(execute), 2)) {
+#ifdef IPM_TEST_HANDOFF_FAULT
+		/* 発行済みかつ応答前の障害。読取り専用の時計ページで停止を確認する。 */
+		static const char message[] = "EA MAP: IPM fault after handoff\n";
+		call(Console, (uintptr_t)message, sizeof(message) - 1);
+		*(volatile uint64_t *)(uintptr_t)&clock_page = 0;
+		finish(55);
+#endif
+		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 	}
-	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+
+	if (!close_gate(context, MappingResultUnavailable)) finish(5);
+
+	const ipm_ea01_result_t unknown = {
+		IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+#ifdef IPM_RECOVERY
+	if (!mapping_stopped(context) || (registered && !handoff_recorded(context))) return unknown;
+
+	if (submit->arguments.len > sizeof(recovery_arguments)) finish(5);
+	recovery_length = submit->arguments.len;
+	memcpy(recovery_arguments, submit->arguments.data, recovery_length);
+	recovery_mapping = *mapping;
+	recovery_authority = submit->authority;
+	recovery_pending = call(RecoveryCheck, 2, 1) == 2;
+
+	/* 旧要求には引き渡し時の結果を返す。再開には別の要求が必要。 */
+	if (registered)
+		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+#else
+	if (registered || !mapping_stopped(context)) return unknown;
+#endif
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
 }
 
 void domain_entry(const struct boot_prefix *info) {
@@ -123,27 +183,23 @@ void domain_entry(const struct boot_prefix *info) {
 	    info->vcpu != 0 || (backend != 1 && backend != 2))
 		finish(1);
 
+	if (!ipm_clock_read(&boot_clock, NULL)) finish(49);
+
+#ifdef IPM_TEST_CODE_RULE
+	if (!test_code_rule()) finish(50);
+#endif
+
 	if (info->module_start != 0 || info->module_size != 0) {
-		if (info->module_start < (uintptr_t)window + sizeof(window) ||
+		if (!info->module_size || info->module_start < (uintptr_t)&clock_page + sizeof(clock_page) ||
 		    (info->module_start & 4095) != 0 ||
 		    info->module_start > info->memory_size ||
 		    info->module_size > info->memory_size - info->module_start)
 			finish(47);
-
-		const ipm_boot_result_t result =
-			ipm_check_boot_modules((const uint8_t *)info->module_start, info->module_size);
-		if (result == IpmBootDependency) finish(48);
-		if (result != IpmBootOk) finish(47);
 	}
 
 	for (size_t i = 0; i < sizeof(window); i++) window[i] = 0;
 	ipm_eap1_status_session_t session;
 
-	ipm_stream_t stream = {0};
-	if (info->grant_size >= 2 * IpmStreamPage &&
-	    call3(IpmStreamBind, 11, info->grant_start, IpmStreamVersion) == 0)
-		stream = ipm_stream_pages(info->grant_start);
-
-	serve(stream, &session, &session, issue_mapping, close_mapping, observe_mapping);
+	serve(info, window, sizeof(window), &session, &session, issue_mapping, close_mapping, observe_mapping);
 	finish(0);
 }

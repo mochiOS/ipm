@@ -1,0 +1,77 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "query.h"
+
+
+/* 試験用の保護対象。公開版を固定した直後に非公開版へ置き換える。 */
+static ipm_query_value_t sample = {{2, 1}, 1, 3, {0x82, 1, 2}, {0}};
+static ipm_query_grant_t reservation;
+static bool closed;
+
+static ipm_ea01_reason_t read_sample(void *context, const ipm_ea01_submit_t *request, ipm_query_value_t *out) {
+	(void)context;
+	static const char name[] = "::ea::sample";
+	static const char stream[] = "::ea::stream";
+	if (request->version != 1 || request->arguments.len != 1 || request->arguments.data[0] != 0x80)
+		return IpmEa01ReasonInvalid;
+
+	if (request->operation.len == sizeof(name) - 1 &&
+	    !memcmp(request->operation.data, name, sizeof(name) - 1))
+		*out = sample;
+	else if (request->operation.len == sizeof(stream) - 1 &&
+		 !memcmp(request->operation.data, stream, sizeof(stream) - 1))
+		*out = (ipm_query_value_t){{3, 1}, 1, 9, {0x82, 1, 5, 0x82, 2, 6, 0x82, 3, 7}, {0}};
+	else
+		return IpmEa01ReasonInvalid;
+	return IpmEa01ReasonNone;
+}
+
+static bool allow_sample(void *context, const ipm_query_grant_t *grant, ipm_query_boundary_t boundary) {
+	(void)context;
+	if (grant->request.authority.id != 8 || grant->request.authority.generation != 1)
+		return false;
+	if (boundary == IpmQueryObserve) return true;
+	if (closed || grant->value.version != 1) return false;
+	if (boundary == IpmQueryAccept && grant->value.target.id == 2)
+		sample = (ipm_query_value_t){{2, 1}, 2, 3, {0x82, 3, 4}, {0}};
+	return true;
+}
+
+static ipm_query_delivery_t send_sample(void *context, ipm_ea01_source_t source, ipm_cbor_span_t frame) {
+	(void)context;
+	if (source.reply_endpoint.id != 1 || source.reply_endpoint.generation != 1 ||
+	    frame.len > MailboxLimit || closed || (reservation.value.target.id == 2 && sample.version != 2))
+		finish(51);
+
+	memcpy(mailbox, frame.data, frame.len);
+	return call(Send, 11, frame.len) == 0 ? IpmQueryDelivered : IpmQueryUncertain;
+}
+
+static bool close_sample(void *context, ipm_ea01_ref_t target) {
+	(void)context;
+	if (target.id != 8 || target.generation != 1) return false;
+	if (reservation.value.target.id == 3 &&
+	    (!reservation.cancelled || reservation.confirmed != 6 || reservation.uncertain))
+		finish(52);
+	closed = true;
+	return true;
+}
+
+static ipm_ea01_control_phase_t observe_sample(void *context, ipm_ea01_ref_t target) {
+	(void)context;
+	(void)target;
+	if (!closed || reservation.uncertain) return IpmEa01ControlDraining;
+	return IpmEa01ControlStopped;
+}
+
+static void configure_sample(ipm_ea01_scope_config_t *config) {
+	static const ipm_query_t query = {&reservation, 1, 9, 3, read_sample, allow_sample, send_sample, NULL};
+	config->query = &query;
+	config->issue = NULL;
+	config->controls.records[0].target = (ipm_ea01_ref_t){8, 1};
+	config->controls.close = close_sample;
+	config->controls.observe = observe_sample;
+}

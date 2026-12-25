@@ -186,15 +186,77 @@ static void test_recover_lost_publication(void) {
 	state[3]++;
 	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
 	state[3]--;
+	/* 別の射影が先に確定した経路では、同じ版を使った差し替えを拒否する。 */
+	ipm_eap1_status_session_t conflict = session;
 	state[78]++;
-	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
-	Assert(!reply.publication_confirmed && session.publication_unknown);
+	Assert(accept(&conflict, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(!reply.publication_confirmed && conflict.publication_unknown);
 
 	state[78]--;
-	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(ipm_eap1_state_begin(&conflict, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&conflict, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
+	Assert(conflict.publication_unknown);
+
+	/* 競合のない経路だけが公開を確認できる。 */
 	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
 	Assert(reply.publication_confirmed && !session.publication_unknown);
 	Assert(reply.state.generation == 2 && reply.state.descriptor.projection.id == 9);
+	Assert(ipm_eap1_publish_begin(&session, 1, &descriptor, NULL, frame, sizeof(frame),
+				     &size) == IpmEap1StatusWrongGeneration);
+	Assert(ipm_eap1_view_acquire(&session, 1, frame, sizeof(frame),
+				    &size) == IpmEap1StatusWrongGeneration);
+}
+
+static void test_state_revision_and_permanent_closure(void) {
+	uint8_t state[] = {0x82, 0, 0x88, 7, 3, 0xf6, 0xf6, 0xf6, 0xf6, 0xf5, 0xf4};
+	uint8_t frame[IpmEap1PublishFrameCapacity];
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	size_t size;
+
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	state[4] = 2;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
+	state[4] = 3;
+	state[10] = 0xf5;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+
+	/* 永久閉鎖後は、より新しい版を示す応答でも再開できない。 */
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	state[4] = 4;
+	state[10] = 0xf4;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
+	state[10] = 0xf5;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+}
+
+static void test_permanent_closure_preserves_stop(void) {
+	const uint8_t state[] = {0x82, 0, 0x88, 7, 3, 0xf6, 0xf6, 0xf6, 0xf6, 0xf5, 0xf5};
+	const uint8_t close[] = {0x84, 0x82, 9, 1, 0x82, 2, 1, 1, 0};
+	const uint8_t execute[] = {0x86, 0x82, 7, 1, 1, 1, 0xf6, 0xf6, 0xf6};
+	const ipm_eap1_descriptor_t descriptor = {.candidate = {8, 1}, .projection = {9, 1}};
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	uint8_t frame[IpmEap1PublishFrameCapacity];
+	size_t size;
+
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(ipm_eap1_publish_begin(&session, 3, &descriptor, NULL, frame, sizeof(frame),
+				     &size) == IpmEap1StatusBusy);
+	Assert(ipm_eap1_view_acquire(&session, 3, frame, sizeof(frame), &size) == IpmEap1StatusBusy);
+
+	const ipm_cbor_span_t issue = {.data = execute, .len = sizeof(execute)};
+	const ipm_cbor_span_t stop = {.data = close, .len = sizeof(close)};
+	Assert(ipm_eap1_command_begin(&session, IpmEap1Execute, issue, frame, sizeof(frame),
+				     &size) == IpmEap1StatusBusy);
+	Assert(session.next_sequence == 2);
+	Assert(ipm_eap1_command_begin(&session, IpmEap1CloseGate, stop, frame, sizeof(frame),
+				     &size) == IpmEap1StatusOk);
 }
 
 static void test_publication_reply_and_deadline(void) {
@@ -235,6 +297,8 @@ int main(void) {
 	RunTest(test_operation_status_matches_query);
 	RunTest(test_operation_confirmation);
 	RunTest(test_recover_lost_publication);
+	RunTest(test_state_revision_and_permanent_closure);
+	RunTest(test_permanent_closure_preserves_stop);
 	RunTest(test_publication_reply_and_deadline);
 	return ipm_test_end();
 }

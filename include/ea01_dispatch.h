@@ -11,6 +11,10 @@
 #include <stdbool.h>
 
 #define IpmEa01ReplyCapacity 60u
+#define IpmEa01DelegationReplyCapacity 80u
+
+struct ipm_delegation;
+struct ipm_query;
 
 typedef struct ipm_ea01_ref {
 	uint64_t id;
@@ -73,6 +77,8 @@ typedef struct ipm_ea01_record {
 	uint64_t serial;
 	size_t size;
 	ipm_ea01_result_t result;
+	bool creates_delegation;
+	bool delegated;
 } ipm_ea01_record_t;
 
 typedef enum ipm_ea01_control_phase {
@@ -113,12 +119,15 @@ typedef struct ipm_ea01_scope_config {
 	ipm_ea01_issue_fn issue;
 	void *context;
 	ipm_ea01_controls_t controls;
+	struct ipm_delegation *delegation;
+	const struct ipm_query *query;
 } ipm_ea01_scope_config_t;
 
 typedef struct ipm_ea01_scope {
 	ipm_ea01_scope_config_t config;
 	size_t envelope_stride;
 	uint64_t retired_through;
+	bool query_closed;
 } ipm_ea01_scope_t;
 
 /* One serialized receiver owns the protected record and envelope buffers. */
@@ -126,6 +135,7 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 
 /* The protected channel supplies the principal and the endpoint used for the reply.
  * The serialized receiver consumes the frame before writing an overlapping reply. */
+/* Query の値を同期送出したときは 0 を返す。呼出し側で同じ応答を送らない。 */
 size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 		       ipm_ea01_source_t source,
 		       const uint8_t *frame,

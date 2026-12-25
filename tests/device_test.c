@@ -178,7 +178,96 @@ static void test_isolated_pair(void) {
 	Assert(batch.leases[0]->phase == IpmDeviceIssued);
 }
 
+static void test_late_write_after_clear(void) {
+	ipm_device_table_t table = {0};
+	Assert(ipm_device_issue(&table, &disk, &disk, 1));
+	Assert(ipm_device_stop(&table, disk.group, 1));
+	Assert(ipm_device_retire(&table, disk.group, 1, true, true, true));
+
+	const ipm_device_set_t alias = {{0, 0, 0, UINT64_C(1) << 63}};
+	ipm_device_invalidate(&table, &alias);
+	ipm_device_contract_t next = disk;
+	next.group.generation++;
+	next.driver.id++;
+	Assert(!ipm_device_issue(&table, &next, &next, 2));
+	next.group.id++;
+	next.members = alias;
+	Assert(!ipm_device_issue(&table, &next, &next, 2));
+}
+
+static void test_regrouped_clearance(void) {
+	ipm_device_table_t table = {0};
+	ipm_device_contract_t next = disk;
+	Assert(ipm_device_issue(&table, &disk, &disk, 1));
+	Assert(ipm_device_stop(&table, disk.group, 1));
+	Assert(ipm_device_retire(&table, disk.group, 1, true, true, true));
+
+	next.group.generation++;
+	next.members = (ipm_device_set_t){{6}};
+	Assert(ipm_device_issue(&table, &next, &next, 2));
+	Assert(ipm_device_stop(&table, next.group, 2));
+	Assert(ipm_device_retire(&table, next.group, 2, true, true, true));
+
+	next.group.generation++;
+	next.members.words[0] = 4;
+	Assert(ipm_device_issue(&table, &next, &next, 3));
+	const ipm_device_set_t alias = {{0, 0, 0, UINT64_C(1) << 63}};
+	ipm_device_invalidate(&table, &alias);
+	Assert(table.invalidated.words[0] == 7);
+	Assert(table.leases[0].phase == IpmDeviceStopping);
+	Assert(!ipm_device_stop(&table, next.group, 2));
+	Assert(ipm_device_stop(&table, next.group, 3));
+	Assert(ipm_device_quarantine(&table, next.group, 3));
+	Assert(!ipm_device_stop(&table, next.group, 3));
+
+	next.driver.id++;
+	next.group.id++;
+	next.members.words[0] = 1;
+	Assert(!ipm_device_issue(&table, &next, &next, 4));
+	next.members.words[0] = 8;
+	Assert(ipm_device_issue(&table, &next, &next, 4));
+}
+
+static void test_late_write_during_use(void) {
+	ipm_device_table_t table = {0};
+	ipm_device_contract_t other = disk;
+	other.driver.id++;
+	other.group.id++;
+	other.members = (ipm_device_set_t){{4}};
+	Assert(ipm_device_issue(&table, &disk, &disk, 1));
+	Assert(ipm_device_issue(&table, &other, &other, 1));
+
+	const ipm_device_set_t affected = {{1}};
+	ipm_device_invalidate(&table, &affected);
+	ipm_device_invalidate(&table, &affected);
+	Assert(table.leases[0].phase == IpmDeviceStopping);
+	Assert(table.leases[1].phase == IpmDeviceIssued);
+	Assert(!ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(table.leases[0].phase == IpmDeviceQuarantined);
+	Assert(table.occupied.words[0] == 7);
+
+	ipm_device_invalidate(&table, NULL);
+	Assert(table.leases[1].phase == IpmDeviceStopping);
+	Assert(!ipm_device_retire(&table, other.group, 1, true, true, true));
+	Assert(table.leases[1].phase == IpmDeviceQuarantined);
+}
+
+static void test_failed_inventory_preserves_invalidation(void) {
+	ipm_device_table_t table = {0};
+	ipm_nvme_batch_t batch = {0};
+	const ipm_device_set_t unknown = {0};
+	const uint8_t invalid[IpmNvmeFrame] = {0};
+
+	ipm_device_invalidate(&table, &unknown);
+	Assert(!ipm_device_bind_inventory(&table, &batch, invalid, sizeof(invalid)));
+	Assert(!ipm_device_issue(&table, &disk, &disk, 1));
+}
+
 int main(void) {
+	RunTest(test_late_write_after_clear);
+	RunTest(test_regrouped_clearance);
+	RunTest(test_late_write_during_use);
+	RunTest(test_failed_inventory_preserves_invalidation);
 	RunTest(test_isolated_pair);
 	RunTest(test_isolated_inventory);
 	RunTest(test_mediated_inventory);

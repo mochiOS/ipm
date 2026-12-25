@@ -17,7 +17,7 @@ struct writer {
 
 static bool append(struct writer *out, const uint8_t *data, size_t length) {
 	if (length > out->capacity - out->size) return false;
-	memcpy(out->data + out->size, data, length);
+	if (out->data) memcpy(out->data + out->size, data, length);
 	out->size += length;
 	return true;
 }
@@ -58,7 +58,7 @@ static bool envelope(struct writer *out, const ipm_memory_mapping_t *mapping) {
 }
 
 static bool valid_permit(const ipm_memory_mapping_t *mapping, const ipm_memory_permit_t *permit) {
-	if (mapping == NULL || permit == NULL || permit->gates == NULL ||
+	if (mapping == NULL || permit == NULL || permit->deadline || permit->gates == NULL ||
 	    permit->epoch == 0 || permit->step == 0 || mapping->count == 0 ||
 	    mapping->count > IpmMemoryMaxLineage || permit->count != mapping->count + 6)
 		return false;
@@ -67,7 +67,7 @@ static bool valid_permit(const ipm_memory_mapping_t *mapping, const ipm_memory_p
 	uint64_t previous = 0;
 	for (size_t i = 0; i < permit->count; i++) {
 		const ipm_memory_gate_t gate = permit->gates[i];
-		if (gate.ref.id <= previous || gate.kind >= 7) return false;
+		if (!valid_ref(gate.ref) || gate.ref.id <= previous || gate.kind >= 7) return false;
 		counts[gate.kind]++;
 		previous = gate.ref.id;
 	}
@@ -84,11 +84,9 @@ static bool plan_header(struct writer *out, const ipm_memory_permit_t *permit) {
 	       append(out, contract, sizeof(contract) - 1);
 }
 
-size_t ipm_memory_projection(const ipm_memory_mapping_t *mapping,
-			     const ipm_memory_permit_t *permit, const uint8_t digest[32],
-			     uint8_t *buffer, size_t capacity) {
-	if (buffer == NULL || digest == NULL || !valid_permit(mapping, permit)) return 0;
-	struct writer out = {buffer, 0, capacity};
+static size_t projection(const ipm_memory_mapping_t *mapping, const ipm_memory_permit_t *permit,
+			 const uint8_t *digest, struct writer out) {
+	if (!valid_permit(mapping, permit)) return 0;
 	if (!byte(&out, 0x83) || !gates(&out, permit, false) ||
 	    !byte(&out, 0x81) || !byte(&out, 0x8e) || !plan_header(&out, permit) ||
 	    !reference(&out, mapping->principal) ||
@@ -111,6 +109,21 @@ size_t ipm_memory_projection(const ipm_memory_mapping_t *mapping,
 	    !byte(&out, 0) || !byte(&out, 0x80))
 		return 0;
 	return out.size;
+}
+
+/* 受理前にも同じ符号化を通し、可変長の世代番号や全祖先を含めて収まるか確認する。 */
+bool ipm_memory_publication_fits(const ipm_memory_mapping_t *mapping,
+				 const ipm_memory_permit_t *permit, size_t candidate_size) {
+	if (!candidate_size || candidate_size >= IpmMemoryPublicationCapacity) return false;
+	const struct writer measure = {.capacity = IpmMemoryPublicationCapacity - candidate_size};
+	return projection(mapping, permit, NULL, measure) != 0;
+}
+
+size_t ipm_memory_projection(const ipm_memory_mapping_t *mapping,
+			     const ipm_memory_permit_t *permit, const uint8_t digest[32],
+			     uint8_t *buffer, size_t capacity) {
+	if (!buffer || !digest) return 0;
+	return projection(mapping, permit, digest, (struct writer){buffer, 0, capacity});
 }
 
 size_t ipm_memory_plan(const ipm_memory_mapping_t *mapping,

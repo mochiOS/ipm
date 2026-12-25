@@ -7,6 +7,7 @@
 #define IPM_BOOT_POLICY_H
 
 #include "cbor.h"
+#include "observation.h"
 
 #include <stdbool.h>
 
@@ -18,11 +19,63 @@ typedef enum {
 	IpmPolicyInvalid,
 } ipm_policy_result_t;
 
-enum { MaxBootCode = 16384 };
+enum { MaxBootCode = 16384, MaxBootFunctions = 4096, MaxBootDepth = 32 };
+
+enum { CoreTypes = 15, MaxBootTypes = 40, MaxBootFields = 64 };
+
+/* Core 型番号は起動時に宣言順と内容を照合する。 */
+enum {
+	ApiStatus, Bool, Context, I16, I32, I64, I8, PolicyResult, RequestMode,
+	Transition, U16, U32, U64, U8, View
+};
+
+typedef struct ipm_boot_record {
+	uint8_t count;
+	uint8_t fields[MaxBootFields];
+} ipm_boot_record_t;
+
+/* 署名対象は名前順。内部では Core 型を先頭に揃える。 */
+typedef struct ipm_boot_order {
+	uint8_t core, count;
+} ipm_boot_order_t;
+
+static inline uint8_t ipm_boot_type(ipm_boot_order_t order, uint64_t index) {
+	if (index >= order.count) return UINT8_MAX;
+	if (index < order.core) return (uint8_t)(index + CoreTypes);
+	if (index - order.core < CoreTypes) return (uint8_t)(index - order.core);
+	return (uint8_t)index;
+}
+
+enum { MaxBootVariants = 64 };
+
+typedef struct ipm_boot_enum {
+	uint32_t values[MaxBootVariants];
+	uint8_t count;
+} ipm_boot_enum_t;
+
+bool ipm_boot_enum_contains(const ipm_boot_enum_t *variants, uint64_t value);
+
+typedef struct ipm_boot_types {
+	ipm_boot_order_t order;
+	ipm_boot_record_t records[MaxBootTypes];
+	ipm_boot_enum_t enums[MaxBootTypes];
+	ipm_cbor_span_t names[MaxBootTypes];
+	uint8_t kind[MaxBootTypes];
+	uint8_t reference[MaxBootTypes];
+	bool is_reference[MaxBootTypes];
+	bool is_array[MaxBootTypes];
+	bool has_exhausted[MaxBootTypes];
+	uint8_t logical_ref, edge_count, projection_count;
+	uint32_t relations, strong, dependency;
+} ipm_boot_types_t;
 
 typedef struct ipm_instruction {
-	uint8_t op, arg, source;
-	uint64_t value;
+	uint8_t op, arg, source, extra;
+	uint16_t target, arity;
+	union {
+		uint64_t value;
+		const struct ipm_instruction *callee;
+	} operand;
 } ipm_instruction_t;
 
 typedef struct ipm_boot_code {
@@ -30,7 +83,130 @@ typedef struct ipm_boot_code {
 	size_t count;
 } ipm_boot_code_t;
 
-/* Append one verified (View) function. A rejected function consumes no space. */
+/* 確認した命令と呼び出し先の寿命を、受信処理の終了まで揃える。 */
+enum { MaxBootRules = 4096, MaxBootQueries = 64, InitialFuel = 1000000 };
+
+/* 論理オブジェクトの候補は実資源の射影と分け、対象ごとに変更を一度だけ記録する。 */
+enum { IpmLogical = 5, IpmEdge = 6, IpmProjection = 16, IpmKindLimit = 32, LogicalFirst = 32, LogicalLast = 95, EdgeFirst = 96 };
+enum { BootEdgeCount = 14, BootEdgeAt, BootLink = 23, BootUnlink, BootEdgeUpdate };
+
+typedef struct ipm_edge_change {
+	uint64_t id, state;
+	uint8_t source, target, action, kind;
+} ipm_edge_change_t;
+enum { BootCreate = 20, BootUpdate, BootDestroy };
+typedef struct ipm_boot_change {
+	uint64_t allowed, available;
+	uint64_t touched, created, removed;
+	uint64_t state[LogicalLast - LogicalFirst + 1];
+	uint8_t kind[LogicalLast - LogicalFirst + 1];
+	uint8_t target[LogicalLast - LogicalFirst + 1];
+	uint64_t issued;
+	size_t edge_count;
+	ipm_edge_change_t edges[IpmInvariantCapacity * 2];
+} ipm_boot_change_t;
+
+const ipm_fact_t *ipm_boot_source(const ipm_observation_t *view, uint64_t handle);
+bool ipm_boot_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64_t *stack, size_t *depth);
+bool ipm_boot_graph(const ipm_certificates_t *candidate, uint32_t relations, uint32_t strong);
+uint64_t ipm_boot_endpoint(ipm_observation_t *view, uint64_t handle);
+
+static inline bool ipm_edge_kind(uint64_t kind) {
+	return kind >= IpmEdge && kind < IpmProjection;
+}
+
+static inline bool ipm_projected_kind(uint64_t kind) {
+	return kind >= IpmProjection && kind < IpmKindLimit;
+}
+
+static inline uint64_t logical_bit(uint64_t id) {
+	if (id < LogicalFirst || id > LogicalLast) return 0;
+	return UINT64_C(1) << (id - LogicalFirst);
+}
+
+typedef struct ipm_boot_query {
+	ipm_cbor_span_t name;
+	const ipm_instruction_t *authorize;
+	const ipm_instruction_t *evaluate;
+	uint16_t first_constraint, constraint_count;
+	uint8_t request;
+	uint8_t output;
+	bool effect;
+	uint64_t deliveries;
+	uint64_t bytes;
+} ipm_boot_query_t;
+
+typedef struct ipm_boot_rules {
+	ipm_boot_code_t code;
+	ipm_boot_query_t queries[MaxBootQueries];
+	const ipm_instruction_t *constraints[MaxBootRules];
+	ipm_boot_record_t records[MaxBootTypes];
+	ipm_boot_enum_t enums[MaxBootTypes];
+	size_t query_count, resource_count;
+	uint32_t relations, strong, dependency;
+	const ipm_instruction_t *rules[MaxBootRules];
+	uint32_t reads[MaxBootRules];
+	size_t count;
+	ipm_certificates_t initial;
+} ipm_boot_rules_t;
+
+ipm_policy_result_t ipm_boot_check_candidate(const ipm_boot_rules_t *rules,
+					     const ipm_certificates_t *before,
+					     const ipm_certificates_t *candidate);
+ipm_policy_result_t ipm_boot_check_repair(const ipm_boot_rules_t *rules,
+					  const ipm_certificates_t *before,
+					  const ipm_certificates_t *candidate);
+ipm_policy_result_t ipm_boot_check_resume(const ipm_boot_rules_t *rules,
+					  const ipm_certificates_t *before,
+					  const ipm_certificates_t *candidate);
+ipm_policy_result_t ipm_boot_recheck(const ipm_boot_rules_t *rules,
+				     const ipm_certificates_t *candidate);
+
+/* 署名確認済みの領域を検証完了まで参照する。呼び出し先は同一モジュール内に限る。 */
+typedef struct ipm_boot_function {
+	ipm_cbor_reader_t body;
+	const uint8_t *params;
+	ipm_instruction_t *entry;
+	uint16_t arity, length;
+	uint32_t reads, writes;
+	uint8_t result, height;
+	bool visiting;
+	ipm_boot_order_t order;
+} ipm_boot_function_t;
+
+/* 検査済みの CBOR 型番号は 24 以上のときだけ追加の1バイトを持つ。 */
+static inline uint8_t ipm_boot_param(const ipm_boot_function_t *function, const uint8_t **cursor) {
+	const uint8_t first = *(*cursor)++;
+	return ipm_boot_type(function->order, first == 0x18 ? *(*cursor)++ : first);
+}
+
+static inline uint8_t ipm_boot_first_param(const ipm_boot_function_t *function) {
+	const uint8_t *params = function->params;
+	return ipm_boot_param(function, &params);
+}
+
+typedef struct ipm_boot_value {
+	uint64_t words[MaxBootFields];
+	size_t count;
+} ipm_boot_value_t;
+
+ipm_policy_result_t ipm_boot_call(const ipm_instruction_t *entry, ipm_observation_t *view,
+				  const ipm_boot_value_t *args, ipm_boot_value_t *value);
+bool ipm_boot_read_scalar(ipm_cbor_reader_t *reader, uint8_t type, uint64_t *value);
+bool ipm_boot_declare_in(ipm_cbor_reader_t *reader, ipm_boot_function_t *function, ipm_boot_order_t order);
+
+static inline bool ipm_boot_declare(ipm_cbor_reader_t *reader, ipm_boot_function_t *function) {
+	return ipm_boot_declare_in(reader, function, (ipm_boot_order_t){0, MaxBootTypes});
+}
+
+bool ipm_boot_verify_typed(ipm_boot_function_t *functions, size_t count, ipm_boot_code_t *code,
+			   const ipm_boot_types_t *types);
+ipm_policy_result_t ipm_boot_evaluate(const ipm_instruction_t *code, uint32_t fuel,
+				      const ipm_certificates_t *registry);
+bool ipm_boot_verify_functions(ipm_boot_function_t *functions, size_t count, ipm_boot_code_t *code);
+bool ipm_boot_is_invariant(const ipm_boot_function_t *function);
+
+/* 単一の (View) 関数を検証する。拒否時は命令領域を消費しない。 */
 const ipm_instruction_t *ipm_boot_verify(ipm_cbor_reader_t *reader, ipm_boot_code_t *code);
 ipm_policy_result_t ipm_boot_execute(const ipm_instruction_t *code, uint32_t fuel);
 

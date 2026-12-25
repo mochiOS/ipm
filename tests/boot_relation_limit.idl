@@ -1,0 +1,67 @@
+#include <effect.idl>
+
+module ipm {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Logical { uint64 state; };
+
+    @ea::reference("::ipm::Logical")
+    struct LogicalRef { ea::ObjectRef value; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge0 { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge1 { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge2 { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge3 { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge4 { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge5 { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge6 { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge7 { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge8 { uint64 state; };
+
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Logical")
+    struct Edge9 { uint64 state; };
+
+    struct Request {
+        uint64 index;
+        uint64 value;
+    };
+
+    struct Summary { uint64 count; };
+
+    interface Ops {
+        @ea::effect
+        @ea::writes("::ipm::Logical")
+        ea::OperationResult add(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::Edge9")
+        ea::OperationResult tie(in Request request);
+
+        @ea::query
+        @ea::reads("::ipm::Edge9")
+        @ea::return_budget(deliveries = 1, bytes = 10)
+        Summary get(in Request request);
+
+        @ea::invariant
+        @ea::reads("::ipm::Edge9")
+        ea::PolicyResult limit();
+    };
+};

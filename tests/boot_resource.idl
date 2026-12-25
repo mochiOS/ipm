@@ -1,0 +1,23 @@
+#include <effect.idl>
+
+module ipm {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Capability {
+        uint64 state;
+        boolean exhausted;
+    };
+
+    @ea::reference("::ipm::Capability")
+    struct CapabilityRef { ea::ObjectRef value; };
+
+    interface Rules {
+        @ea::resource_constraint("::ipm::Capability")
+        @ea::reads("::ipm::Capability")
+        ea::PolicyResult keep_parent();
+
+        @ea::invariant
+        @ea::reads("::ipm::Capability")
+        ea::PolicyResult reserve();
+    };
+};

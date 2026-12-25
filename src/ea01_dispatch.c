@@ -5,7 +5,11 @@
 
 #include "ea01_dispatch.h"
 #include "ea01.h"
+#include "delegation_internal.h"
 #include "ea01_ref.h"
+#include "ea01_result.h"
+#include "query_internal.h"
+#include "clock_page.h"
 #include "wire_write.h"
 
 #include <string.h>
@@ -32,14 +36,41 @@ static size_t no_result(uint8_t *reply, uint64_t sequence) {
 	return reply_header(reply, sequence, end);
 }
 
+static bool may_observe(ipm_delegation_t *grant, const ipm_ea01_record_t *record,
+			ipm_ea01_source_t source) {
+	const bool issuer = record->creates_delegation &&
+			    record->result.outcome == IpmEa01OutcomeSuccess;
+	if (!issuer && !record->delegated) return true;
+	if (!grant) return false;
+
+	const ipm_delegation_request_t *request = &grant->request;
+	if (issuer && request->issuer_serial != record->serial) return false;
+	if (!same_ref(issuer ? request->issuer_endpoint : request->recipient, source.reply_endpoint) ||
+	    !same_ref(issuer ? request->principal : request->agent, source.principal))
+		return false;
+	return ipm_delegation_permits(grant, IpmDelegateObserve);
+}
+
+/* 参照の返却枠は委任の使用回数とは独立。送出後の応答喪失でも戻さない。 */
+static bool take_reference(ipm_delegation_t *grant, const ipm_ea01_record_t *record) {
+	if (grant->reference_sent || record->result.outcome != IpmEa01OutcomeSuccess ||
+	    !ipm_delegation_permits(grant, IpmDelegateDisclose))
+		return false;
+
+	grant->reference_sent = true;
+	return true;
+}
+
 static size_t operation_reply(uint8_t *reply,
 			      const uint64_t sequence,
 			      const ipm_ea01_ref_t scope,
-			      const ipm_ea01_record_t *record) {
+			      const ipm_ea01_record_t *record,
+			      ipm_delegation_t *grant) {
 	size_t end = IpmFrameHeaderSize;
 	reply[end++] = 0x83;
 	reply[end++] = 0;
-	reply[end++] = 1;
+	reply[end++] = grant != NULL ? 4 : 1;
+	if (grant != NULL) reply[end++] = 0x82;
 	reply[end++] = 0x86;
 	end += write_ref(reply + end, scope);
 	end += ipm_write_cbor_uint(reply + end, record->serial);
@@ -47,7 +78,21 @@ static size_t operation_reply(uint8_t *reply,
 	reply[end++] = (uint8_t)record->result.outcome;
 	reply[end++] = (uint8_t)record->result.reason;
 	reply[end++] = 0xf6;
+	if (grant != NULL) {
+		if (take_reference(grant, record))
+			end += write_ref(reply + end, grant->ref);
+		else
+			reply[end++] = 0xf6;
+	}
 	return reply_header(reply, sequence, end);
+}
+
+/* 独立した照会権限で返すのは記録の段階と成否だけ。詳細理由と参照は渡さない。 */
+static size_t minimal_status(uint8_t *reply, uint64_t sequence, ipm_ea01_ref_t scope,
+			     const ipm_ea01_record_t *record) {
+	ipm_ea01_record_t summary = {.serial = record->serial, .result = record->result};
+	summary.result.reason = IpmEa01ReasonNone;
+	return operation_reply(reply, sequence, scope, &summary, NULL);
 }
 
 static size_t
@@ -86,12 +131,14 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 	    !valid_ref(config->owner) || !valid_ref(config->recipient) ||
 	    config->records == NULL || config->count == 0 ||
 	    config->envelopes == NULL || config->envelope_capacity < config->count ||
-	    config->issue == NULL || !valid_controls(&config->controls))
+	    (config->query ? !ipm_query_bound(config) : !config->issue) || !valid_controls(&config->controls) ||
+	    (config->delegation && !ipm_delegation_bound(config->delegation, config->scope)))
 		return false;
 
 	*scope = (ipm_ea01_scope_t){
 		.config = *config,
 		.envelope_stride = config->envelope_capacity / config->count};
+	if (config->query) scope->query_closed = config->controls.records[0].closed;
 	for (size_t i = 0; i < config->count; i++) config->records[i].serial = 0;
 	return true;
 }
@@ -109,10 +156,22 @@ static size_t control_reply(uint8_t *reply,
 	return reply_header(reply, sequence, end);
 }
 
-static size_t receive_control(const ipm_ea01_controls_t *controls,
+/* 停止先の確認が遅れても、未送出の値を再び開示しない。 */
+static void close_queries(ipm_ea01_scope_t *scope) {
+	const ipm_query_t *query = scope->config.query;
+	if (!query || scope->query_closed) return;
+
+	scope->query_closed = true;
+	for (size_t i = 0; i < query->count; i++) {
+		if (scope->config.records[i].serial) ipm_query_cancel(&query->grants[i]);
+	}
+}
+
+static size_t receive_control(ipm_ea01_scope_t *scope,
 			      const ipm_ea01_ref_t sender,
 			      const ipm_frame_header_t *header,
 			      ipm_cbor_reader_t *reader, uint8_t *reply) {
+	const ipm_ea01_controls_t *controls = &scope->config.controls;
 	uint64_t fields;
 	ipm_ea01_ref_t requested;
 	if (ipm_cbor_read_array(reader, &fields) != IpmCborOk ||
@@ -126,6 +185,7 @@ static size_t receive_control(const ipm_ea01_controls_t *controls,
 		    !same_ref(sender, stop ? record->stopper : record->observer))
 			continue;
 		if (!record->closed && stop) {
+			close_queries(scope);
 			record->closed = controls->close(controls->context, record->target);
 		}
 		if (!record->closed) break;
@@ -149,30 +209,46 @@ static bool acknowledge(ipm_ea01_scope_t *scope, const uint64_t through) {
 	if (through <= scope->retired_through) return true;
 	for (size_t i = 0; i < scope->config.count; i++) {
 		const ipm_ea01_record_t *record = &scope->config.records[i];
-		if (record->serial != 0 && record->serial <= through &&
-		    !terminal(record->result.phase))
+		if (!record->serial || record->serial > through) continue;
+		if (!terminal(record->result.phase)) return false;
+
+		/* 送出結果が不明な範囲は、停止証拠が得られるまで回収しない。 */
+		if (scope->config.query && scope->config.query->grants[i].uncertain &&
+		    scope->config.controls.records[0].phase != IpmEa01ControlStopped)
 			return false;
 	}
 	scope->retired_through = through;
 	for (size_t i = 0; i < scope->config.count; i++) {
 		ipm_ea01_record_t *record = &scope->config.records[i];
-		if (record->serial <= through) record->serial = 0;
+		if (!record->serial || record->serial > through) continue;
+		if (scope->config.query) scope->config.query->grants[i] = (ipm_query_grant_t){0};
+		record->serial = 0;
 	}
 	return true;
 }
 
 static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
-			const ipm_ea01_source_t source) {
+			ipm_ea01_source_t source, const ipm_delegation_t *grant) {
 	uint64_t mode;
 	uint64_t version;
 	ipm_ea01_ref_t recipient;
-	if (ipm_cbor_read_uint(reader, &mode) != IpmCborOk || mode != 0 ||
+	if (ipm_cbor_read_uint(reader, &mode) != IpmCborOk || mode != (grant ? 1u : 0u) ||
 	    ipm_cbor_read_text(reader, &submit->operation) != IpmCborOk ||
 	    ipm_cbor_read_uint(reader, &version) != IpmCborOk || version > UINT32_MAX ||
-	    !read_ref(reader, &submit->principal) || !same_ref(submit->principal, source.principal) ||
-	    !read_ref(reader, &submit->authority) ||
-	    ipm_cbor_read_null(reader) != IpmCborOk ||
-	    !read_ref(reader, &recipient) || !same_ref(recipient, source.reply_endpoint))
+	    !read_ref(reader, &submit->principal) || !read_ref(reader, &submit->authority))
+		return false;
+
+	if (grant != NULL) {
+		const ipm_cbor_span_t prefix = {reader->buf + 1, reader->offset - 1};
+		ipm_ea01_ref_t ref;
+		if (!read_ref(reader, &ref) || !same_ref(ref, grant->ref)) return false;
+		const ipm_cbor_span_t suffix = {reader->buf + reader->offset, reader->len - reader->offset};
+		if (!ipm_delegation_matches(grant, source, prefix, suffix)) return false;
+	} else if (!same_ref(submit->principal, source.principal) ||
+		   ipm_cbor_read_null(reader) != IpmCborOk) {
+		return false;
+	}
+	if (!read_ref(reader, &recipient) || !same_ref(recipient, source.reply_endpoint))
 		return false;
 
 	const size_t start = reader->offset;
@@ -184,33 +260,15 @@ static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
 	return true;
 }
 
-static ipm_ea01_result_t normalize(const ipm_ea01_result_t result) {
-	if ((unsigned)result.reason <= IpmEa01ReasonUnsupported) {
-		switch (result.phase) {
-		case IpmEa01NotIssued:
-			if (result.outcome == IpmEa01OutcomeFailure) return result;
-			break;
-		case IpmEa01Completed:
-			if (result.outcome == IpmEa01OutcomeSuccess ||
-			    result.outcome == IpmEa01OutcomeFailure) return result;
-			break;
-		case IpmEa01InProgress:
-		case IpmEa01IssuedUnknown:
-			if (result.outcome == IpmEa01OutcomeNone) return result;
-			break;
-		default: break;
-		}
-	}
-	return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone,
-				  IpmEa01ReasonResultUnavailable};
-}
-
 static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 					    ipm_cbor_reader_t *reader,
 					    const ipm_ea01_source_t source,
-					    const uint64_t serial) {
+					    const uint64_t serial, bool create) {
 	ipm_ea01_submit_t submit = {.serial = serial};
-	if (!read_submit(reader, &submit, source))
+	ipm_delegation_t *grant = scope->config.delegation;
+	const bool agent = grant && same_ref(scope->config.scope, grant->agent_scope);
+	if (create && (!grant || agent)) return NULL;
+	if (!create && !read_submit(reader, &submit, source, agent ? grant : NULL))
 		return NULL;
 
 	size_t free_slot = scope->config.count;
@@ -218,25 +276,42 @@ static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 		const ipm_ea01_record_t *record = &scope->config.records[i];
 		if (record->serial == serial) {
 			const uint8_t *stored = scope->config.envelopes + i * scope->envelope_stride;
-			if (reader->len == record->size && memcmp(stored, reader->buf, reader->len) == 0)
+			if (record->creates_delegation == create && reader->len == record->size &&
+			    memcmp(stored, reader->buf, reader->len) == 0)
 				return record;
 			return NULL;
 		}
 		if (record->serial == 0 && free_slot == scope->config.count) free_slot = i;
 	}
-	if (free_slot == scope->config.count || reader->len > scope->envelope_stride)
+	if (scope->query_closed || free_slot == scope->config.count ||
+	    reader->len > scope->envelope_stride)
 		return NULL;
 
 	uint8_t *const stored = scope->config.envelopes + free_slot * scope->envelope_stride;
 	memcpy(stored, reader->buf, reader->len);
-	submit.operation.data = stored + (submit.operation.data - reader->buf);
-	submit.arguments.data = stored + (submit.arguments.data - reader->buf);
-
 	ipm_ea01_record_t *record = &scope->config.records[free_slot];
 	*record = (ipm_ea01_record_t){
 		.serial = serial, .size = reader->len,
+		.creates_delegation = create, .delegated = agent,
 		.result = {IpmEa01InProgress, IpmEa01OutcomeNone, IpmEa01ReasonNone}};
-	record->result = normalize(scope->config.issue(scope->config.context, &submit));
+
+	if (create) {
+		ipm_cbor_reader_t saved = {stored, reader->len, reader->offset};
+		if (ipm_delegation_create(grant, source, serial, saved))
+			record->result = (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+		else
+			record->result = (ipm_ea01_result_t){IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+		return record;
+	}
+
+	submit.operation.data = stored + (submit.operation.data - reader->buf);
+	submit.arguments.data = stored + (submit.arguments.data - reader->buf);
+	if (scope->config.query)
+		record->result = ipm_query_accept(&scope->config, free_slot, &submit);
+	else if (agent)
+		record->result = ipm_delegation_issue(grant, &submit);
+	else
+		record->result = ipm_normalize_result(scope->config.issue(scope->config.context, &submit));
 	return record;
 }
 
@@ -255,12 +330,12 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 	ipm_cbor_reader_t reader = {
 		.buf = frame + IpmFrameHeaderSize, .len = header.payload_len};
 	if (header.kind == IpmEa01ControlStop || header.kind == IpmEa01ControlStatus)
-		return receive_control(&scope->config.controls, source.principal, &header, &reader, reply);
+		return receive_control(scope, source.principal, &header, &reader, reply);
 	if (!same_ref(source.principal, scope->config.owner) ||
 	    !same_ref(source.reply_endpoint, scope->config.recipient))
 		return no_result(reply, header.sequence);
 	if (header.kind != IpmEa01Submit && header.kind != IpmEa01Status &&
-	    header.kind != IpmEa01Ack)
+	    header.kind != IpmEa01Ack && header.kind != IpmEa01Delegate)
 		return no_result(reply, header.sequence);
 
 	uint64_t field;
@@ -275,10 +350,14 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 		return ack_reply(reply, header.sequence, acknowledge(scope, serial));
 	if (serial <= scope->retired_through) return no_result(reply, header.sequence);
 
+	int want_payload = 1;
 	const ipm_ea01_record_t *record = NULL;
-	if (header.kind == IpmEa01Submit) {
-		record = submit_once(scope, &reader, source, serial);
+	const bool create = header.kind == IpmEa01Delegate;
+	if (create && capacity < IpmEa01DelegationReplyCapacity) return 0;
+	if (header.kind == IpmEa01Submit || create) {
+		record = submit_once(scope, &reader, source, serial, create);
 	} else {
+		if (ipm_cbor_read_bool(&reader, &want_payload) != IpmCborOk) return 0;
 		for (size_t i = 0; i < scope->config.count; i++) {
 			if (scope->config.records[i].serial == serial) {
 				record = &scope->config.records[i];
@@ -286,6 +365,34 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 			}
 		}
 	}
-	return record == NULL ? no_result(reply, header.sequence)
-			      : operation_reply(reply, header.sequence, requested_scope, record);
+	if (record == NULL) return no_result(reply, header.sequence);
+
+	ipm_delegation_t *grant = scope->config.delegation;
+	if (header.kind == IpmEa01Status && grant && (record->delegated || record->creates_delegation)) {
+		const ipm_delegation_status_t *status = record->delegated ? grant->agent_status : grant->issuer_status;
+		if (status && !ipm_delegation_status_current(grant, status, requested_scope, source, serial))
+			return no_result(reply, header.sequence);
+		if (status) return minimal_status(reply, header.sequence, requested_scope, record);
+	}
+	if (!may_observe(grant, record, source)) return no_result(reply, header.sequence);
+
+	if (scope->config.query) {
+		const size_t index = (size_t)(record - scope->config.records);
+		ipm_query_grant_t *value = &scope->config.query->grants[index];
+		if (!ipm_query_current(&scope->config, value, serial, source))
+			return no_result(reply, header.sequence);
+
+		const size_t length = operation_reply(reply, header.sequence, requested_scope, record, NULL);
+		if (want_payload && record->result.outcome == IpmEa01OutcomeSuccess &&
+		    ipm_query_send(&scope->config, value, reply, length)) return 0;
+
+		/* 本文のない状態応答にも同じ時限を適用する。 */
+		ipm_time_limit_t *limit = scope->config.query->limit;
+		if (limit && (value->cancelled || !ipm_time_permits(limit)))
+			return no_result(reply, header.sequence);
+		return length;
+	}
+
+	/* STATUS の返却型は操作結果のみ。委任参照を返すのは DELEGATE に限る。 */
+	return operation_reply(reply, header.sequence, requested_scope, record, create ? grant : NULL);
 }

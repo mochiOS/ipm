@@ -8,7 +8,7 @@
 
 #include "abi/frame.h"
 
-static size_t ipm_write_cbor_uint(uint8_t *out, const uint64_t value) {
+static inline size_t ipm_write_cbor_uint(uint8_t *out, const uint64_t value) {
 	if (value < 24) {
 		out[0] = (uint8_t)value;
 		return 1;
@@ -33,7 +33,7 @@ static size_t ipm_write_cbor_uint(uint8_t *out, const uint64_t value) {
 	return width + 1;
 }
 
-static void ipm_write_frame_header(uint8_t *out,
+static inline void ipm_write_frame_header(uint8_t *out,
 				   const uint8_t protocol,
 				   const uint16_t kind,
 				   const uint32_t length,

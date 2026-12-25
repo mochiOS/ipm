@@ -71,6 +71,42 @@ static bool dependencies(ipm_cbor_reader_t *reader, const ipm_boot_module_t *mod
 	return true;
 }
 
+/* 依存順に検査済みの型表だけを参照する。添字は各モジュール内でのみ有効。 */
+static bool same_declaration(ipm_cbor_span_t table, ipm_cbor_span_t name, ipm_cbor_span_t descriptor) {
+	ipm_cbor_reader_t reader = {.buf = table.data, .len = table.len};
+	while (reader.offset < reader.len) {
+		ipm_cbor_span_t entry;
+		if (!array(&reader, 2) || ipm_cbor_read_text(&reader, &entry) != IpmCborOk) return false;
+		const size_t start = reader.offset;
+		if (ipm_cbor_skip_value(&reader) != IpmCborOk) return false;
+		const int order = compare(entry, name);
+		if (order > 0) return false;
+		if (!order) return reader.offset - start == descriptor.len &&
+			!memcmp(reader.buf + start, descriptor.data, descriptor.len);
+	}
+	return false;
+}
+
+const ipm_boot_module_t *ipm_boot_type_owner(const ipm_boot_set_t *set,
+					     const ipm_boot_module_t *subject,
+					     ipm_cbor_span_t name, ipm_cbor_span_t descriptor) {
+	/* eac と同じく、最長の名前空間を持つモジュールが定義元。 */
+	size_t owner = set->count, length = 0;
+	for (size_t i = 0; i < set->count; i++) {
+		const ipm_cbor_span_t prefix = set->modules[i].name;
+		if (prefix.len <= length || name.len <= prefix.len + 2 ||
+		    memcmp(name.data, prefix.data, prefix.len) ||
+		    memcmp(name.data + prefix.len, "::", 2)) continue;
+		owner = i;
+		length = prefix.len;
+	}
+	if (owner == set->count) return NULL;
+	const ipm_boot_module_t *provider = &set->modules[owner];
+	if (provider == subject) return subject;
+	if (!(subject->imports & (UINT64_C(1) << owner))) return NULL;
+	return same_declaration(provider->declarations, name, descriptor) ? provider : NULL;
+}
+
 ipm_boot_result_t ipm_link_boot_modules(const uint8_t *image, size_t size, ipm_boot_set_t *set) {
 	if (set == NULL) return IpmBootFormat;
 	set->count = 0;
@@ -90,7 +126,6 @@ ipm_boot_result_t ipm_link_boot_modules(const uint8_t *image, size_t size, ipm_b
 			return IpmBootDependency;
 	}
 
-	uint64_t edges[MaxBootModules];
 	size_t offset = catalog.offset;
 	for (size_t i = 0; i < count; i++) {
 		if (size - offset < HeaderSize + SignatureSize) return IpmBootFormat;
@@ -103,10 +138,11 @@ ipm_boot_result_t ipm_link_boot_modules(const uint8_t *image, size_t size, ipm_b
 		if (!array(&reader, 9) || !identity(&reader, &actual)) return IpmBootFormat;
 		if (compare(set->modules[i].name, actual.name) != 0 ||
 		    !matches(&set->modules[i], &actual) ||
-		    !dependencies(&reader, set->modules, count, &edges[i]))
+		    !dependencies(&reader, set->modules, count, &set->modules[i].imports))
 			return IpmBootDependency;
 
 		set->modules[i].definitions = reader;
+		set->modules[i].declarations = (ipm_cbor_span_t){0};
 		offset += HeaderSize + length + SignatureSize;
 	}
 	if (offset != size) return IpmBootFormat;
@@ -117,7 +153,7 @@ ipm_boot_result_t ipm_link_boot_modules(const uint8_t *image, size_t size, ipm_b
 		const size_t before = end;
 		for (size_t i = 0; i < count; i++) {
 			const uint64_t bit = UINT64_C(1) << i;
-			if ((linked & bit) || (edges[i] & ~linked)) continue;
+			if ((linked & bit) || (set->modules[i].imports & ~linked)) continue;
 			set->order[end++] = (uint8_t)i;
 			linked |= bit;
 		}

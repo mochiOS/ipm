@@ -4,9 +4,15 @@
  */
 
 #include "memory.h"
+#include "../src/frame_access.h"
+#include "../src/boot_policy.h"
+#include "ea01.h"
+#include "../src/wire_write.h"
 #include "framework/test.h"
 
 #include <string.h>
+
+static uint8_t ram[16384] __attribute__((aligned(4096)));
 
 static const uint8_t operation[] = "::ea::core::memory_map";
 static const uint8_t arguments[] = {
@@ -16,23 +22,36 @@ static const ipm_ea01_submit_t request = {
 	.operation = {operation, sizeof(operation) - 1},
 	.arguments = {arguments, sizeof(arguments)}};
 
+static const ipm_memory_gate_t gates[] = {
+	{{11, 1}, 0}, {{12, 1}, 1}, {{13, 1}, 2}, {{14, 1}, 2},
+	{{15, 1}, 3}, {{16, 1}, 4}, {{17, 1}, 5}, {{18, 1}, 6}};
+static const ipm_memory_permit_t permit = {
+	.operation = {7, 1}, .step = 1, .epoch = 1, .reservation = {9, 1},
+	.gates = gates, .count = sizeof(gates) / sizeof(gates[0])};
+
 struct fixture {
+	ipm_frame_table_t frames;
 	ipm_memory_policy_t policy;
 	ipm_memory_object_t objects[7];
+	ipm_memory_backing_t backings[2];
 	ipm_ea01_result_t result;
+	ipm_memory_mapping_t mapping;
+	uint64_t expected_remaining;
 	unsigned issued;
 	unsigned closes;
 };
 
 static ipm_ea01_result_t publish(void *context, const ipm_ea01_submit_t *submit,
-				 const ipm_memory_mapping_t *mapping) {
+				 const ipm_memory_mapping_t *mapping, ipm_cbor_span_t plan) {
 	struct fixture *test = context;
+	Assert(plan.len && plan.len == test->policy.plan_size && plan.data == test->policy.plan);
 	Assert(mapping->count == 2);
 	Assert(mapping->lineage[0].ref.id == 5 && mapping->lineage[0].version == test->objects[4].version);
 	Assert(mapping->lineage[1].ref.id == submit->authority.id);
 	Assert(mapping->extent.start == 4096 && mapping->extent.length == 4096);
 	Assert(mapping->extent.resource.id == 17 && mapping->extent.resource.generation == 2);
-	Assert(test->objects[4].value.capability.remaining == 0);
+	Assert(test->objects[4].value.capability.remaining == test->expected_remaining);
+	test->mapping = *mapping;
 	test->issued++;
 	return test->result;
 }
@@ -49,7 +68,8 @@ static void setup(struct fixture *test) {
 		.range = {{17, 2}, 4096, 4096},
 		.rights = IpmMemoryMap | IpmMemoryRead, .mask = UINT64_MAX};
 	*test = (struct fixture){
-		.policy = {test->objects, 7, publish, close_gate, test},
+		.policy = {test->objects, 7, publish, close_gate, test, test->backings, 1, .permit = &permit},
+		.backings = {{{17, 2}, (uintptr_t)ram, sizeof(ram)}, {{19, 1}, (uintptr_t)(ram + 8192), 8192}},
 		.objects = {
 			{.ref = {1, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
 			{{2, 1}, 1, IpmMemoryRegion, IpmActive,
@@ -65,11 +85,68 @@ static void setup(struct fixture *test) {
 			{{8, 1}, 1, IpmCapability, IpmActive, {.capability = child}},
 			{{9, 1}, 1, IpmCapability, IpmActive, {.capability = child}}},
 		.result = {IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone}};
+	Assert(ipm_frame_bind(&test->frames, &test->policy, &test->objects[1], ram + 4096, 8192));
 }
 
 static void denied(struct fixture *test) {
 	Assert(ipm_memory_issue(&test->policy, &request).reason == IpmEa01ReasonDenied);
 	Assert(test->issued == 0 && test->objects[4].value.capability.remaining == 1);
+}
+
+static void binds_the_full_window_until_shutdown(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_policy_t alias = test.policy;
+	alias.allocation = NULL;
+	alias.backing_count = 2;
+	ipm_memory_object_t region = test.objects[1];
+	region.ref.id++;
+	region.value.region.claim = (ipm_memory_range_t){{19, 1}, 0, 4096};
+
+	Assert(!ipm_frame_bind(&test.frames, &alias, &region, ram + 8192 + region.value.region.claim.start, 4096));
+	Assert(!ipm_frame_close(&test.frames, test.policy.allocation->ticket));
+	Assert(!ipm_frame_bind(&test.frames, &alias, &region, ram + 8192 + region.value.region.claim.start, 4096));
+	region.value.region.claim.start = 4096;
+	Assert(ipm_frame_bind(&test.frames, &alias, &region, ram + 8192 + region.value.region.claim.start, 4096));
+	Assert(!ipm_frame_bind(&test.frames, &alias, &region, ram + 8192 + region.value.region.claim.start, 4096));
+
+	test.backings[0].base += 4096;
+	denied(&test);
+	test.backings[0].base = (uintptr_t)ram;
+	test.policy.allocation = alias.allocation;
+	denied(&test);
+	test.policy.allocation = NULL;
+	denied(&test);
+}
+
+static void waits_for_dma_before_binding(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_frame_table_t frames = {0};
+	ipm_memory_policy_t alias = test.policy;
+	alias.allocation = NULL;
+	alias.backing_count = 2;
+	const ipm_frame_plan_t plan = {{3, 1}, 2, IpmDmaWrite, {{19, 1}, 4095, 2}};
+	ipm_frame_ticket_t ticket;
+	Assert(ipm_frame_reserve(&frames, &alias, &plan, 1, &ticket));
+	Assert(ipm_frame_close(&frames, ticket));
+	const uint64_t first = (uintptr_t)ram >> 12;
+	ipm_frame_stop_t stop = {ticket, IpmDmaWrite, first + 2, first + 3, false, true, true};
+	Assert(!ipm_frame_release(&frames, &stop));
+	Assert(!ipm_frame_bind(&frames, &alias, &test.objects[1], ram + 4096, 8192));
+
+	stop.drained = true;
+	Assert(ipm_frame_release(&frames, &stop));
+	Assert(ipm_frame_bind(&frames, &alias, &test.objects[1], ram + 4096, 8192));
+	Assert(!ipm_frame_reserve(&frames, &alias, &plan, 1, &ticket));
+}
+
+static void changed_window_blocks_issue(void) {
+	struct fixture test;
+	setup(&test);
+	ram[12287] = 1;
+	denied(&test);
+	ram[12287] = 0;
 }
 
 static void checks_types_generations_and_holders(void) {
@@ -130,6 +207,47 @@ static void checks_claim_and_lineage(void) {
 	denied(&test);
 }
 
+static void resolves_exclusive_claims_before_charging(void) {
+	struct fixture test;
+	setup(&test);
+	test.policy.backing_count = 2;
+	test.objects[6] = (ipm_memory_object_t){
+		{9, 1}, 1, IpmMemoryRegion, IpmActive,
+		{.region = {{{19, 1}, 0, 4096}, {4, 1}, true}}};
+
+	/* 要求範囲外でも、元の割当の後半が別名と重なる。 */
+	denied(&test);
+	test.objects[6].state = IpmRetiring;
+	denied(&test);
+	test.objects[6].value.region.claim.start = 4096;
+	test.policy.backing_count = 1;
+	denied(&test);
+	test.policy.backing_count = 2;
+	test.backings[1].resource.generation++;
+	denied(&test);
+	test.backings[1].resource.generation--;
+	test.backings[1].base = UINT64_MAX - 4095;
+	denied(&test);
+
+	/* 隣り合う半開区間は競合しない。 */
+	test.backings[1].base = (uintptr_t)(ram + 8192);
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(test.issued == 1);
+}
+
+static void rejects_ambiguous_backing_registrations(void) {
+	struct fixture test;
+	setup(&test);
+	test.policy.backing_count = 0;
+	denied(&test);
+	test.policy.backing_count = 2;
+	test.backings[1] = test.backings[0];
+	denied(&test);
+	test.policy.backing_count = 1;
+	test.backings[0].size = 8192;
+	denied(&test);
+}
+
 static void checks_canonical_arguments(void) {
 	struct fixture test;
 	setup(&test);
@@ -154,17 +272,159 @@ static void shares_ancestor_budget_across_siblings(void) {
 	struct fixture test;
 	setup(&test);
 	test.result = (ipm_ea01_result_t){
-		IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonConflict};
-	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01NotIssued);
-	Assert(test.objects[4].value.capability.remaining == 1);
-
-	test.result = (ipm_ea01_result_t){
 		IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
 	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01IssuedUnknown);
 	ipm_ea01_submit_t sibling = request;
 	sibling.authority.id = 9;
 	Assert(ipm_memory_issue(&test.policy, &sibling).reason == IpmEa01ReasonDenied);
-	Assert(test.issued == 2 && test.objects[4].value.capability.remaining == 0);
+	Assert(test.issued == 1 && test.objects[4].value.capability.remaining == 0);
+}
+
+static void accepted_plan_survives_adapter_refusal(void) {
+	struct fixture test;
+	setup(&test);
+	test.result = (ipm_ea01_result_t){
+		IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonConflict};
+	const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &request);
+	Assert(result.phase == IpmEa01Completed && result.outcome == IpmEa01OutcomeFailure);
+	Assert(result.reason == IpmEa01ReasonConflict && test.objects[4].value.capability.remaining == 0);
+
+	uint8_t saved[sizeof(test.policy.plan)];
+	memcpy(saved, test.policy.plan, sizeof(saved));
+	const size_t length = test.policy.plan_size;
+	Assert(length != 0 && test.issued == 1);
+
+	/* 残回数だけが変わっても、確定済みの予約は再利用しない。 */
+	test.objects[4].value.capability.remaining = 1;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01NotIssued);
+	Assert(test.issued == 1 && test.objects[4].value.capability.remaining == 1);
+	Assert(test.policy.plan_size == length && memcmp(saved, test.policy.plan, length) == 0);
+}
+
+static void invalid_refusal_cannot_restore_a_budget(void) {
+	struct fixture test;
+	setup(&test);
+	test.result = (ipm_ea01_result_t){
+		IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonKeyConflict};
+
+	const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &request);
+	Assert(result.phase == IpmEa01IssuedUnknown);
+	Assert(result.reason == IpmEa01ReasonResultUnavailable);
+	Assert(test.objects[4].value.capability.remaining == 0);
+
+	ipm_ea01_submit_t sibling = request;
+	sibling.authority.id = 9;
+	Assert(ipm_memory_issue(&test.policy, &sibling).reason == IpmEa01ReasonDenied);
+	Assert(test.issued == 1);
+}
+
+static void reserves_the_entire_lineage_or_nothing(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_capability_t *child = &test.objects[5].value.capability;
+	child->limited = true;
+	child->remaining = 2;
+	test.objects[4].value.capability.remaining = 0;
+	Assert(ipm_memory_issue(&test.policy, &request).reason == IpmEa01ReasonDenied);
+	Assert(child->remaining == 2 && test.issued == 0);
+
+	test.objects[4].value.capability.remaining = 1;
+	ipm_memory_permit_t incomplete = permit;
+	incomplete.reservation.generation = 0;
+	test.policy.permit = &incomplete;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01NotIssued);
+	Assert(child->remaining == 2 && test.objects[4].value.capability.remaining == 1);
+	Assert(!test.policy.plan_size && !test.issued);
+
+	test.policy.permit = &permit;
+	test.result = (ipm_ea01_result_t){
+		IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(child->remaining == 1 && test.objects[4].value.capability.remaining == 0);
+}
+
+static void publication_capacity_precedes_charging(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_gate_t dependencies[sizeof(gates) / sizeof(gates[0])];
+	memcpy(dependencies, gates, sizeof(gates));
+	ipm_memory_permit_t candidate = permit;
+	candidate.gates = dependencies;
+	test.policy.permit = &candidate;
+	ipm_memory_capability_t *parent = &test.objects[4].value.capability;
+	ipm_memory_capability_t *child = &test.objects[5].value.capability;
+	child->limited = true;
+	child->remaining = 1;
+
+	/* 計画単体の長さは同じでも、依存先の世代を含む射影は枠に収まらない。 */
+	for (size_t i = 0; i < candidate.count; i++) dependencies[i].ref.generation = UINT64_MAX;
+	Assert(ipm_memory_issue(&test.policy, &request).reason == IpmEa01ReasonResourceLimit);
+	Assert(!test.issued && !test.policy.plan_size && parent->remaining == 1 && child->remaining == 1);
+
+	memcpy(dependencies, gates, sizeof(gates));
+	dependencies[candidate.count - 1].ref.generation = 0;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01NotIssued);
+	Assert(!test.issued && !test.policy.plan_size && parent->remaining == 1 && child->remaining == 1);
+	Assert(!ipm_memory_revoke(&test.policy, test.objects[4].ref));
+	Assert(parent->closing && !parent->mask);
+	Assert(ipm_memory_revoke(&test.policy, test.objects[4].ref));
+	Assert(!parent->closing && test.closes == 2 && !test.issued);
+}
+
+static void maximum_dependencies_preserve_the_stop_path(void) {
+	struct fixture test;
+	setup(&test);
+
+	/* 主体、領域、アドレス空間、委任元に続けて最大深度の権限を並べる。 */
+	ipm_memory_object_t objects[4 + IpmMemoryMaxLineage];
+	memcpy(objects, test.objects, 4 * sizeof(*objects));
+	ipm_memory_gate_t dependencies[6 + IpmMemoryMaxLineage];
+	dependencies[0] = gates[0];
+	dependencies[1] = gates[1];
+	for (size_t i = 0; i < IpmMemoryMaxLineage; i++) {
+		ipm_memory_object_t *object = &objects[4 + i];
+		*object = test.objects[4];
+		object->ref.id = 5 + i;
+		if (i) object->value.capability.parent = objects[3 + i].ref;
+		dependencies[2 + i] = (ipm_memory_gate_t){{13 + i, 1}, 2};
+	}
+	for (size_t i = 0; i < 4; i++)
+		dependencies[2 + IpmMemoryMaxLineage + i] =
+			(ipm_memory_gate_t){{13 + IpmMemoryMaxLineage + i, 1}, (uint8_t)(3 + i)};
+
+	ipm_memory_object_t *leaf = &objects[3 + IpmMemoryMaxLineage];
+	leaf->value.capability.holder = request.principal;
+	ipm_ea01_submit_t submit = request;
+	submit.authority = leaf->ref;
+	ipm_memory_permit_t candidate = permit;
+	candidate.gates = dependencies;
+	candidate.count = sizeof(dependencies) / sizeof(dependencies[0]);
+	test.policy.permit = &candidate;
+	test.policy.objects = objects;
+	test.policy.count = sizeof(objects) / sizeof(objects[0]);
+
+	Assert(ipm_memory_certify(&test.policy));
+	Assert(ipm_memory_issue(&test.policy, &submit).reason == IpmEa01ReasonResourceLimit);
+	Assert(!test.issued && !test.policy.plan_size);
+	for (size_t i = 4; i < test.policy.count; i++)
+		Assert(objects[i].value.capability.remaining == 1);
+	Assert(!ipm_memory_revoke(&test.policy, objects[4].ref));
+	Assert(ipm_memory_revoke(&test.policy, objects[4].ref));
+	Assert(test.closes == 2 && !objects[4].value.capability.mask);
+}
+
+static void publication_size_matches_encoding(void) {
+	struct fixture test;
+	setup(&test);
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	const uint8_t digest[32] = {0};
+	uint8_t bytes[IpmMemoryPublicationCapacity];
+	size_t size = ipm_memory_projection(&test.mapping, &permit, digest, bytes, sizeof(bytes));
+	Assert(size && size < sizeof(bytes));
+	const size_t available = sizeof(bytes) - size;
+	Assert(ipm_memory_publication_fits(&test.mapping, &permit, available));
+	Assert(!ipm_memory_publication_fits(&test.mapping, &permit, available + 1));
+	Assert(!ipm_memory_publication_fits(&test.mapping, &permit, SIZE_MAX));
 }
 
 static void ancestor_cutoff_precedes_reissue(void) {
@@ -218,13 +478,529 @@ static void cutoff_survives_lost_reply_and_retirement(void) {
 	Assert(test.closes == 3);
 }
 
+static void registry_tracks_live_relations(void) {
+	struct fixture test;
+	setup(&test);
+	Assert(ipm_memory_certify(&test.policy));
+	ipm_memory_object_t *child = &test.objects[5];
+	child->value.capability.holder.id = 4;
+	Assert(ipm_memory_certify(&test.policy));
+
+	test.objects[3].state = IpmRetiring;
+	Assert(!ipm_memory_certify(&test.policy));
+	denied(&test);
+	test.objects[3].state = IpmActive;
+	test.objects[6].value.capability.parent = test.objects[6].ref;
+	Assert(!ipm_memory_certify(&test.policy));
+
+	/* 別の対象に循環があっても、固定の停止経路は利用できる。 */
+	Assert(!ipm_memory_revoke(&test.policy, test.objects[4].ref));
+	Assert(test.closes == 1 && test.policy.registry.rule == NULL);
+	Assert(ipm_memory_revoke(&test.policy, test.objects[4].ref));
+	Assert(test.closes == 2 && test.objects[4].value.capability.mask == 0);
+}
+
+static void parent_range_cannot_reopen_a_child(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_object_t *parent = &test.objects[4];
+	const ipm_memory_range_t original = parent->value.capability.range;
+	const ipm_memory_range_t upper = {{17, 2}, 8192, 4096};
+	const ipm_memory_range_t lower = {{17, 2}, 4096, 4096};
+
+	Assert(!ipm_memory_narrow(&test.policy, parent->ref, upper));
+	Assert(parent->version == 4 && parent->value.capability.closing);
+	denied(&test);
+	Assert(ipm_memory_narrow(&test.policy, parent->ref, original));
+	Assert(parent->version == 4 && !parent->value.capability.closing);
+	denied(&test);
+
+	Assert(ipm_memory_narrow(&test.policy, parent->ref, lower));
+	Assert(parent->version == 5 && parent->value.capability.mask == 0);
+	Assert(ipm_memory_narrow(&test.policy, parent->ref, original));
+	Assert(parent->version == 5);
+	denied(&test);
+}
+
+static void child_can_use_the_surviving_intersection(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_object_t *parent = &test.objects[4];
+	test.objects[5].value.capability.range = parent->value.capability.range;
+	ipm_memory_range_t keep = {{17, 1}, 4096, 4096};
+
+	Assert(!ipm_memory_narrow(&test.policy, parent->ref, keep));
+	Assert(test.closes == 0 && parent->version == 3);
+	keep.resource.generation = 2;
+	Assert(!ipm_memory_narrow(&test.policy, parent->ref, keep));
+	denied(&test);
+	Assert(ipm_memory_narrow(&test.policy, parent->ref, keep));
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(parent->version == 4 && test.issued == 1);
+}
+
+static ipm_ea01_control_phase_t draining(void *context, ipm_ea01_ref_t target) {
+	const ipm_memory_policy_t *policy = context;
+	Assert(target.id == 5 && policy->objects[4].value.capability.mask == 0);
+	return IpmEa01ControlDraining;
+}
+
+static void send_request(ipm_ea01_scope_t *scope, uint16_t kind, uint64_t sequence,
+			 const uint8_t *payload, size_t size, uint8_t *reply) {
+	const ipm_ea01_source_t source = {{1, 1}, {1, 1}};
+	uint8_t frame[IpmFrameHeaderSize + 80];
+	ipm_write_frame_header(frame, '0', kind, (uint32_t)size, sequence);
+	memcpy(frame + IpmFrameHeaderSize, payload, size);
+	size_t n = ipm_ea01_receive(scope, source, frame, IpmFrameHeaderSize + size,
+				    reply, IpmEa01ReplyCapacity);
+	ipm_frame_header_t header;
+	Assert(ipm_decode_frame(IpmFrameEa01Reply, reply, n, &header) == IpmFrameOk);
+	Assert(header.sequence == sequence);
+}
+
+static void exercise_record(ipm_ea01_result_t expected, bool exhaust) {
+	struct fixture test;
+	setup(&test);
+	const bool accepted = expected.phase != IpmEa01NotIssued;
+	if (!accepted) test.policy.permit = NULL;
+	else test.result = expected;
+
+	ipm_ea01_record_t record = {0};
+	uint8_t envelope[80], reply[IpmEa01ReplyCapacity];
+	ipm_ea01_control_record_t control = {
+		.target = {5, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+	ipm_ea01_scope_t scope;
+	const ipm_ea01_scope_config_t config = {
+		.scope = {11, 1}, .owner = {1, 1}, .recipient = {1, 1},
+		.records = &record, .count = 1, .envelopes = envelope,
+		.envelope_capacity = sizeof(envelope), .issue = ipm_memory_issue,
+		.context = &test.policy,
+		.controls = {&control, 1, ipm_memory_revoke, draining, &test.policy}};
+	Assert(ipm_ea01_bind(&scope, &config));
+
+	const uint8_t prefix[] = {0x8a, 0x82, 11, 1, 7, 0, 0x60 + sizeof(operation) - 1};
+	const uint8_t refs[] = {1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1};
+	uint8_t submit[sizeof(prefix) + sizeof(operation) - 1 + sizeof(refs) + sizeof(arguments)];
+	memcpy(submit, prefix, sizeof(prefix));
+	memcpy(submit + sizeof(prefix), operation, sizeof(operation) - 1);
+	memcpy(submit + sizeof(submit) - sizeof(arguments) - sizeof(refs), refs, sizeof(refs));
+	memcpy(submit + sizeof(submit) - sizeof(arguments), arguments, sizeof(arguments));
+	send_request(&scope, IpmEa01Submit, 1, submit, sizeof(submit), reply);
+	Assert(test.issued == (unsigned)accepted && record.result.phase == expected.phase);
+	Assert(reply[32] == expected.phase && reply[33] == expected.outcome && reply[34] == expected.reason);
+
+	if (!exhaust) {
+		/* 予約不足が解消しても同じキーで受理をやり直さない。 */
+		test.policy.permit = &permit;
+		send_request(&scope, IpmEa01Submit, 2, submit, sizeof(submit), reply);
+		Assert(reply[32] == expected.phase && reply[33] == expected.outcome && reply[34] == expected.reason);
+		const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
+		send_request(&scope, IpmEa01Status, 3, status, sizeof(status), reply);
+		Assert(reply[32] == expected.phase && reply[33] == expected.outcome && reply[34] == expected.reason);
+		Assert(test.issued == (unsigned)accepted && (test.policy.plan_size != 0) == accepted);
+		Assert(test.objects[4].value.capability.remaining == (uint64_t)!accepted);
+		return;
+	}
+
+	/* 要求記録、祖先の予算、評価領域を同時に使い切る。 */
+	ipm_memory_object_t full[IpmInvariantCapacity + 1] = {0};
+	memcpy(full, test.objects, sizeof(test.objects));
+	test.policy.objects = full;
+	test.policy.count = IpmInvariantCapacity + 1;
+	Assert(!ipm_memory_certify(&test.policy));
+	submit[4]++;
+	send_request(&scope, IpmEa01Submit, 2, submit, sizeof(submit), reply);
+	Assert(reply[25] == 1 && record.serial == 7 && test.issued == 1);
+
+	const uint8_t stop[] = {0x81, 0x82, 5, 1};
+	send_request(&scope, IpmEa01ControlStop, 3, stop, sizeof(stop), reply);
+	Assert(reply[25] == 1 && !control.closed && full[4].value.capability.mask == 0);
+	send_request(&scope, IpmEa01ControlStop, 4, stop, sizeof(stop), reply);
+	Assert(control.closed && control.phase == IpmEa01ControlDraining);
+	Assert(test.closes == 2 && record.result.phase == IpmEa01IssuedUnknown);
+	Assert(!test.policy.registry.rule && full[4].value.capability.remaining == 0);
+}
+
+static void stop_survives_exhaustion(void) {
+	exercise_record((ipm_ea01_result_t){
+		IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable}, true);
+}
+
+static void mapping_replay_keeps_each_outcome(void) {
+	const ipm_ea01_result_t results[] = {
+		{IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonResourceLimit},
+		{IpmEa01InProgress, IpmEa01OutcomeNone, IpmEa01ReasonNone},
+		{IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone},
+		{IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure},
+		{IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable}};
+	for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++)
+		exercise_record(results[i], false);
+}
+
+static void fixed_registry_preserves_constraints(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_object_t original[7];
+	memcpy(original, test.objects, sizeof(original));
+	test.policy.registered = original;
+	test.policy.registered_count = 7;
+	Assert(ipm_memory_certify(&test.policy));
+
+	for (unsigned i = 0; i < 8; i++) {
+		ipm_memory_capability_t *child = &test.objects[5].value.capability;
+		switch (i) {
+		case 0: test.policy.count--; break;
+		case 1: test.objects[6].type = IpmPrincipal; break;
+		case 2: child->parent = (ipm_ea01_ref_t){0}; break;
+		case 3: child->holder.id = 4; break;
+		case 4: test.objects[2].value.space.length *= 2; break;
+		case 5: test.objects[4].value.capability.limited = false; break;
+		case 6: test.objects[4].value.capability.rights |= IpmMemoryWrite; break;
+		case 7: test.objects[1].value.region.claim.length *= 2; break;
+		}
+		Assert(!ipm_memory_certify(&test.policy));
+		denied(&test);
+		test.policy.count = 7;
+		memcpy(test.objects, original, sizeof(original));
+	}
+
+	test.objects[5] = original[6];
+	test.objects[6] = original[5];
+	Assert(ipm_memory_certify(&test.policy));
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(ipm_memory_certify(&test.policy));
+	Assert(!ipm_memory_revoke(&test.policy, original[4].ref));
+	Assert(ipm_memory_certify(&test.policy));
+	Assert(original[4].value.capability.remaining == 1);
+}
+
+/* 親は使用可能でも子の使い切りだけを拒否する規則。参照は識別子順で2件目。 */
+static bool check_budget_rule(ipm_boot_rules_t *rules, struct fixture *test, uint8_t failure) {
+	const uint8_t bytes[] = {
+		0x81, 14, 0x82, 16, 15, 7, 0x91,
+		0x82, 2, 0, 0x83, 1, 12, 1, 0x83, 0x18, 0x34, 11, 0x81, 15,
+		0x82, 3, 1, 0x81, 7,
+		0x82, 2, 0, 0x82, 2, 1, 0x83, 0x18, 0x34, 13, 0x81, 15,
+		0x82, 3, 2, 0x81, 7,
+		0x82, 2, 2, 0x83, 9, 15, 1, 0x82, 0x18, 0x31, 15,
+		0x83, 1, 7, failure, 0x81, 0x18, 0x33,
+		0x83, 1, 7, 0, 0x81, 0x18, 0x33,
+	};
+	const ipm_boot_types_t types = {
+		.kind = {[15] = IpmCapability}, .reference = {[15] = 16},
+		.is_reference = {[16] = true}, .has_exhausted = {[15] = true},
+	};
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_function_t function;
+	rules->code.count = 0;
+	if (!ipm_memory_certify(&test->policy) || !ipm_boot_declare(&reader, &function) ||
+	    ipm_cbor_finish(&reader) != IpmCborOk ||
+	    !ipm_boot_verify_typed(&function, 1, &rules->code, &types)) return false;
+
+	rules->initial = test->policy.registry;
+	rules->count = 1;
+	rules->rules[0] = function.entry;
+	rules->reads[0] = function.reads;
+	test->policy.rules = rules;
+	return ipm_boot_evaluate(function.entry, 1000, &rules->initial) == IpmPolicyPass;
+}
+
+static void candidate_failure_preserves_both_budgets(void) {
+	const ipm_ea01_reason_t reasons[] = {
+		IpmEa01ReasonDenied, IpmEa01ReasonEvaluationError, IpmEa01ReasonEvaluationLimit};
+	ipm_boot_rules_t rules = {0};
+	for (uint8_t failure = 1; failure <= 3; failure++) {
+		struct fixture test;
+		setup(&test);
+		ipm_memory_capability_t *child = &test.objects[5].value.capability;
+		ipm_memory_capability_t *parent = &test.objects[4].value.capability;
+		child->limited = true;
+		child->remaining = 1;
+		if (!check_budget_rule(&rules, &test, failure)) {
+			Assert(false);
+			return;
+		}
+
+		const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &request);
+		Assert(result.reason == reasons[failure - 1] && result.phase == IpmEa01NotIssued);
+		Assert(!test.issued && parent->remaining == 1 && child->remaining == 1);
+		Assert(!test.policy.registry.facts[4].exhausted && !test.policy.registry.facts[5].exhausted);
+		Assert(!ipm_memory_revoke(&test.policy, test.objects[4].ref));
+		Assert(test.closes == 1 && parent->mask == 0 && !test.policy.registry.rule);
+	}
+}
+
+static void permits_exhausting_only_the_parent(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_boot_rules_t rules = {0};
+	ipm_memory_capability_t *child = &test.objects[5].value.capability;
+	child->limited = true;
+	child->remaining = 2;
+	if (!check_budget_rule(&rules, &test, IpmPolicyReject)) {
+		Assert(false);
+		return;
+	}
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(test.issued == 1 && child->remaining == 1);
+	Assert(!test.policy.registry.rule);
+	Assert(ipm_memory_certify(&test.policy));
+	Assert(test.policy.registry.facts[4].exhausted && !test.policy.registry.facts[5].exhausted);
+}
+
+static void failed_registry_closes_the_fixed_gate(void) {
+	struct fixture test;
+	setup(&test);
+	test.policy.fallback = test.objects[4].ref;
+	Assert(ipm_memory_certify(&test.policy));
+
+	/* 索引の重複と停止応答の消失が重なっても、観測した値を保持する。 */
+	const ipm_ea01_ref_t original = test.objects[4].ref;
+	test.objects[4].ref = test.objects[5].ref;
+	denied(&test);
+	Assert(test.objects[4].ref.id == 8 && !test.policy.registry.rule);
+	Assert(test.policy.quarantined && !test.policy.gate_closed && test.closes == 1);
+
+	/* 値の復元や停止完了は再開許可にならない。 */
+	test.objects[4].ref = original;
+	denied(&test);
+	Assert(test.policy.gate_closed && test.closes == 2);
+	denied(&test);
+	Assert(!test.policy.registry.rule && test.closes == 2);
+}
+
+static void invalid_authority_does_not_stop_the_gate(void) {
+	struct fixture test;
+	setup(&test);
+	test.policy.fallback = test.objects[4].ref;
+	ipm_ea01_submit_t invalid = request;
+	invalid.authority.generation++;
+	Assert(ipm_memory_issue(&test.policy, &invalid).reason == IpmEa01ReasonDenied);
+	Assert(!test.policy.quarantined && !test.closes);
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(test.issued == 1);
+}
+
+static void recovery_tracks_each_debit_by_identity(void) {
+	struct fixture test;
+	setup(&test);
+	test.expected_remaining = 1;
+	test.objects[4].value.capability.remaining = 2;
+	test.objects[5].value.capability.limited = true;
+	test.objects[5].value.capability.remaining = 3;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(test.objects[5].value.capability.remaining == 2);
+
+	/* 証票を破棄し、親子の格納順を交換しても、それぞれの消費は残る。 */
+	ipm_memory_object_t parent = test.objects[4];
+	test.objects[4] = test.objects[5];
+	test.objects[5] = parent;
+	Assert(ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	test.objects[4].value.capability.remaining++;
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(test.issued == 1 && !test.policy.registry.rule);
+}
+
+static void recovery_rejects_restored_grants(void) {
+	for (unsigned i = 0; i < 6; i++) {
+		struct fixture test;
+		setup(&test);
+		ipm_memory_object_t registered[7];
+		test.objects[4].value.capability.remaining = i ? 2 : 1;
+		test.expected_remaining = i ? 1 : 0;
+		memcpy(registered, test.objects, sizeof(registered));
+		test.policy.registered = registered;
+		test.policy.registered_count = 7;
+		test.policy.fallback = registered[4].ref;
+		Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+		Assert(ipm_memory_certify(&test.policy));
+
+		/* 消費前の値、縮小前の権限、別の保有者、古い世代は受理しない。 */
+		ipm_memory_object_t *parent = &test.objects[4];
+		switch (i) {
+		case 0: case 1:
+			parent->value.capability.remaining++;
+			break;
+		case 2:
+			Assert(!ipm_memory_revoke(&test.policy, parent->ref));
+			parent->value.capability.mask = UINT64_MAX;
+			parent->value.capability.closing = false;
+			break;
+		case 3:
+			parent->value.capability.holder = request.principal;
+			break;
+		case 4:
+			parent->ref.generation++;
+			break;
+		case 5:
+			Assert(!ipm_memory_narrow(&test.policy, parent->ref, test.mapping.extent));
+			parent->value.capability.narrowed = false;
+			break;
+		}
+
+		Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+		Assert(test.policy.quarantined && !test.policy.registry.rule && test.issued == 1);
+		Assert(!ipm_memory_certify(&test.policy));
+		Assert(test.policy.gate_closed && test.closes == 2);
+		Assert(test.policy.plan_size && registered[4].value.capability.mask == UINT64_MAX);
+	}
+}
+
+static void recovery_rechecks_the_consumed_authority(void) {
+	struct fixture test;
+	setup(&test);
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(test.issued == 1 && !test.policy.registry.rule);
+	Assert(test.objects[4].value.capability.remaining == 0);
+}
+
+static void recovery_keeps_the_original_frames(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_capability_t *parent = &test.objects[4].value.capability;
+	parent->remaining = 2;
+	test.expected_remaining = 1;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+
+	/* 同じ資源名でも実体が移動した場合は復旧できない。 */
+	test.backings[0].base += 4096;
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	test.backings[0].base = (uintptr_t)ram;
+	test.objects[1].version++;
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(parent->remaining == 1 && test.issued == 1 && !test.policy.registry.rule);
+}
+
+static void recovery_rejects_a_replaced_parent(void) {
+	struct fixture test;
+	setup(&test);
+	test.objects[4].value.capability.limited = false;
+	test.objects[4].value.capability.remaining = 0;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+
+	test.objects[4].version++;
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(test.issued == 1 && !test.policy.registry.rule);
+}
+
+static void recovery_evaluates_all_rules_before_spending(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_boot_rules_t rules = {0};
+	test.objects[4].value.capability.limited = false;
+	test.objects[4].value.capability.remaining = 0;
+	ipm_memory_capability_t *child = &test.objects[5].value.capability;
+	child->limited = true;
+	child->remaining = 2;
+
+	Assert(check_budget_rule(&rules, &test, IpmPolicyReject));
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(child->remaining == 1);
+
+	/* 依存索引を失っていても、最後の一回を保護する署名規則を検査する。 */
+	rules.reads[0] = 0;
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(child->remaining == 1 && test.issued == 1 && !test.policy.registry.rule);
+}
+
+static void recovery_does_not_reuse_initial_proofs(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_boot_rules_t rules = {0};
+	Assert(check_budget_rule(&rules, &test, IpmPolicyReject));
+	ipm_certificates_t current = rules.initial;
+	Assert(ipm_boot_check_resume(&rules, &current, &current) == IpmPolicyPass);
+
+	/* 消費前に不変条件が破れていれば、候補が健全でも再開できない。 */
+	current.facts[5].exhausted = true;
+	Assert(ipm_boot_check_resume(&rules, &current, &rules.initial) == IpmPolicyReject);
+
+	/* 起動時と同一の値でも、検証できない規則や資源制約を省略しない。 */
+	rules.resource_count = 1;
+	Assert(ipm_boot_check_resume(&rules, &rules.initial, &rules.initial) == IpmPolicyInvalid);
+	rules.resource_count = 0;
+	rules.rules[0] = NULL;
+	Assert(ipm_boot_check_resume(&rules, &rules.initial, &rules.initial) == IpmPolicyInvalid);
+}
+
+static void refuses_timed_cpu_before_reserving(void) {
+	const ipm_eap1_deadline_t deadline = {.clock_epoch = 1, .expires_at = UINT64_MAX};
+	ipm_memory_permit_t timed = permit;
+	timed.deadline = &deadline;
+	struct fixture test;
+	for (size_t i = 4; i <= 6; i++) {
+		setup(&test);
+		if (i == 6) test.policy.permit = &timed;
+		else test.objects[i].value.capability.deadline = &deadline;
+
+		const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &request);
+		Assert(result.phase == IpmEa01NotIssued && result.reason == IpmEa01ReasonUnsupported);
+		Assert(test.objects[4].value.capability.remaining == 1);
+		Assert(!test.policy.plan_size && !test.issued && !test.closes);
+	}
+
+	setup(&test);
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	uint8_t bytes[256], digest[32] = {0};
+	Assert(!ipm_memory_plan(&test.mapping, &timed, bytes, sizeof(bytes)));
+	Assert(!ipm_memory_projection(&test.mapping, &timed, digest, bytes, sizeof(bytes)));
+}
+
+static void cannot_drop_a_registered_deadline(void) {
+	struct fixture test;
+	setup(&test);
+	const ipm_eap1_deadline_t deadline = {.clock_epoch = 1, .expires_at = 100};
+	ipm_memory_object_t original[7];
+	test.objects[4].value.capability.deadline = &deadline;
+	memcpy(original, test.objects, sizeof(original));
+	test.policy.registered = original;
+	test.policy.registered_count = 7;
+	Assert(ipm_memory_certify(&test.policy));
+	test.objects[4].value.capability.deadline = NULL;
+	denied(&test);
+	Assert(!test.policy.registry.rule);
+}
+
 int main(void) {
+	RunTest(refuses_timed_cpu_before_reserving);
+	RunTest(cannot_drop_a_registered_deadline);
+	RunTest(recovery_does_not_reuse_initial_proofs);
+	RunTest(recovery_evaluates_all_rules_before_spending);
+	RunTest(recovery_rejects_a_replaced_parent);
+	RunTest(recovery_keeps_the_original_frames);
+	RunTest(recovery_rechecks_the_consumed_authority);
+	RunTest(recovery_tracks_each_debit_by_identity);
+	RunTest(recovery_rejects_restored_grants);
+	RunTest(failed_registry_closes_the_fixed_gate);
+	RunTest(invalid_authority_does_not_stop_the_gate);
+	RunTest(candidate_failure_preserves_both_budgets);
+	RunTest(permits_exhausting_only_the_parent);
+	RunTest(fixed_registry_preserves_constraints);
+	RunTest(stop_survives_exhaustion);
+	RunTest(mapping_replay_keeps_each_outcome);
+	RunTest(changed_window_blocks_issue);
 	RunTest(checks_types_generations_and_holders);
 	RunTest(checks_claim_and_lineage);
+	RunTest(binds_the_full_window_until_shutdown);
+	RunTest(waits_for_dma_before_binding);
+	RunTest(resolves_exclusive_claims_before_charging);
+	RunTest(rejects_ambiguous_backing_registrations);
 	RunTest(checks_canonical_arguments);
 	RunTest(shares_ancestor_budget_across_siblings);
+	RunTest(accepted_plan_survives_adapter_refusal);
+	RunTest(invalid_refusal_cannot_restore_a_budget);
+	RunTest(reserves_the_entire_lineage_or_nothing);
+	RunTest(publication_capacity_precedes_charging);
+	RunTest(maximum_dependencies_preserve_the_stop_path);
+	RunTest(publication_size_matches_encoding);
 	RunTest(ancestor_cutoff_precedes_reissue);
 	RunTest(exhausted_version_still_allows_cutoff);
 	RunTest(cutoff_survives_lost_reply_and_retirement);
+	RunTest(registry_tracks_live_relations);
+	RunTest(parent_range_cannot_reopen_a_child);
+	RunTest(child_can_use_the_surviving_intersection);
 	return ipm_test_end();
 }

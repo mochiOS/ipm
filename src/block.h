@@ -9,6 +9,7 @@
 #include <stdbool.h>
 
 #include "device.h"
+#include "code_source.h"
 #include "ipm_endian.h"
 #include "platform.h"
 
@@ -40,13 +41,74 @@ static bool quarantine_device(const ipm_device_lease_t *lease) {
 	       ipm_device_quarantine(&devices, group, sequence);
 }
 
+static bool code_owner(uint32_t domain) {
+	for (size_t i = 0; i < isolated.count; i++) {
+		const ipm_device_lease_t *lease = isolated.leases[i];
+		if (lease->phase == IpmDeviceIssued && lease->contract.driver.id == domain &&
+		    lease->contract.driver.generation == 1)
+			return true;
+	}
+	return false;
+}
+
+static bool check_code_member(uint32_t index, uint32_t count, uint64_t *previous,
+			      const uint8_t *rule, size_t size) {
+	uint8_t original[4096], candidate[4096];
+	if (call(CodeFetch, 0, index) != 16 || ipm_read_le32(page + 12) != count)
+		return false;
+
+	ipm_code_page_t target = {
+		.domain = ipm_read_le32(page), .guest_page = ipm_read_le64(page + 4),
+		.candidate = candidate};
+	if (target.guest_page <= *previous || !code_owner(target.domain) ||
+	    !ipm_code_source(&target, original))
+		return false;
+
+	if (call(CodeFetch, 1, index) != sizeof(candidate)) return false;
+	memcpy(candidate, page, sizeof(candidate));
+	*previous = target.guest_page;
+	return ipm_code_matches(&target, rule, size);
+}
+
+static bool check_driver_code(void) {
+	uint8_t rules[4096];
+	uint64_t size = call(CodeFetch, 2, 0);
+	if (size < 166 || size > sizeof(rules) || call(VerifyCodeRule, size, 0) != size - 64)
+		return false;
+
+	/* 署名された全体を制御ページから退避し、順序と件数も照合する。 */
+	size -= 64;
+	memcpy(rules, page, size);
+	uint64_t previous = 0;
+	if (!memcmp(rules, "mBoot-CodeRule-1", 16))
+		return check_code_member(0, 1, &previous, rules, size);
+	if (memcmp(rules, "mBoot-CodeList-1", 16)) return false;
+
+	uint32_t count = ipm_read_le32(rules + 16);
+	if (count < 2 || count > 31) return false;
+	size_t cursor = 20;
+	for (uint32_t i = 0; i < count; i++) {
+		if (size - cursor < 4) return false;
+		size_t length = ipm_read_le32(rules + cursor);
+		cursor += 4;
+		if (length > size - cursor ||
+		    !check_code_member(i, count, &previous, rules + cursor, length))
+			return false;
+		cursor += length;
+	}
+	return cursor == size;
+}
+
 static bool accept_devices(void) {
 	if (!bind_devices()) return false;
 
-	/* With no mailboxes mBoot parks IPM in Ready. Only the host can
-	 * resume it with the sequence whose DMA and mappings it revoked. */
+	/* 専用 VM の初回コード申請か、DMA 回収後の機器隔離通知だけで再開する。 */
 	uint64_t result = call(Ready, 0, 0);
 	if (!isolated.count) return result == 0;
+	if (result == CodeSubmit) {
+		bool approved = check_driver_code();
+		result = call(CodeDecide, approved ? 1 : 0, 0);
+	}
 
 	for (size_t i = 0; i < isolated.count; ++i) {
 		const ipm_device_lease_t *lease = isolated.leases[i];

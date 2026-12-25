@@ -1,0 +1,164 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "network.h"
+#include "clock_page.h"
+#include "ea01_pending.h"
+#include "ea01_ref.h"
+
+#include <string.h>
+
+static const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+
+static bool bound(const ipm_network_t *net) {
+	if (!net || !net->scope || !net->authorize || !net->handoff ||
+	    !valid_ref(net->endpoint) || !valid_ref(net->adapter) || !net->port ||
+	    !net->address[0] || net->address[0] >= 224)
+		return false;
+
+	const ipm_ea01_scope_config_t *config = &net->scope->config;
+	const ipm_ea01_controls_t *controls = &config->controls;
+	return config->context == net && config->issue == ipm_network_issue &&
+	       controls->count == 1 && controls->records && controls->context == net &&
+	       controls->close == ipm_network_close && controls->observe == ipm_network_stop_status &&
+	       same_ref(controls->records[0].target, net->endpoint);
+}
+
+static bool prepare(const ipm_network_t *net, const ipm_ea01_submit_t *submit, ipm_send_ticket_t *ticket) {
+	ipm_cbor_reader_t reader = {submit->arguments.data, submit->arguments.len, 0};
+	uint64_t count;
+	if (ipm_cbor_read_array(&reader, &count) != IpmCborOk || count != 4 ||
+	    !read_ref(&reader, &ticket->endpoint) || !same_ref(ticket->endpoint, net->endpoint) ||
+	    !read_ref(&reader, &ticket->buffer) || !same_ref(ticket->buffer, net->buffer) ||
+	    ipm_cbor_read_uint(&reader, &ticket->offset) != IpmCborOk ||
+	    ipm_cbor_read_uint(&reader, &ticket->length) != IpmCborOk || ipm_cbor_finish(&reader) != IpmCborOk)
+		return false;
+	if (!net->packets || !net->version || !net->input.data || !ticket->length ||
+	    ticket->length > net->bytes || ticket->length > IpmDatagramLimit ||
+	    ticket->length > net->input.len || ticket->offset > net->input.len - ticket->length)
+		return false;
+
+	ticket->adapter = net->adapter;
+	ticket->scope = net->scope->config.scope;
+	ticket->principal = submit->principal;
+	ticket->serial = submit->serial;
+	ticket->version = net->version;
+	ticket->protocol = IpmUdp;
+	ticket->port = net->port;
+	memcpy(ticket->address, net->address, sizeof(ticket->address));
+	return true;
+}
+
+static bool same_route(const ipm_network_t *net, const ipm_send_ticket_t *ticket) {
+	return same_ref(net->adapter, ticket->adapter) && same_ref(net->endpoint, ticket->endpoint) &&
+	       net->port == ticket->port && !memcmp(net->address, ticket->address, sizeof(net->address));
+}
+
+/* 成功が意味するのはアダプターへの引き渡しだけで、相手先への到達は保証しない。 */
+static ipm_ea01_result_t finish(ipm_network_t *net, ipm_network_result_t result) {
+	if (result != IpmNetworkAccepted && result != IpmNetworkRefused)
+		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+
+	/* 旧経路への引き渡し結果だけを確定し、新しい経路へ権限を持ち越さない。 */
+	if (!same_route(net, &net->ticket)) net->closed = true;
+	net->uncertain = false;
+	if (result == IpmNetworkAccepted)
+		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
+}
+
+static ipm_ea01_result_t close_endpoint(ipm_network_t *net, const ipm_ea01_submit_t *submit) {
+	ipm_cbor_reader_t reader = {submit->arguments.data, submit->arguments.len, 0};
+	ipm_ea01_ref_t endpoint;
+	uint64_t count;
+	if (net->closed || !net->authorize_close || ipm_cbor_read_array(&reader, &count) != IpmCborOk || count != 1 ||
+	    !read_ref(&reader, &endpoint) || !same_ref(endpoint, net->endpoint) ||
+	    ipm_cbor_finish(&reader) != IpmCborOk)
+		return denied;
+
+	ipm_ea01_control_record_t *control = net->scope->config.controls.records;
+	const ipm_ea01_ref_t scope = net->scope->config.scope;
+	if (!net->authorize_close(net->context, submit, endpoint) || !bound(net) ||
+	    !same_ref(scope, net->scope->config.scope) || !same_ref(submit->principal, net->scope->config.owner) ||
+	    control != net->scope->config.controls.records || control->closed || !ipm_time_permits(net->close_limit) ||
+	    !ipm_network_close(net, endpoint))
+		return denied;
+
+	/* 閉鎖の確定と旧送信の停止確認は別。応答待ちの記録は元の要求に残す。 */
+	control->closed = true;
+	control->phase = ipm_network_stop_status(net, endpoint);
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
+ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *submit) {
+	ipm_network_t *net = context;
+	static const char close_name[] = "::ea::core::network_close";
+	static const char send_name[] = "::ea::core::network_send";
+	if (!bound(net) || !submit || !submit->serial || submit->version != 1 ||
+	    !submit->arguments.data || !submit->operation.data ||
+	    !same_ref(submit->principal, net->scope->config.owner) || !ipm_ea01_pending(net->scope, submit))
+		return denied;
+
+	const ipm_cbor_span_t name = submit->operation;
+	if (name.len == sizeof(close_name) - 1 && !memcmp(name.data, close_name, name.len))
+		return close_endpoint(net, submit);
+
+	ipm_send_ticket_t ticket = {0};
+	if (name.len != sizeof(send_name) - 1 || memcmp(name.data, send_name, name.len) ||
+	    net->closed || net->uncertain || net->scope->config.controls.records[0].closed ||
+	    !prepare(net, submit, &ticket))
+		return denied;
+
+	memcpy(net->snapshot, net->input.data + ticket.offset, (size_t)ticket.length);
+	if (!net->authorize(net->context, submit, &ticket) || !bound(net) || net->closed || net->uncertain ||
+	    net->scope->config.controls.records[0].closed || !same_route(net, &ticket) ||
+	    !same_ref(ticket.scope, net->scope->config.scope) || !same_ref(ticket.principal, net->scope->config.owner) ||
+	    !net->packets || net->bytes < ticket.length || !ipm_time_permits(net->limit))
+		return denied;
+
+	/* 引き渡しの直前に両方の上限を消費する。応答喪失でも返却しない。 */
+	net->packets--;
+	net->bytes -= ticket.length;
+	net->ticket = ticket;
+	net->request = *submit;
+	net->uncertain = true;
+	return finish(net, net->handoff(net->context, &net->ticket, net->snapshot));
+}
+
+static bool same_packet(const ipm_send_ticket_t *a, const ipm_send_ticket_t *b) {
+	return same_ref(a->scope, b->scope) && same_ref(a->principal, b->principal) &&
+	       same_ref(a->endpoint, b->endpoint) && same_ref(a->buffer, b->buffer) &&
+	       same_ref(a->adapter, b->adapter) && a->serial == b->serial && a->version == b->version &&
+	       a->offset == b->offset && a->length == b->length &&
+	       a->protocol == b->protocol && a->port == b->port &&
+	       !memcmp(a->address, b->address, sizeof(a->address));
+}
+
+bool ipm_network_observe(ipm_network_t *net, ipm_ea01_ref_t sender,
+			 const ipm_send_ticket_t *ticket, ipm_network_result_t result) {
+	if (!bound(net) || !net->uncertain || !ticket || !same_ref(sender, net->ticket.adapter) ||
+	    !same_packet(ticket, &net->ticket) || !same_ref(ticket->principal, net->scope->config.owner) ||
+	    !same_ref(ticket->scope, net->scope->config.scope) ||
+	    (result != IpmNetworkAccepted && result != IpmNetworkRefused))
+		return false;
+
+	ipm_ea01_record_t *record = ipm_ea01_pending(net->scope, &net->request);
+	if (!record || record->result.phase != IpmEa01IssuedUnknown) return false;
+	record->result = finish(net, result);
+	return true;
+}
+
+bool ipm_network_close(void *context, ipm_ea01_ref_t endpoint) {
+	ipm_network_t *net = context;
+	if (!net || !same_ref(net->endpoint, endpoint)) return false;
+	net->closed = true;
+	return true;
+}
+
+ipm_ea01_control_phase_t ipm_network_stop_status(void *context, ipm_ea01_ref_t endpoint) {
+	const ipm_network_t *net = context;
+	if (!net || !net->closed || !same_ref(net->endpoint, endpoint)) return IpmEa01ControlBlocked;
+	return net->uncertain ? IpmEa01ControlDraining : IpmEa01ControlStopped;
+}

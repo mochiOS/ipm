@@ -1,0 +1,62 @@
+#include <effect.idl>
+
+module ipm {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Capability {
+        uint64 state;
+    };
+
+    struct Request {
+        uint64 minimum;
+        boolean enabled;
+    };
+
+    struct Stats {
+        uint64 amount;
+        int16 delta;
+        boolean high;
+    };
+
+    typedef uint64 Tags[2];
+
+    struct Report {
+        boolean enabled;
+        Stats stats;
+        Tags tags;
+    };
+
+    interface Queries {
+        @ea::query
+        @ea::return_budget(deliveries = 1, bytes = 9)
+        @ea::reads("::ipm::Capability")
+        uint64 count(in Request request);
+
+        @ea::query
+        @ea::return_budget(deliveries = 1, bytes = 1)
+        uint64 limit(in Request request);
+
+        @ea::query
+        @ea::return_budget(deliveries = 2, bytes = 18)
+        @ea::reads("::ipm::Capability")
+        Report report(in Report request);
+
+        @ea::operation_constraint("::ipm::Queries::limit")
+        @ea::reads("::ipm::Capability")
+        ea::PolicyResult within();
+
+        @ea::operation_constraint("::ipm::Queries::count")
+        ea::PolicyResult zero();
+
+        @ea::operation_constraint("::ipm::Queries::limit")
+        ea::PolicyResult zone();
+
+        @ea::resource_constraint("::ipm::Capability")
+        @ea::reads("::ipm::Capability")
+        ea::PolicyResult within_capacity();
+
+        @ea::invariant
+        @ea::reads("::ipm::Capability")
+        ea::PolicyResult valid();
+    };
+};

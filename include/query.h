@@ -1,0 +1,72 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_QUERY_H
+#define IPM_QUERY_H
+
+#include "ea01_dispatch.h"
+
+enum { IpmQueryMaxBytes = 64 };
+
+typedef struct ipm_query_budget {
+	uint64_t deliveries;
+	uint64_t bytes;
+} ipm_query_budget_t;
+
+typedef struct ipm_query_value {
+	ipm_ea01_ref_t target;
+	uint64_t version;
+	/* 同じ版の応答を送出順に並べる。各単位は独立した正準 CBOR 値。 */
+	size_t size;
+	uint8_t bytes[IpmQueryMaxBytes];
+	/* 全てゼロなら各単位を順に一度だけ送る。再送契約は単一の値に限る。 */
+	ipm_query_budget_t budget;
+} ipm_query_value_t;
+
+typedef enum ipm_query_boundary {
+	IpmQueryAccept,
+	IpmQueryObserve,
+	IpmQueryDisclose,
+} ipm_query_boundary_t;
+
+typedef enum ipm_query_delivery {
+	IpmQueryDelivered,
+	IpmQueryUncertain,
+} ipm_query_delivery_t;
+
+/* 一つの保護記録と同じ寿命を持つ。要求の参照先は保存済みの正準包絡。 */
+typedef struct ipm_query_grant {
+	ipm_ea01_ref_t scope;
+	ipm_ea01_source_t source;
+	ipm_ea01_submit_t request;
+	ipm_query_value_t value;
+	/* 送出回数と総量には確認を失った分も含める。再送でも確認済み位置は戻さない。 */
+	ipm_query_budget_t issued;
+	size_t confirmed;
+	size_t end;
+	bool cancelled;
+	bool spent;
+	bool uncertain;
+} ipm_query_grant_t;
+
+/* 単一の受信処理が更新・失効・送出を直列化する。各関数から再入しない。
+ * snapshot は型と引数を検査し、保護された同一版から応答を構築する。
+ * authorize は各境界で現在の権限・制約・期限を確認する。
+ * deliver は指定端点へ同期的に引き渡す。送出後の確認喪失では枠を戻さない。 */
+typedef struct ipm_query {
+	ipm_query_grant_t *grants;
+	size_t count;
+	size_t byte_limit;
+	size_t chunk_limit;
+	ipm_ea01_reason_t (*snapshot)(void *, const ipm_ea01_submit_t *, ipm_query_value_t *);
+	bool (*authorize)(void *, const ipm_query_grant_t *, ipm_query_boundary_t);
+	ipm_query_delivery_t (*deliver)(void *, ipm_ea01_source_t, ipm_cbor_span_t);
+	/* 登録元がスコープの寿命中固定する。無期限の場合だけ NULL。 */
+	struct ipm_time_limit *limit;
+} ipm_query_t;
+
+void ipm_query_cancel(ipm_query_grant_t *grant);
+
+#endif

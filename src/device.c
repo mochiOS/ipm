@@ -43,7 +43,8 @@ const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 	uint64_t present = 0;
 	for (unsigned i = 0; i < IpmDeviceWords; ++i) {
 		const uint64_t members = registered->members.words[i];
-		if (members != observed->members.words[i] || (members & table->occupied.words[i]))
+		const uint64_t unavailable = table->occupied.words[i] | table->invalidated.words[i];
+		if (members != observed->members.words[i] || (members & unavailable))
 			return NULL;
 		present |= members;
 	}
@@ -147,7 +148,9 @@ bool ipm_device_bind_inventory(ipm_device_table_t *table, ipm_nvme_batch_t *batc
 		batch->leases[i] = bind_nvme(table, 5 + (uint32_t)i,
 					    frames + i * IpmNvmeFrame, IpmNvmeFrame);
 		if (!batch->leases[i]) {
-			*table = (ipm_device_table_t){0};
+			/* この試行で確保した枠を戻しても、以前の失効記録は残す。 */
+			const ipm_device_set_t invalidated = table->invalidated;
+			*table = (ipm_device_table_t){.invalidated = invalidated};
 			*batch = (ipm_nvme_batch_t){0};
 			return false;
 		}
@@ -166,16 +169,83 @@ static ipm_device_lease_t *current(ipm_device_table_t *table, ipm_resource_ref_t
 
 bool ipm_device_stop(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence) {
 	ipm_device_lease_t *lease = current(table, group, sequence);
-	if (!lease || lease->phase != IpmDeviceIssued) return false;
+	if (!lease) return false;
+	if (lease->phase == IpmDeviceStopping) return true;
+	if (lease->phase != IpmDeviceIssued) return false;
 
 	lease->phase = IpmDeviceStopping;
 	return true;
+}
+
+static bool intersects(const ipm_device_set_t *a, const ipm_device_set_t *b) {
+	for (unsigned i = 0; i < IpmDeviceWords; i++) {
+		if (a->words[i] & b->words[i]) return true;
+	}
+	return false;
+}
+
+static bool contains_function(const ipm_device_set_t *set, unsigned index) {
+	return (set->words[index / 64] & (UINT64_C(1) << (index % 64))) != 0;
+}
+
+static unsigned representative(const ipm_device_table_t *table, unsigned index) {
+	const uint16_t label = table->cleared_with[index];
+	return label ? label - 1u : index;
+}
+
+/* 消去を共有した履歴をグループの再編後も保持する。入出力ごとの走査は不要。 */
+static ipm_device_set_t clearance_scope(const ipm_device_table_t *table,
+					const ipm_device_set_t *members) {
+	ipm_device_set_t labels = {0};
+	ipm_device_set_t scope = {0};
+
+	for (unsigned i = 0; i < IpmDeviceGroups; i++) {
+		if (!contains_function(members, i)) continue;
+		const unsigned label = representative(table, i);
+		labels.words[label / 64] |= UINT64_C(1) << (label % 64);
+	}
+
+	for (unsigned i = 0; i < IpmDeviceGroups; i++) {
+		if (contains_function(&labels, representative(table, i)))
+			scope.words[i / 64] |= UINT64_C(1) << (i % 64);
+	}
+	return scope;
+}
+
+static void remember_clearance(ipm_device_table_t *table, const ipm_device_set_t *members) {
+	const ipm_device_set_t scope = clearance_scope(table, members);
+	uint16_t label = 0;
+
+	for (unsigned i = 0; i < IpmDeviceGroups; i++) {
+		if (!contains_function(&scope, i)) continue;
+		if (!label) label = (uint16_t)(i + 1);
+		table->cleared_with[i] = label;
+	}
+}
+
+void ipm_device_invalidate(ipm_device_table_t *table, const ipm_device_set_t *affected) {
+	if (!table) return;
+
+	/* 世代やグループ番号が変わっても同じ機能の消去証拠を再利用させない。 */
+	const bool unknown = !affected || !intersects(affected, affected);
+	const ipm_device_set_t scope = unknown ? (ipm_device_set_t){0} :
+		clearance_scope(table, affected);
+	for (unsigned i = 0; i < IpmDeviceWords; i++)
+		table->invalidated.words[i] |= unknown ? UINT64_MAX : scope.words[i];
+
+	for (unsigned i = 0; i < table->high_water; i++) {
+		ipm_device_lease_t *lease = &table->leases[i];
+		if (lease->phase != IpmDeviceIssued) continue;
+		if (intersects(&lease->contract.members, &table->invalidated))
+			lease->phase = IpmDeviceStopping;
+	}
 }
 
 bool ipm_device_quarantine(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence) {
 	ipm_device_lease_t *lease = current(table, group, sequence);
 	if (!lease || lease->phase != IpmDeviceStopping) return false;
 
+	ipm_device_invalidate(table, &lease->contract.members);
 	lease->phase = IpmDeviceQuarantined;
 	return true;
 }
@@ -185,11 +255,13 @@ bool ipm_device_retire(ipm_device_table_t *table, ipm_resource_ref_t group, uint
 	ipm_device_lease_t *lease = current(table, group, sequence);
 	if (!lease || lease->phase != IpmDeviceStopping) return false;
 
-	if (!stopped || !reset || !cleared) {
-		lease->phase = IpmDeviceQuarantined;
+	if (!stopped || !reset || !cleared ||
+	    intersects(&lease->contract.members, &table->invalidated)) {
+		ipm_device_quarantine(table, group, sequence);
 		return false;
 	}
 
+	remember_clearance(table, &lease->contract.members);
 	for (unsigned i = 0; i < IpmDeviceWords; ++i)
 		table->occupied.words[i] &= ~lease->contract.members.words[i];
 	lease->phase = IpmDeviceIdle;

@@ -97,8 +97,32 @@ static void test_no_partial_link(void) {
 	}
 }
 
+static void test_type_owner(void) {
+	struct image image;
+	ipm_boot_set_t set;
+	prepare(&image, (const unsigned[]){2, 4, 0});
+	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootOk);
+
+	/* ::a → ::b → ::c。::c の定義は ::a から直接参照できない。 */
+	static const uint8_t table[] = "\x82\x66::c::T\x83\x04\x68::ea::U8\x02";
+	const ipm_cbor_span_t name = {table + 2, 6};
+	const ipm_cbor_span_t descriptor = {table + 8, sizeof(table) - 9};
+	ipm_boot_module_t *provider = &set.modules[2];
+	Assert(!ipm_boot_type_owner(&set, &set.modules[1], name, descriptor));
+	provider->declarations = (ipm_cbor_span_t){table, sizeof(table) - 1};
+	Assert(ipm_boot_type_owner(&set, &set.modules[1], name, descriptor) == provider);
+	Assert(!ipm_boot_type_owner(&set, &set.modules[0], name, descriptor));
+
+	uint8_t changed[sizeof(table) - 9];
+	memcpy(changed, descriptor.data, sizeof(changed));
+	changed[sizeof(changed) - 1] = 3;
+	const ipm_cbor_span_t altered = {changed, sizeof(changed)};
+	Assert(!ipm_boot_type_owner(&set, &set.modules[1], name, altered));
+}
+
 int main(void) {
 	RunTest(test_dependency_order);
 	RunTest(test_no_partial_link);
+	RunTest(test_type_owner);
 	return ipm_test_end();
 }

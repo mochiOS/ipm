@@ -42,6 +42,7 @@ ipm_cbor_error_t ipm_cbor_read_bytes(ipm_cbor_reader_t *reader,
 				   ipm_cbor_span_t *out);
 ipm_cbor_error_t ipm_cbor_read_text(ipm_cbor_reader_t *reader,
 				  ipm_cbor_span_t *out);
+ipm_cbor_error_t ipm_cbor_skip_nested(ipm_cbor_reader_t *reader, unsigned depth);
 ipm_cbor_error_t ipm_cbor_skip_value(ipm_cbor_reader_t *reader);
 
 #endif // IPM_CBOR_H

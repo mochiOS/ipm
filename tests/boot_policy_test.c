@@ -5,6 +5,7 @@
 
 #include "../src/boot_policy.h"
 #include "framework/test.h"
+#include <string.h>
 
 /* Canonical CBOR instruction arrays, independent of eac. */
 #define Const(type, value) 0x83, 1, type, value
@@ -117,10 +118,250 @@ static void test_arithmetic(void) {
 	Check(cast, 20, IpmPolicyError);
 }
 
+#define Call(index) 0x82, 0x18, 0x32, index
+#define ViewArg 0x81, 14
+#define Load(index) 0x82, 2, index
+
+static ipm_policy_result_t run_pair(const uint8_t *bytes, size_t length, uint32_t fuel) {
+	ipm_cbor_reader_t reader = {bytes, length, 0};
+	ipm_boot_function_t functions[2];
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	if (!ipm_boot_declare(&reader, &functions[0]) ||
+	    !ipm_boot_declare(&reader, &functions[1]) ||
+	    ipm_cbor_finish(&reader) != IpmCborOk ||
+	    !ipm_boot_is_invariant(&functions[0])) return IpmPolicyInvalid;
+	if (!ipm_boot_verify_functions(functions, 2, &pool)) {
+		Assert(pool.count == 0);
+		return IpmPolicyInvalid;
+	}
+	return ipm_boot_execute(functions[0].entry, fuel);
+}
+
+static void test_direct_calls(void) {
+	/* 呼び出し元のスタックに残した値と、引数順を保った減算結果を比較する。 */
+	const uint8_t scalar[] = {
+		ViewArg, 0x80, 7, 0x8a, Const(13, 3), Const(13, 5), Const(13, 2),
+		Call(1), 0x82, 0x18, 0x20, 13, Branch(8), Pass, Return, Reject, Return,
+		0x82, 13, 13, 0x80, 13, 0x84, Load(0), Load(1), 0x82, 0x11, 13, Return,
+	};
+	Assert(run_pair(scalar, sizeof(scalar), 12) == IpmPolicyPass);
+	Assert(run_pair(scalar, sizeof(scalar), 11) == IpmPolicyLimit);
+
+	const uint8_t nested[] = {
+		ViewArg, 0x80, 7, 0x83, Load(0), Call(1), Return,
+		ViewArg, 0x80, 7, 0x82, Reject, Return,
+	};
+	Assert(run_pair(nested, sizeof(nested), 5) == IpmPolicyReject);
+
+	const uint8_t bad_type[] = {
+		ViewArg, 0x80, 7, 0x83, Load(0), Call(1), Return,
+		0x81, 12, 0x80, 7, 0x82, Pass, Return,
+	};
+	const uint8_t cycle[] = {
+		ViewArg, 0x80, 7, 0x83, Load(0), Call(1), Return,
+		ViewArg, 0x80, 7, 0x83, Load(0), Call(0), Return,
+	};
+	const uint8_t unreachable_cycle[] = {
+		ViewArg, 0x80, 7, 0x82, Pass, Return,
+		ViewArg, 0x80, 7, 0x83, Load(0), Call(1), Return,
+	};
+	const uint8_t missing[] = {
+		ViewArg, 0x80, 7, 0x83, Load(0), Call(2), Return,
+		ViewArg, 0x80, 7, 0x82, Pass, Return,
+	};
+	const uint8_t wrong_result[] = {
+		ViewArg, 0x80, 7, 0x82, Call(1), Return,
+		0x80, 0x80, 0, 0x82, Const(0, 0), Return,
+	};
+	const uint8_t fault[] = {
+		ViewArg, 0x80, 7, 0x82, Call(1), Return,
+		0x80, 0x80, 7, 0x86, Const(5, 1), Const(5, 0), 0x82, 0x13, 5, 0x81, 7, Pass, Return,
+	};
+	Assert(run_pair(wrong_result, sizeof(wrong_result), 10) == IpmPolicyInvalid);
+	Assert(run_pair(fault, sizeof(fault), 10) == IpmPolicyError);
+	Assert(run_pair(bad_type, sizeof(bad_type), 10) == IpmPolicyInvalid);
+	Assert(run_pair(cycle, sizeof(cycle), 10) == IpmPolicyInvalid);
+	Assert(run_pair(unreachable_cycle, sizeof(unreachable_cycle), 10) == IpmPolicyInvalid);
+	Assert(run_pair(missing, sizeof(missing), 10) == IpmPolicyInvalid);
+}
+
+static void test_depth_of_shared_calls(void) {
+	const uint8_t leaf[] = {ViewArg, 0x80, 7, 0x82, Pass, Return};
+	uint8_t bodies[MaxBootDepth][16];
+	ipm_boot_function_t functions[MaxBootDepth + 1];
+	ipm_cbor_reader_t reader = {leaf, sizeof(leaf), 0};
+	Assert(ipm_boot_declare(&reader, functions));
+	for (unsigned i = 0; i < MaxBootDepth; i++) {
+		const uint8_t prefix[] = {ViewArg, 0x80, 7, 0x83, Load(0), 0x82, 0x18, 0x32};
+		uint8_t *out = bodies[i];
+		memcpy(out, prefix, sizeof(prefix));
+		size_t n = sizeof(prefix);
+		if (i >= 24) out[n++] = 0x18;
+		out[n++] = (uint8_t)i;
+		out[n++] = 0x81;
+		out[n++] = 0x18;
+		out[n++] = 0x33;
+		reader = (ipm_cbor_reader_t){out, n, 0};
+		Assert(ipm_boot_declare(&reader, &functions[i + 1]));
+	}
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	Assert(!ipm_boot_verify_functions(functions, MaxBootDepth + 1, &pool));
+	Assert(pool.count == 0);
+	Assert(ipm_boot_verify_functions(functions, MaxBootDepth, &pool));
+	Assert(ipm_boot_execute(functions[MaxBootDepth - 1].entry, 95) == IpmPolicyPass);
+}
+
+#define HostRead(op, type) 0x83, 0x18, 0x34, op, 0x81, type
+#define Store(index) 0x82, 3, index
+#define DropValue 0x81, 7
+
+static const ipm_boot_types_t exposed_types = {
+	.kind = {[15] = 1, [17] = 2},
+	.reference = {[15] = 16, [17] = 18},
+	.is_reference = {[16] = true, [18] = true},
+};
+
+static bool verify_state_rule(ipm_boot_code_t *pool, const uint8_t *bytes, size_t size) {
+	ipm_boot_function_t function;
+	ipm_cbor_reader_t reader = {bytes, size, 0};
+	pool->count = 0;
+	return ipm_boot_declare(&reader, &function) && ipm_cbor_finish(&reader) == IpmCborOk &&
+	       ipm_boot_is_invariant(&function) &&
+	       ipm_boot_verify_typed(&function, 1, pool, &exposed_types);
+}
+
+static void test_read_cost_and_view(void) {
+	const uint8_t bytes[] = {
+		ViewArg, 0x80, 7, 0x83, Load(0), Call(1), Return,
+		ViewArg, 0x81, 12, 7, 0x8c,
+		Load(0), HostRead(10, 15), Store(1), DropValue, Load(1), Const(12, 2),
+		0x82, 0x18, 0x20, 12, Branch(10), Pass, Return, Reject, Return,
+	};
+	ipm_boot_function_t functions[2];
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	Assert(ipm_boot_declare(&reader, &functions[0]));
+	Assert(ipm_boot_declare(&reader, &functions[1]));
+	if (!ipm_boot_verify_typed(functions, 2, &pool, &exposed_types)) {
+		Assert(false);
+		return;
+	}
+	Assert(functions[0].reads == 2 && functions[1].reads == 2);
+
+	ipm_certificates_t view = {
+		.count = 2,
+		.facts = {{.ref = {1, 1}, .kind = 1}, {.ref = {4, 1}, .kind = 1}},
+	};
+	const ipm_instruction_t *entry = functions[0].entry;
+	/* 入口の3命令、呼び出し先の10命令、2要素の走査。 */
+	Assert(ipm_boot_evaluate(entry, 20, &view) == IpmPolicyPass);
+	Assert(ipm_boot_evaluate(entry, 19, &view) == IpmPolicyLimit);
+	Assert(ipm_boot_evaluate(entry, 20, NULL) == IpmPolicyError);
+	view.facts[1].kind = 2;
+	Assert(ipm_boot_evaluate(entry, 20, &view) == IpmPolicyReject);
+}
+
+static void test_typed_host_failures(void) {
+	const uint8_t wrong_type[] = {
+		ViewArg, 0x81, 16, 7, 0x8c,
+		Load(0), Const(12, 0), HostRead(11, 15), Store(1), DropValue,
+		Load(0), Load(1), HostRead(13, 17), DropValue, DropValue, Pass, Return,
+	};
+	const uint8_t forged[] = {
+		ViewArg, 0x80, 7, 0x87,
+		Load(0), Const(12, 1), HostRead(12, 15), DropValue, DropValue, Pass, Return,
+	};
+	const uint8_t unknown_type[] = {
+		ViewArg, 0x80, 7, 0x86, Load(0), HostRead(10, 19), DropValue, DropValue, Pass, Return,
+	};
+	const uint8_t mutating[] = {
+		ViewArg, 0x80, 7, 0x86, Load(0), HostRead(20, 15), DropValue, DropValue, Pass, Return,
+	};
+	const uint8_t out_of_range[] = {
+		ViewArg, 0x80, 7, 0x87,
+		Load(0), Const(12, 1), HostRead(11, 15), DropValue, DropValue, Pass, Return,
+	};
+	ipm_boot_code_t pool;
+	Assert(!verify_state_rule(&pool, wrong_type, sizeof(wrong_type)));
+	Assert(!verify_state_rule(&pool, forged, sizeof(forged)));
+	Assert(!verify_state_rule(&pool, unknown_type, sizeof(unknown_type)));
+	Assert(!verify_state_rule(&pool, mutating, sizeof(mutating)));
+	if (!verify_state_rule(&pool, out_of_range, sizeof(out_of_range))) {
+		Assert(false);
+		return;
+	}
+	ipm_certificates_t view = {.count = 1, .facts = {{.ref = {1, 1}, .kind = 1}}};
+	Assert(ipm_boot_evaluate(pool.instructions, 20, &view) == IpmPolicyError);
+}
+
+static void test_shifted_core_types(void) {
+	/* 先頭に独自型が10個あると View は24になり、CBOR では2バイトになる。 */
+	const ipm_boot_order_t order = {10, 25};
+	uint8_t bytes[] = {
+		0x81, 0x18, 24, 0x81, 17, 17, 0x84,
+		Const(17, 0), Store(1), Load(1), Return,
+	};
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_function_t function;
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	Assert(ipm_boot_declare_in(&reader, &function, order));
+	Assert(ipm_boot_is_invariant(&function));
+	Assert(ipm_boot_verify_functions(&function, 1, &pool));
+	Assert(pool.count && ipm_boot_execute(function.entry, 16) == IpmPolicyPass);
+
+	/* 内部の View 番号や範囲外の型をそのまま使わせない。 */
+	Assert(ipm_boot_type(order, View) != View);
+	Assert(ipm_boot_type(order, 0) == CoreTypes);
+	Assert(ipm_boot_type(order, UINT64_MAX) == UINT8_MAX);
+	bytes[2] = 25;
+	reader.offset = 0;
+	Assert(!ipm_boot_declare_in(&reader, &function, order));
+}
+
+static void test_distinct_enums(void) {
+	/* 同じ値を持つ列挙型でも、型の異なる値は比較できない。 */
+	const ipm_boot_types_t types = {.enums = {
+		[15] = {.values = {0, 7, UINT32_MAX}, .count = 3},
+		[16] = {.values = {0, 7}, .count = 2},
+	}};
+	Assert(ipm_boot_enum_contains(&types.enums[15], UINT32_MAX));
+	Assert(!ipm_boot_enum_contains(&types.enums[15], UINT64_C(1) << 32));
+	Assert(!ipm_boot_enum_contains(&types.enums[15], 1));
+
+	uint8_t bytes[] = {
+		ViewArg, 0x80, 7, 0x86, Const(15, 7), Const(15, 7),
+		0x82, 0x18, 0x20, 15, DropValue, Pass, Return,
+	};
+	ipm_boot_function_t function;
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	Assert(ipm_boot_declare(&reader, &function));
+	Assert(ipm_boot_verify_typed(&function, 1, &pool, &types));
+	Assert(pool.count && ipm_boot_execute(function.entry, 16) == IpmPolicyPass);
+
+	bytes[11] = 16;
+	pool.count = 0;
+	reader.offset = 0;
+	Assert(ipm_boot_declare(&reader, &function));
+	Assert(!ipm_boot_verify_typed(&function, 1, &pool, &types));
+	Assert(!pool.count);
+}
+
 int main(void) {
+	RunTest(test_shifted_core_types);
+	RunTest(test_distinct_enums);
 	RunTest(test_branches);
 	RunTest(test_invalid_flow);
 	RunTest(test_staging_capacity);
 	RunTest(test_arithmetic);
+	RunTest(test_direct_calls);
+	RunTest(test_depth_of_shared_calls);
+	RunTest(test_read_cost_and_view);
+	RunTest(test_typed_host_failures);
 	return ipm_test_end();
 }

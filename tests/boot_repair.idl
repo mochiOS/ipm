@@ -1,0 +1,37 @@
+#include <effect.idl>
+
+module ipm {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Logical { uint64 state; };
+
+    @ea::reference("::ipm::Logical")
+    struct LogicalRef { ea::ObjectRef value; };
+
+    struct Request {
+        uint64 index;
+        uint64 value;
+    };
+
+    interface Ops {
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::Logical")
+        ea::OperationResult set(in Request request);
+
+        @ea::operation_constraint("::ipm::Ops::set")
+        ea::PolicyResult bound();
+
+        @ea::resource_constraint("::ipm::Logical")
+        @ea::reads("::ipm::Logical")
+        ea::PolicyResult preserve();
+
+        @ea::invariant
+        @ea::reads("::ipm::Logical")
+        ea::PolicyResult first();
+
+        @ea::invariant
+        @ea::reads("::ipm::Logical")
+        ea::PolicyResult second();
+    };
+};

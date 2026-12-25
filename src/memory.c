@@ -4,7 +4,11 @@
  */
 
 #include "memory.h"
+#include "memory_claim.h"
 #include "ea01_ref.h"
+#include "ea01_result.h"
+#include "transition.h"
+#include "boot_policy.h"
 
 #include <string.h>
 
@@ -73,8 +77,7 @@ static bool resolve_mapping(const ipm_memory_policy_t *policy, ipm_ea01_ref_t pr
 		return false;
 
 	const ipm_memory_range_t claim = region->value.region.claim;
-	if (claim.resource.id == 0 || claim.resource.generation == 0 ||
-	    claim.start > UINT64_MAX - claim.length ||
+	if (!ipm_memory_exclusive(policy, region) ||
 	    !contains(0, claim.length, mapping->offset, mapping->length) ||
 	    (claim.start | mapping->gpa | mapping->offset | mapping->length) % PageSize != 0)
 		return false;
@@ -98,8 +101,16 @@ static bool add_authority(ipm_memory_mapping_t *mapping, const ipm_memory_object
 	return true;
 }
 
+static bool permits_extent(const ipm_memory_capability_t *cap, ipm_memory_range_t extent) {
+	if (!covers(cap->range, extent)) return false;
+	if (!cap->narrowed) return true;
+
+	return cap->end > cap->start &&
+	       contains(cap->start, cap->end - cap->start, extent.start, extent.length);
+}
+
 static bool authorize(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
-		      ipm_memory_mapping_t *mapping, ipm_memory_capability_t **charges) {
+		      ipm_memory_mapping_t *mapping, ipm_memory_object_t **charges) {
 	ipm_ea01_ref_t current = submit->authority;
 	const ipm_memory_capability_t *child = NULL;
 	uint64_t required = IpmMemoryMap | mapping->rights;
@@ -114,7 +125,7 @@ static bool authorize(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t
 		    (cap->rights & ~(uint64_t)MemoryRights) != 0 ||
 		    (cap->rights & cap->mask & required) != required ||
 		    (cap->limited && cap->remaining == 0) ||
-		    !covers(cap->range, mapping->extent))
+		    !permits_extent(cap, mapping->extent))
 			return false;
 
 		if (child == NULL) {
@@ -123,7 +134,7 @@ static bool authorize(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t
 			return false;
 		}
 
-		charges[mapping->count - 1] = cap;
+		charges[mapping->count - 1] = object;
 		if (cap->parent.id == 0 && cap->parent.generation == 0) return true;
 		current = cap->parent;
 		child = cap;
@@ -131,8 +142,182 @@ static bool authorize(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t
 	}
 }
 
+/* 全 vCPU の停止と変換無効化の最悪時間を保証できない構成では、
+ * 期限付きの権限を無期限の CPU 割り当てに変換しない。 */
+static bool requires_timed_cpu(const ipm_memory_policy_t *policy,
+			       ipm_memory_object_t *const *charges, size_t count) {
+	if (policy->permit && policy->permit->deadline) return true;
+	for (size_t i = 0; i < count; i++) {
+		if (charges[i]->value.capability.deadline) return true;
+	}
+	return false;
+}
+
 static ipm_ea01_result_t refuse(ipm_ea01_reason_t reason) {
 	return (ipm_ea01_result_t){IpmEa01NotIssued, IpmEa01OutcomeFailure, reason};
+}
+
+static bool valid_balance(const ipm_change_t *changes, size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		if (changes[i].after == UINT64_MAX) return false;
+	}
+	return true;
+}
+
+static bool no_credit(const ipm_change_t *changes, size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		if (changes[i].after > changes[i].before) return false;
+	}
+	return true;
+}
+
+static bool spends_once(const ipm_change_t *changes, size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		if (changes[i].before == 0 || changes[i].after != changes[i].before - 1)
+			return false;
+	}
+	return true;
+}
+
+/* 認可済みの各世代を候補上でのみ消費する。親と子を同時に検査する。 */
+static bool project_charge(ipm_certificates_t *candidate, const ipm_memory_object_t *object) {
+	const ipm_memory_capability_t *cap = &object->value.capability;
+	if (!cap->limited || cap->remaining != 1) return true;
+
+	for (size_t i = 0; i < candidate->count; i++) {
+		ipm_fact_t *fact = &candidate->facts[i];
+		if (!same_ref(fact->ref, object->ref)) continue;
+		if (fact->kind != IpmCapability || fact->exhausted) return false;
+		fact->exhausted = true;
+		return true;
+	}
+	return false;
+}
+
+static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
+					 ipm_memory_object_t *const *charges, size_t count, bool resume) {
+	ipm_certificates_t candidate = policy->registry;
+	for (size_t i = 0; i < count; i++) {
+		if (!project_charge(&candidate, charges[i])) return IpmEa01ReasonEvaluationError;
+	}
+	const ipm_policy_result_t result = resume
+		? ipm_boot_check_resume(policy->rules, &policy->registry, &candidate)
+		: ipm_boot_check_candidate(policy->rules, &policy->registry, &candidate);
+	switch (result) {
+	case IpmPolicyPass: return IpmEa01ReasonNone;
+	case IpmPolicyReject: return IpmEa01ReasonDenied;
+	case IpmPolicyLimit: return IpmEa01ReasonEvaluationLimit;
+	default: return IpmEa01ReasonEvaluationError;
+	}
+}
+
+/* 旧計画の写しからアクセス条件を再構築する。再発行や残高の復元は行わない。 */
+bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mapping_t *previous,
+			    ipm_ea01_ref_t authority) {
+	if (!policy || !previous || !policy->plan_size || policy->quarantined ||
+	    !previous->count || previous->count > IpmMemoryMaxLineage) return false;
+
+	ipm_invalidate(&policy->registry);
+	if (!ipm_memory_certify(policy)) return false;
+
+	ipm_memory_mapping_t current = *previous;
+	current.count = 0;
+	const ipm_ea01_submit_t request = {.authority = authority, .principal = previous->principal};
+	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
+	const bool permitted = resolve_mapping(policy, current.principal, &current) &&
+		authorize(policy, &request, &current, charges) &&
+		!requires_timed_cpu(policy, charges, current.count) &&
+		current.count == previous->count && previous->extent.length == current.extent.length &&
+		covers(previous->extent, current.extent) &&
+		(!policy->rules || check_candidate(policy, charges, current.count, true) == IpmEa01ReasonNone);
+	ipm_invalidate(&policy->registry);
+	if (!permitted) return false;
+
+	for (size_t i = 0; i < current.count; i++) {
+		if (!same_ref(current.lineage[i].ref, previous->lineage[i].ref) ||
+		    current.lineage[i].version != previous->lineage[i].version) return false;
+	}
+	return true;
+}
+
+/* 検査済みの登録数まで固定枠を確保済み。停止経路では既存の制限を緩めない。 */
+static ipm_memory_limit_t *remember_limit(ipm_memory_policy_t *policy,
+					  const ipm_memory_object_t *object) {
+	const ipm_memory_capability_t *cap = &object->value.capability;
+	size_t i = 0;
+	while (i < policy->limit_count && i < IpmInvariantCapacity &&
+	       !same_ref(policy->limits[i].ref, object->ref)) i++;
+	if (i >= IpmInvariantCapacity) {
+		policy->quarantined = true;
+		return NULL;
+	}
+
+	ipm_memory_limit_t *limit = &policy->limits[i];
+	if (i == policy->limit_count) {
+		*limit = (ipm_memory_limit_t){.ref = object->ref, .mask = UINT64_MAX,
+					     .end = UINT64_MAX, .remaining = UINT64_MAX};
+		policy->limit_count++;
+	}
+	limit->index = (size_t)(object - policy->objects);
+	if (object->version > limit->version) limit->version = object->version;
+	limit->mask &= cap->mask;
+	if (cap->limited) {
+		limit->limited = true;
+		if (cap->remaining < limit->remaining) limit->remaining = cap->remaining;
+	}
+	if (cap->narrowed) {
+		limit->narrowed = true;
+		if (cap->start > limit->start) limit->start = cap->start;
+		if (cap->end < limit->end) limit->end = cap->end;
+	}
+	return limit;
+}
+
+static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
+					  const ipm_ea01_submit_t *submit,
+					  const ipm_memory_mapping_t *mapping,
+					  ipm_memory_object_t *const *charges) {
+	ipm_transition_t budget = {.invariant = valid_balance, .constraint = no_credit};
+	ipm_change_t changes[IpmTransitionCapacity];
+
+	for (size_t i = 0; i < mapping->count; i++) {
+		if (!charges[i]->value.capability.limited) continue;
+		if (budget.count == IpmTransitionCapacity) return refuse(IpmEa01ReasonResourceLimit);
+
+		uint64_t *remaining = &charges[i]->value.capability.remaining;
+		budget.fields[budget.count] = remaining;
+		changes[budget.count++] = (ipm_change_t){*remaining, *remaining - 1};
+	}
+	if (policy->rules) {
+		const ipm_ea01_reason_t reason = check_candidate(policy, charges, mapping->count,
+							       policy->permit && policy->permit->epoch > 1);
+		if (reason != IpmEa01ReasonNone) return refuse(reason);
+	}
+
+	if (policy->plan_size) return refuse(IpmEa01ReasonConflict);
+	const size_t length = ipm_memory_plan(mapping, policy->permit, policy->plan, sizeof(policy->plan));
+	if (!length || !ipm_memory_publication_fits(mapping, policy->permit, submit->arguments.len))
+		return refuse(IpmEa01ReasonResourceLimit);
+
+	/* 消費前に全祖先の記録枠を確保する。確定後は発行前に必ず残回数を固定する。 */
+	if (budget.count) {
+		ipm_memory_limit_t *limits[IpmTransitionCapacity];
+		size_t used = 0;
+		for (size_t i = 0; i < mapping->count; i++) {
+			if (!charges[i]->value.capability.limited) continue;
+			limits[used] = remember_limit(policy, charges[i]);
+			if (!limits[used]) return refuse(IpmEa01ReasonResourceLimit);
+			used++;
+		}
+		if (!ipm_transition_commit(&budget, changes, budget.count, spends_once))
+			return refuse(IpmEa01ReasonDenied);
+		for (size_t i = 0; i < used; i++) limits[i]->remaining = changes[i].after;
+		ipm_invalidate(&policy->registry);
+	}
+	policy->plan_size = length;
+
+	const ipm_cbor_span_t plan = {policy->plan, length};
+	return ipm_accepted_result(policy->publish(policy->context, submit, mapping, plan));
 }
 
 ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submit) {
@@ -146,50 +331,74 @@ ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submi
 		return refuse(IpmEa01ReasonUnsupported);
 
 	ipm_memory_mapping_t mapping = {.principal = submit->principal};
-	ipm_memory_capability_t *charges[IpmMemoryMaxLineage];
+	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
 	if (!read_mapping(submit->arguments, &mapping))
 		return refuse(IpmEa01ReasonInvalid);
-	if (!resolve_mapping(policy, submit->principal, &mapping) ||
+	if (!ipm_memory_certify(policy) ||
+	    !resolve_mapping(policy, submit->principal, &mapping) ||
 	    !authorize(policy, submit, &mapping, charges))
 		return refuse(IpmEa01ReasonDenied);
 
-	/* Reserve shared budgets before publication. A lost reply keeps the
-	 * reservation, so a sibling cannot spend it a second time. */
-	for (size_t i = 0; i < mapping.count; i++) {
-		if (charges[i]->limited) charges[i]->remaining--;
-	}
-	const ipm_ea01_result_t result = policy->publish(policy->context, submit, &mapping);
-	if (result.phase == IpmEa01NotIssued && result.outcome == IpmEa01OutcomeFailure) {
-		for (size_t i = 0; i < mapping.count; i++) {
-			if (charges[i]->limited) charges[i]->remaining++;
-		}
-	}
-	return result;
+	if (requires_timed_cpu(policy, charges, mapping.count))
+		return refuse(IpmEa01ReasonUnsupported);
+
+	return publish_reserved(policy, submit, &mapping, charges);
 }
 
-bool ipm_memory_restrict(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uint64_t keep) {
+static void restrict_grant(ipm_memory_object_t *object, uint64_t mask,
+			   uint64_t start, uint64_t end) {
+	ipm_memory_capability_t *cap = &object->value.capability;
+	const uint64_t previous_start = cap->narrowed ? cap->start : cap->range.start;
+	const uint64_t previous_end = cap->narrowed ? cap->end : cap->range.start + cap->range.length;
+
+	if (start < previous_start) start = previous_start;
+	if (end > previous_end) end = previous_end;
+	mask &= cap->mask;
+	if (end <= start) mask = 0;
+	if (mask == cap->mask && (mask == 0 || (start == previous_start && end == previous_end)))
+		return;
+
+	/* 新しい版を表せないときも停止処理を継続する。 */
+	if (object->version == UINT64_MAX) {
+		cap->mask = 0;
+		return;
+	}
+
+	object->version++;
+	cap->mask = mask;
+	if (mask == 0 || (start == previous_start && end == previous_end)) return;
+	cap->narrowed = true;
+	cap->start = start;
+	cap->end = end;
+}
+
+static bool cutoff(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uint64_t mask,
+		   const ipm_memory_range_t *range) {
 	if (policy == NULL || policy->objects == NULL || policy->close == NULL) return false;
 	ipm_memory_object_t *object = lookup(policy, target, IpmCapability);
 	if (object == NULL) return false;
 
-	/* Even if the close reply is lost, do not admit new work under the old mask.
-	 * Retrying the fixed control is independent of lifecycle and budget. */
 	ipm_memory_capability_t *cap = &object->value.capability;
-	const uint64_t next = cap->mask & keep;
-	if (next != cap->mask) {
-		if (object->version == UINT64_MAX) {
-			/* No fresh version can describe a residual grant. */
-			cap->mask = 0;
-		} else {
-			cap->mask = next;
-			object->version++;
-		}
-	}
+	if (range != NULL && !covers(cap->range, *range)) return false;
 
+	/* 応答を失っても縮小前の条件で発行できないよう、先に制限を確定する。 */
+	restrict_grant(object, mask, range ? range->start : 0,
+		       range ? range->start + range->length : UINT64_MAX);
+	remember_limit(policy, object);
+	ipm_invalidate(&policy->registry);
 	cap->closing = true;
 	if (!policy->close(policy->context, target)) return false;
 	cap->closing = false;
 	return true;
+}
+
+bool ipm_memory_restrict(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uint64_t keep) {
+	return cutoff(policy, target, keep, NULL);
+}
+
+bool ipm_memory_narrow(ipm_memory_policy_t *policy, ipm_ea01_ref_t target,
+		       ipm_memory_range_t keep) {
+	return cutoff(policy, target, UINT64_MAX, &keep);
 }
 
 bool ipm_memory_revoke(void *context, ipm_ea01_ref_t target) {

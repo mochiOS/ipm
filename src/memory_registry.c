@@ -1,0 +1,181 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "memory.h"
+#include "boot_policy.h"
+#include "ea01_ref.h"
+
+static bool same_range(ipm_memory_range_t a, ipm_memory_range_t b) {
+	return a.resource.id == b.resource.id && a.resource.generation == b.resource.generation &&
+	       a.start == b.start && a.length == b.length;
+}
+
+static bool matches_contract(const ipm_memory_object_t *object, const ipm_memory_object_t *base) {
+	if (!same_ref(object->ref, base->ref) || object->type != base->type ||
+	    object->version < base->version)
+		return false;
+
+	const ipm_memory_capability_t *cap = &object->value.capability;
+	const ipm_memory_capability_t *grant = &base->value.capability;
+	switch (base->type) {
+	case IpmPrincipal:
+		return true;
+	case IpmAddressSpace:
+		return same_ref(object->value.space.principal, base->value.space.principal) &&
+		       object->value.space.gpa == base->value.space.gpa &&
+		       object->value.space.length == base->value.space.length;
+	case IpmMemoryRegion:
+		return same_ref(object->value.region.reader, base->value.region.reader) &&
+		       same_range(object->value.region.claim, base->value.region.claim) &&
+		       (!object->value.region.initialized || base->value.region.initialized);
+	case IpmCapability:
+		return same_ref(cap->holder, grant->holder) && same_ref(cap->target, grant->target) &&
+		       same_ref(cap->parent, grant->parent) && same_range(cap->range, grant->range) &&
+		       cap->rights == grant->rights && cap->limited == grant->limited &&
+		       cap->deadline == grant->deadline &&
+		       (!grant->limited || cap->remaining <= grant->remaining) &&
+		       !(cap->mask & ~grant->mask) &&
+		       (!grant->narrowed || (cap->narrowed && cap->start >= grant->start &&
+					     cap->end <= grant->end));
+	default:
+		return false;
+	}
+}
+
+/* 通常は登録順のまま照合し、順序が変わった場合だけ識別子を探す。 */
+static bool registered_object(const ipm_memory_policy_t *policy, size_t index) {
+	if (!policy->registered) return policy->registered_count == 0;
+	if (policy->count != policy->registered_count || policy->registered == policy->objects)
+		return false;
+
+	const ipm_memory_object_t *object = &policy->objects[index];
+	if (object->ref.id == policy->registered[index].ref.id)
+		return matches_contract(object, &policy->registered[index]);
+	for (size_t i = 0; i < policy->count; i++) {
+		if (object->ref.id == policy->registered[i].ref.id)
+			return matches_contract(object, &policy->registered[i]);
+	}
+	return false;
+}
+
+static bool project(const ipm_memory_object_t *object, ipm_fact_t *fact) {
+	if (object->version == 0 || object->state < IpmActive || object->state > IpmDestroyed)
+		return false;
+
+	*fact = (ipm_fact_t){.ref = object->ref, .kind = object->type, .state = object->state};
+	switch (object->type) {
+	case IpmPrincipal:
+		return true;
+	case IpmAddressSpace:
+		fact->links[0] = object->value.space.principal;
+		return true;
+	case IpmMemoryRegion:
+		fact->links[0] = object->value.region.reader;
+		return true;
+	case IpmCapability:
+		fact->exhausted = object->value.capability.limited &&
+				  object->value.capability.remaining == 0;
+		fact->links[0] = object->value.capability.holder;
+		fact->links[1] = object->value.capability.target;
+		fact->links[2] = object->value.capability.parent;
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool active_target(const ipm_fact_t *fact, ipm_object_type_t type) {
+	return fact != NULL && fact->kind == type && fact->state == IpmActive;
+}
+
+static bool valid_parents(ipm_observation_t *view, const ipm_fact_t *cap) {
+	const ipm_ea01_ref_t target = cap->links[1];
+	for (size_t depth = 0; depth < IpmMemoryMaxLineage; depth++) {
+		const ipm_ea01_ref_t parent = cap->links[2];
+		if (parent.id == 0 && parent.generation == 0) return true;
+
+		cap = ipm_observe(view, parent);
+		if (!active_target(cap, IpmCapability) || !same_ref(cap->links[1], target))
+			return false;
+	}
+	return false;
+}
+
+/* 参照の整合性だけを証明する。権限・残回数・範囲は発行ごとに判定する。 */
+static bool consistent(ipm_observation_t *view, const ipm_fact_t *fact) {
+	/* 論理値は寿命を表す状態番号ではなく、実資源への参照も持たない。 */
+	if (ipm_projected_kind(fact->kind))
+		return logical_bit(fact->ref.id) && fact->ref.generation == 1 &&
+		       logical_bit(fact->links[0].id) && fact->links[0].generation == 1;
+	if (ipm_edge_kind(fact->kind))
+		return fact->ref.id >= EdgeFirst && fact->ref.generation == 1 && !fact->exhausted &&
+		       !fact->links[2].id && !fact->links[2].generation;
+	if (fact->kind == IpmLogical)
+		return fact->ref.id >= LogicalFirst && fact->ref.id <= LogicalLast &&
+		       fact->ref.generation == 1 && !fact->exhausted &&
+		       !fact->links[0].id && !fact->links[1].id && !fact->links[2].id;
+	if (fact->state != IpmActive || fact->kind == IpmPrincipal) return true;
+	if (!active_target(ipm_observe(view, fact->links[0]), IpmPrincipal)) return false;
+	if (fact->kind != IpmCapability) return true;
+
+	return active_target(ipm_observe(view, fact->links[1]), IpmMemoryRegion) &&
+	       valid_parents(view, fact);
+}
+
+/* 格納順の変更は許すが、別世代の権限に確定済みの制限を付け替えない。 */
+static const ipm_memory_object_t *limited_object(const ipm_memory_policy_t *policy,
+						 const ipm_memory_limit_t *limit) {
+	if (limit->index < policy->count && same_ref(policy->objects[limit->index].ref, limit->ref))
+		return &policy->objects[limit->index];
+
+	for (size_t i = 0; i < policy->count; i++) {
+		if (same_ref(policy->objects[i].ref, limit->ref)) return &policy->objects[i];
+	}
+	return NULL;
+}
+
+static bool preserves_limits(const ipm_memory_policy_t *policy) {
+	if (policy->limit_count > policy->count) return false;
+	for (size_t i = 0; i < policy->limit_count; i++) {
+		const ipm_memory_limit_t *limit = &policy->limits[i];
+		const ipm_memory_object_t *object = limited_object(policy, limit);
+		if (!object || object->type != IpmCapability || object->version < limit->version)
+			return false;
+
+		const ipm_memory_capability_t *cap = &object->value.capability;
+		if (cap->mask & ~limit->mask) return false;
+		if (limit->limited && (!cap->limited || cap->remaining > limit->remaining)) return false;
+		if (limit->narrowed && (!cap->narrowed || cap->start < limit->start ||
+					cap->end > limit->end)) return false;
+	}
+	return true;
+}
+
+static bool certify_current(ipm_memory_policy_t *policy) {
+	if (policy == NULL || policy->objects == NULL || policy->count == 0 ||
+	    policy->count > IpmInvariantCapacity || !preserves_limits(policy))
+		return false;
+
+	ipm_fact_t facts[IpmInvariantCapacity];
+	for (size_t i = 0; i < policy->count; i++) {
+		if (!registered_object(policy, i) || !project(&policy->objects[i], &facts[i]))
+			return false;
+	}
+	return ipm_certify(&policy->registry, facts, policy->count, consistent);
+}
+
+bool ipm_memory_certify(ipm_memory_policy_t *policy) {
+	if (!policy) return false;
+	if (!policy->quarantined && certify_current(policy)) return true;
+
+	/* 検査対象は現在の事実。候補の棄却と異なり、以前の証票へ戻せない。 */
+	ipm_invalidate(&policy->registry);
+	if (!valid_ref(policy->fallback)) return false;
+
+	policy->quarantined = true;
+	if (!policy->gate_closed && policy->close)
+		policy->gate_closed = policy->close(policy->context, policy->fallback);
+	return false;
+}

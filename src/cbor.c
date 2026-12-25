@@ -331,11 +331,16 @@ static ipm_cbor_error_t skip_value(ipm_cbor_reader_t *reader, unsigned depth) {
 	}
 }
 
-ipm_cbor_error_t ipm_cbor_skip_value(ipm_cbor_reader_t *reader) {
+ipm_cbor_error_t ipm_cbor_skip_nested(ipm_cbor_reader_t *reader, unsigned depth) {
+	if (depth > IpmCborMaxDepth) return IpmCborInvalidLen;
 	if (reader == NULL || reader->buf == NULL) return IpmCborInvalidArgs;
 
 	ipm_cbor_reader_t tmp = *reader;
-	const ipm_cbor_error_t result = skip_value(&tmp, 0);
+	const ipm_cbor_error_t result = skip_value(&tmp, depth);
 	if (result == IpmCborOk) reader->offset = tmp.offset;
 	return result;
+}
+
+ipm_cbor_error_t ipm_cbor_skip_value(ipm_cbor_reader_t *reader) {
+	return ipm_cbor_skip_nested(reader, 0);
 }

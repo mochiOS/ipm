@@ -149,8 +149,18 @@ static void checks_stopped_template(void) {
 		request[i] ^= 1;
 	}
 
+	source.reply_endpoint.generation++;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	source.reply_endpoint.generation--;
+	record.target.generation++;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	record.target.generation--;
+
 	source.principal.generation++;
 	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	record.observer.generation++;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	record.observer.generation--;
 	source.principal.generation--;
 	record.observer.id++;
 	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));

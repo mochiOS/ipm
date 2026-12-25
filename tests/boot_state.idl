@@ -1,0 +1,24 @@
+#include <effect.idl>
+
+module ipm {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Principal { uint64 state; };
+
+    @ea::reference("::ipm::Principal")
+    struct PrincipalRef { ea::ObjectRef value; };
+
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Capability { uint64 state; };
+
+    @ea::reference("::ipm::Capability")
+    struct CapabilityRef { ea::ObjectRef value; };
+
+    interface Rules {
+        @ea::invariant
+        @ea::reads("::ipm::Principal")
+        @ea::reads("::ipm::Capability")
+        ea::PolicyResult initial();
+    };
+};

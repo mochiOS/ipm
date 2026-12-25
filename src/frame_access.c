@@ -1,0 +1,252 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "frame_access.h"
+#include "memory_claim.h"
+#include "ea01_ref.h"
+
+#include <string.h>
+
+static bool resolve_plan(const ipm_memory_policy_t *policy, const ipm_frame_plan_t *plan,
+			 ipm_frame_slot_t *slot) {
+	ipm_physical_range_t range;
+	if (!valid_ref(plan->domain) || !plan->epoch ||
+	    plan->mode < IpmCpuWrite || plan->mode > IpmMediatedWrite ||
+	    !ipm_physical_range(policy, plan->range, &range))
+		return false;
+	if ((plan->mode == IpmCpuExecute || plan->mode == IpmCpuWrite) &&
+	    ((range.start | range.end) & 4095u))
+		return false;
+
+	/* 部分的な DMA 書込みも、触れる全フレームに対して競合する。 */
+	*slot = (ipm_frame_slot_t){
+		.ticket = {1, plan->domain, plan->epoch}, .mode = plan->mode,
+		.first = range.start >> 12, .last = (range.end - 1) >> 12};
+	return true;
+}
+
+static bool compatible(const ipm_frame_slot_t *slots, size_t count, const ipm_frame_slot_t *next) {
+	for (size_t i = 0; i < count; i++) {
+		const ipm_frame_slot_t *slot = &slots[i];
+		if (!slot->ticket.sequence || slot->last < next->first || next->last < slot->first)
+			continue;
+		if (slot->mode == IpmFixedRegion || next->mode == IpmFixedRegion) return false;
+		if ((slot->mode == IpmCpuExecute) != (next->mode == IpmCpuExecute))
+			return false;
+	}
+	return true;
+}
+
+/* 競合中は再試行を呼出側に戻す。未確定の停止で枠を解放しない。 */
+static bool acquire(ipm_frame_table_t *table) {
+	if (!table) return false;
+	for (unsigned i = 0; i < 256; i++) {
+		if (__atomic_load_n(&table->busy, __ATOMIC_RELAXED)) continue;
+		if (!__atomic_exchange_n(&table->busy, 1, __ATOMIC_ACQUIRE)) return true;
+	}
+	return false;
+}
+
+static void unlock(ipm_frame_table_t *table) {
+	__atomic_store_n(&table->busy, 0, __ATOMIC_RELEASE);
+}
+
+/* 起動時の固定領域だけを検査する。停止だけを理由に内容を破棄しない。 */
+bool ipm_frame_zeroed(const ipm_frame_slot_t *slot) {
+	if (!slot || slot->mode != IpmFixedRegion || !slot->window || slot->last < slot->first ||
+	    slot->last >= (SIZE_MAX >> 12) || (slot->first << 12) != (uintptr_t)slot->window)
+		return false;
+
+	const size_t size = (slot->last - slot->first + 1) << 12;
+	for (size_t i = 0; i < size; i++) {
+		if (slot->window[i]) return false;
+	}
+	return true;
+}
+
+static bool install(ipm_frame_table_t *table, ipm_frame_slot_t *pending, size_t count,
+		    ipm_frame_ticket_t *tickets, ipm_memory_policy_t *owner) {
+	if (count > UINT64_MAX - table->sequence || (owner && owner->allocation)) return false;
+
+	ipm_frame_slot_t *free_slots[IpmFrameSlots];
+	size_t found = 0;
+	for (size_t i = 0; i < IpmFrameSlots; i++) {
+		ipm_frame_slot_t *slot = &table->slots[i];
+		if (slot->ticket.sequence && !compatible(pending, count, slot)) return false;
+		if (!slot->ticket.sequence && found < count) free_slots[found++] = slot;
+	}
+	if (found < count) return false;
+
+	/* 別名の停止確認から全範囲の検査、固定枠の確定まで予約を割り込ませない。 */
+	if (owner && !ipm_frame_zeroed(pending)) return false;
+
+	for (size_t i = 0; i < count; i++) {
+		pending[i].ticket.sequence = ++table->sequence;
+		*free_slots[i] = pending[i];
+		if (tickets) tickets[i] = pending[i].ticket;
+	}
+	if (owner) owner->allocation = free_slots[0];
+	return true;
+}
+
+bool ipm_frame_bind(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
+		    const ipm_memory_object_t *region, const volatile void *window, size_t size) {
+	ipm_physical_range_t range;
+	if (!region || region->type != IpmMemoryRegion || region->state != IpmActive ||
+	    !valid_ref(region->ref) || !region->version || !region->value.region.initialized ||
+	    !valid_ref(region->value.region.reader) || !window || size != region->value.region.claim.length ||
+	    !ipm_physical_range(policy, region->value.region.claim, &range) ||
+	    (uintptr_t)window != range.start || ((range.start | range.end) & 4095u))
+		return false;
+
+	ipm_frame_slot_t slot = {
+		.ticket = {1, region->ref, region->version}, .mode = IpmFixedRegion,
+		.first = range.start >> 12, .last = (range.end - 1) >> 12, .owner = policy,
+		.reader = region->value.region.reader, .window = window};
+	if (!acquire(table)) return false;
+	bool bound = install(table, &slot, 1, NULL, policy);
+	if (bound) policy->fixed_claim = region->value.region.claim;
+	unlock(table);
+	return bound;
+}
+
+bool ipm_frame_reserve(ipm_frame_table_t *table, const ipm_memory_policy_t *policy,
+		       const ipm_frame_plan_t *plans, size_t count, ipm_frame_ticket_t *tickets) {
+	if (!policy || !plans || !tickets || !count || count > IpmFrameSlots) return false;
+
+	ipm_frame_slot_t pending[IpmFrameSlots];
+	for (size_t i = 0; i < count; i++) {
+		if (!resolve_plan(policy, &plans[i], &pending[i]) ||
+		    !compatible(pending, i, &pending[i]))
+			return false;
+	}
+
+	if (!acquire(table)) return false;
+	bool reserved = install(table, pending, count, tickets, NULL);
+	unlock(table);
+	return reserved;
+}
+
+static ipm_frame_slot_t *lookup(ipm_frame_table_t *table, ipm_frame_ticket_t ticket) {
+	if (!table || !ticket.sequence) return NULL;
+	for (size_t i = 0; i < IpmFrameSlots; i++) {
+		ipm_frame_ticket_t actual = table->slots[i].ticket;
+		if (ticket.sequence == actual.sequence && ticket.epoch == actual.epoch &&
+		    same_ref(ticket.domain, actual.domain))
+			return &table->slots[i];
+	}
+	return NULL;
+}
+
+bool ipm_frame_close(ipm_frame_table_t *table, ipm_frame_ticket_t ticket) {
+	if (!acquire(table)) return false;
+	ipm_frame_slot_t *slot = lookup(table, ticket);
+	bool allowed = slot && slot->mode != IpmFixedRegion;
+	if (allowed) slot->closing = true;
+	unlock(table);
+	return allowed;
+}
+
+static ipm_frame_slot_t *stopped(ipm_frame_table_t *table, const ipm_frame_stop_t *stop) {
+	if (!stop || !stop->drained || !stop->invalidated || !stop->coherent) return NULL;
+	ipm_frame_slot_t *slot = lookup(table, stop->ticket);
+	if (!slot || !slot->closing || slot->mode != stop->mode ||
+	    slot->first != stop->first || slot->last != stop->last)
+		return NULL;
+
+	return slot;
+}
+
+bool ipm_frame_release(ipm_frame_table_t *table, const ipm_frame_stop_t *stop) {
+	if (!acquire(table)) return false;
+	ipm_frame_slot_t *slot = stopped(table, stop);
+	if (slot) *slot = (ipm_frame_slot_t){0};
+	unlock(table);
+	return slot != NULL;
+}
+
+static bool same_request(const ipm_frame_plan_t *plan, const ipm_frame_plan_t *first,
+			 const ipm_frame_stop_t *stop) {
+	return same_ref(first->domain, plan->domain) && first->epoch == plan->epoch &&
+	       first->mode == plan->mode && same_ref(plan->domain, stop->ticket.domain) &&
+	       plan->epoch == stop->ticket.epoch;
+}
+
+static bool verified_page(const ipm_frame_code_t *code, const ipm_frame_stop_t *stop) {
+	return code->frame == stop->first && stop->first == stop->last &&
+	       code->ticket.sequence == stop->ticket.sequence &&
+	       code->ticket.epoch == stop->ticket.epoch &&
+	       same_ref(code->ticket.domain, stop->ticket.domain) &&
+	       code->page.domain == stop->ticket.domain.id &&
+	       ipm_code_matches(&code->page, code->rule, code->size);
+}
+
+/* 実行ページは同じイメージ・CPU 構成に限定し、ゲスト物理アドレス順に受け取る。 */
+static bool ordered_page(const ipm_frame_code_t *code, size_t index) {
+	if (!index) return true;
+	const ipm_code_page_t *page = &code[index].page;
+	return page->guest_page > code[index - 1].page.guest_page &&
+	       memcmp(page->image, code->page.image, sizeof(page->image)) == 0 &&
+	       memcmp(page->profile, code->page.profile, sizeof(page->profile)) == 0;
+}
+
+static bool replace(ipm_frame_table_t *table, ipm_frame_slot_t *pending,
+		    const ipm_frame_stop_t *stops, size_t count, ipm_frame_ticket_t *tickets) {
+	if (count > UINT64_MAX - table->sequence) return false;
+
+	ipm_frame_slot_t *targets[IpmFrameSlots];
+	bool replacing[IpmFrameSlots] = {false};
+	for (size_t i = 0; i < count; i++) {
+		targets[i] = stopped(table, &stops[i]);
+		if (!targets[i]) return false;
+		size_t index = (size_t)(targets[i] - table->slots);
+		if (replacing[index]) return false;
+		replacing[index] = true;
+	}
+
+	/* 同時に停止する枠だけを除外する。DMA や仲介書込みの残存も検査する。 */
+	for (size_t i = 0; i < IpmFrameSlots; i++) {
+		const ipm_frame_slot_t *slot = &table->slots[i];
+		if (!slot->ticket.sequence || replacing[i]) continue;
+		if (!compatible(pending, count, slot)) return false;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		pending[i].ticket.sequence = ++table->sequence;
+		*targets[i] = pending[i];
+		tickets[i] = pending[i].ticket;
+	}
+	return true;
+}
+
+bool ipm_frame_switch(ipm_frame_table_t *table, const ipm_memory_policy_t *policy,
+		      const ipm_frame_plan_t *plans, const ipm_frame_stop_t *stops,
+		      const ipm_frame_code_t *code, size_t count, ipm_frame_ticket_t *tickets) {
+	if (!table || !policy || !plans || !stops || !tickets || !count ||
+	    count > IpmFrameSlots)
+		return false;
+	if (plans[0].mode != IpmCpuWrite && plans[0].mode != IpmCpuExecute)
+		return false;
+
+	if ((plans[0].mode == IpmCpuExecute) != (code != NULL)) return false;
+
+	/* 規則の検査中も他の枠を停止できるようにする。 */
+	ipm_frame_slot_t pending[IpmFrameSlots];
+	ipm_frame_mode_t previous = plans[0].mode == IpmCpuExecute ? IpmCpuWrite : IpmCpuExecute;
+	for (size_t i = 0; i < count; i++) {
+		if (stops[i].mode != previous ||
+		    !same_request(&plans[i], plans, &stops[i]) ||
+		    !resolve_plan(policy, &plans[i], &pending[i]) ||
+		    pending[i].first != stops[i].first || pending[i].last != stops[i].last)
+			return false;
+		if (code && (!ordered_page(code, i) || !verified_page(&code[i], &stops[i])))
+			return false;
+	}
+
+	if (!acquire(table)) return false;
+	bool switched = replace(table, pending, stops, count, tickets);
+	unlock(table);
+	return switched;
+}

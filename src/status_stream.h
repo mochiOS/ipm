@@ -16,6 +16,8 @@
 typedef struct {
 	const ipm_ea01_control_record_t *record;
 	ipm_ea01_ref_t id;
+	ipm_ea01_ref_t target;
+	ipm_ea01_source_t source;
 	uint8_t request[IpmStreamBytes];
 	uint8_t reply[IpmStreamBytes];
 	size_t size, length;
@@ -45,6 +47,8 @@ static inline void remember_status(ipm_status_template_t *status, const ipm_ea01
 
 		status->record = record;
 		status->id = id;
+		status->target = record->target;
+		status->source = source;
 		status->size = size;
 		status->length = length;
 		for (size_t j = 0; j < size; j++) status->request[j] = request[j];
@@ -56,7 +60,9 @@ static inline void remember_status(ipm_status_template_t *status, const ipm_ea01
 static inline bool status_is_current(const ipm_status_template_t *status, ipm_ea01_source_t source) {
 	const ipm_ea01_control_record_t *record = status->record;
 	return record && record->closed && record->phase == IpmEa01ControlStopped &&
-	       same_ref(record->observer, source.principal) && valid_ref(source.reply_endpoint) &&
+	       same_ref(status->source.principal, source.principal) &&
+	       same_ref(status->source.reply_endpoint, source.reply_endpoint) &&
+	       same_ref(record->observer, source.principal) && same_ref(record->target, status->target) &&
 	       same_ref(record->id, status->id);
 }
 

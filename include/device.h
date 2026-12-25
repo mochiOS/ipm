@@ -57,6 +57,9 @@ enum { IpmDeviceGroups = IpmDeviceWords * 64 };
 
 typedef struct ipm_device_table {
 	ipm_device_set_t occupied;
+	ipm_device_set_t invalidated;
+	/* 同時に消去した機能の代表番号。0 は独立、他は番号に1を加えた値。 */
+	uint16_t cleared_with[IpmDeviceGroups];
 	unsigned high_water;
 	ipm_device_lease_t leases[IpmDeviceGroups];
 } ipm_device_table_t;
@@ -90,6 +93,10 @@ bool ipm_device_bind_inventory(ipm_device_table_t *table, ipm_nvme_batch_t *batc
 bool ipm_device_stop(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);
 
 bool ipm_device_quarantine(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);
+
+/* 信頼された監視元が遅延書き込みや別名経由の変更を検出した場合に呼ぶ。
+ * 対象が不明のときは全体を遮断する。物理停止の完了を意味しない。 */
+void ipm_device_invalidate(ipm_device_table_t *table, const ipm_device_set_t *affected);
 
 /* Only an authenticated mBoot completion for this epoch may retire a lease. */
 bool ipm_device_retire(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence,

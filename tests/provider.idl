@@ -1,4 +1,14 @@
-module provider {
+module contract {
+    enum Mode { Ready, Stopped };
+
+    struct Stats {
+        uint64 amount;
+        int16 delta;
+        boolean high;
+    };
+
+    typedef uint64 Tags[2];
+
     interface Rules {
         @ea::invariant
         ea::PolicyResult initial();

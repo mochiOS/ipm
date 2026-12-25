@@ -44,7 +44,9 @@ static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *submit) {
 	struct test_scope *test = context;
 	test->issues++;
 	Assert(test->records[0].result.phase == IpmEa01InProgress);
-	Assert(submit->operation.data == test->envelopes + 7);
+	uint8_t serial[9];
+	const size_t width = ipm_write_cbor_uint(serial, submit->serial);
+	Assert(submit->operation.data == test->envelopes + 6 + width);
 	Assert(submit->operation.len == 7 && submit->arguments.len == 1);
 	Assert(submit->version == 1 && submit->authority.id == 8);
 	return test->result;
@@ -174,6 +176,56 @@ static void test_reply_requires_the_bound_endpoint(void) {
 	Assert(reply[25] == 0 && test.issues == 1);
 }
 
+static void test_key_retirement_under_load(void) {
+	struct test_scope test = {0};
+	bind(&test, (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone});
+	uint8_t reply[IpmEa01ReplyCapacity];
+	uint8_t payload[sizeof(submitted) + 8];
+	uint8_t ack[13] = {0x82, 0x82, 11, 2};
+	uint64_t sequence = 1;
+
+	memcpy(payload, submitted, 4);
+	for (unsigned key = 1; key <= 4096; key++) {
+		const size_t width = ipm_write_cbor_uint(payload + 4, key);
+		const size_t length = sizeof(submitted) + width - 1;
+		memcpy(payload + 4 + width, submitted + 5, sizeof(submitted) - 5);
+
+		send(&test, owner, IpmEa01Submit, sequence++, payload, length, reply);
+		Assert(reply[25] == 0 && test.issues == key);
+		send(&test, owner, IpmEa01Submit, sequence++, payload, length, reply);
+		Assert(reply[25] == 0 && test.issues == key);
+
+		memcpy(ack + 4, payload + 4, width);
+		send(&test, owner, IpmEa01Ack, sequence++, ack, 4 + width, reply);
+		Assert(reply[27] == 0 && test.scope.retired_through == key);
+		send(&test, owner, IpmEa01Submit, sequence++, payload, length, reply);
+		Assert(reply[25] == 1 && test.issues == key);
+	}
+
+	send(&test, owner, IpmEa01Submit, sequence, submitted, sizeof(submitted), reply);
+	Assert(reply[25] == 1 && test.issues == 4096);
+}
+
+static void test_invalid_outcomes_stay_unknown(void) {
+	const ipm_ea01_result_t invalid[] = {
+		{IpmEa01InProgress, IpmEa01OutcomeSuccess, IpmEa01ReasonNone},
+		{IpmEa01Completed, IpmEa01OutcomeNone, IpmEa01ReasonNone},
+		{IpmEa01NotIssued, IpmEa01OutcomeSuccess, IpmEa01ReasonNone},
+		{IpmEa01IssuedUnknown, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure},
+		{(ipm_ea01_phase_t)4, IpmEa01OutcomeSuccess, IpmEa01ReasonNone},
+	};
+	uint8_t reply[IpmEa01ReplyCapacity];
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		struct test_scope test = {0};
+		bind(&test, invalid[i]);
+		send(&test, owner, IpmEa01Submit, 1, submitted, sizeof(submitted), reply);
+		Assert(reply[32] == IpmEa01IssuedUnknown && reply[33] == IpmEa01OutcomeNone);
+		Assert(reply[34] == IpmEa01ReasonResultUnavailable);
+		send(&test, owner, IpmEa01Submit, 2, submitted, sizeof(submitted), reply);
+		Assert(test.issues == 1 && reply[32] == IpmEa01IssuedUnknown);
+	}
+}
+
 static void test_stop_uses_its_reserved_record(void) {
 	struct test_scope test = {
 		.result = {IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable}};
@@ -224,6 +276,8 @@ int main(void) {
 	RunTest(test_retransmission_and_retirement);
 	RunTest(test_unknown_and_storage_exhaustion);
 	RunTest(test_reply_requires_the_bound_endpoint);
+	RunTest(test_key_retirement_under_load);
+	RunTest(test_invalid_outcomes_stay_unknown);
 	RunTest(test_stop_uses_its_reserved_record);
 	return ipm_test_end();
 }

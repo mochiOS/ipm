@@ -16,7 +16,12 @@ typedef enum ipm_boot_result {
 	IpmBootPolicy,
 } ipm_boot_result_t;
 
-/* Only for the manifest-bound image authenticated by mBoot. */
-ipm_boot_result_t ipm_check_boot_modules(const uint8_t *image, size_t size);
+struct ipm_certificates;
+struct ipm_boot_rules;
+
+/* mBoot が認証した起動モジュールを、検証済みの初期登録に対して評価する。 */
+ipm_boot_result_t ipm_check_boot_modules(const uint8_t *image, size_t size,
+					 const struct ipm_certificates *registry,
+					 struct ipm_boot_rules *rules);
 
 #endif
