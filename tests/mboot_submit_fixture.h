@@ -708,6 +708,41 @@ static void measure_status(const uint8_t *control, size_t size, const uint8_t *s
 
 #if defined(IPM_TEST_EFFECT) && IPM_MBOOT_DOMAIN == 1
 #include "mboot_effect_fixture.h"
+#elif defined(IPM_TEST_GRID_QUERY) && IPM_MBOOT_DOMAIN == 1
+static void test_submit(void) {
+	uint8_t submit[] = {
+		0x8a, 0x82, 21, 1, 7, 0, 0x77, ':', ':', 'i', 'p', 'm', ':', ':',
+		'O', 'p', 't', 'i', 'o', 'n', 's', ':', ':', 'r', 'e', 'v', 'e', 'r', 's', 'e',
+		1, 0x82, 1, 1, 0x82, 19, 1, 0xf6, 0x82, 1, 1,
+		0x81, 0x81, 0x82, 0x82, 1, 0xf5, 0x82, 2, 0xf4};
+	const uint8_t reversed[] = {
+		0x83, 0, 1, 0x86, 0x82, 21, 1, 7, 2, 1, 0,
+		0x81, 0x81, 0x82, 0x82, 2, 0xf4, 0x82, 1, 0xf5};
+	const uint8_t empty[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 7, 2, 1, 0, 0xf6};
+	uint8_t ack[] = {0x82, 0x82, 21, 1, 7};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	uint8_t invalid[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 8, 0, 2, 2, 0xf6};
+
+	mark_window(PrivateWitness);
+	request(IpmEa01Submit, 1, submit, sizeof(submit), reversed, sizeof(reversed));
+	request(IpmEa01Submit, 2, submit, sizeof(submit), empty, sizeof(empty));
+	request(IpmEa01Ack, 3, ack, sizeof(ack), retired, sizeof(retired));
+
+	/* 内側の最後の列挙値だけを宣言範囲外にする。 */
+	submit[4]++;
+	submit[sizeof(submit) - 2] = 3;
+	request(IpmEa01Submit, 4, submit, sizeof(submit), invalid, sizeof(invalid));
+	ack[4]++;
+	request(IpmEa01Ack, 5, ack, sizeof(ack), retired, sizeof(retired));
+
+	/* 二つ目のセルを除き、CBOR としては正しい一要素の行を送る。 */
+	submit[4]++;
+	invalid[7]++;
+	submit[sizeof(submit) - 7] = 0x81;
+	request(IpmEa01Submit, 6, submit, sizeof(submit) - 3, invalid, sizeof(invalid));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+	report("EA01 QUERY: signed grid reversed once; invalid cell and short row denied\n");
+}
 #elif defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
 #ifdef IPM_TEST_QUERY_BUSY
 static void enqueue_query(size_t size) {

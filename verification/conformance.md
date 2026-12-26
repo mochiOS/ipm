@@ -295,8 +295,18 @@ INDEX と WITH_INDEX は64ビットの添字を境界検査する。eac の出�
 `boot_registry_test` の `nested_array_query` では構造体の二次元配列を使い、
 `out->grid[0][1].enabled` のように添字とフィールドを組み合わせて更新する。
 列挙値と真偽値を別の順で書き込み、全要素の符号化結果を照合する。
-内側の要素数や列挙値が不正な場合は返却値を残さない。二次元配列の実行確認は
-ホスト試験で行い、eac の `writes_nested_arrays_of_records` で署名と検証を行う。
+内側の要素数や列挙値が不正な場合は返却値を残さない。eac の
+`writes_nested_arrays_of_records` で署名と検証を行う。
+
+`modules-query-grid` は `boot_enum.idl` と `boot_enum.c` から署名済みモジュールを生成し、
+試験用の起動設定で `::ipm::Options::reverse` だけを許可する。System からポート17で
+照会し、反転結果の全バイト、再送時の非開示、未定義の列挙値と短い行の拒否を確認する。
+短い行も CBOR としては正しい。1 vCPU と 3 vCPU の両方で実行する。
+
+```sh
+HV_ACCEL=kvm HV_CPUS=1 scripts/test-ea-status.sh modules-query-grid
+HV_ACCEL=kvm HV_CPUS=3 scripts/test-ea-status.sh modules-query-grid
+```
 
 署名済みの操作制約は、同じモジュールで定義した操作だけに適用する。対象名、引数型、
 戻り型、読取り範囲と名前の重複を検査し、合計4096件までを操作別に宣言順に並べる。
