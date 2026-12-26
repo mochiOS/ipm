@@ -274,6 +274,16 @@ static void switches_only_complete_batches(void) {
 	const ipm_frame_stop_t drained = {dma, IpmDmaWrite, 1, 2, true, true, true};
 	Assert(ipm_frame_release(&table, &drained));
 
+	/* 別ドメインからの1バイトの仲介書込みにも独立した停止証拠が必要。 */
+	ipm_frame_ticket_t writer;
+	Assert(ipm_frame_reserve(&table, &policy, &writes[2], 1, &writer));
+	Assert(!ipm_frame_switch(&table, &policy, plans, stops, pages, 2, next));
+	Assert(ipm_frame_close(&table, writer));
+	Assert(!ipm_frame_release(&table, &drained));
+	Assert(!ipm_frame_switch(&table, &policy, plans, stops, pages, 2, next));
+	const ipm_frame_stop_t finished = {writer, IpmMediatedWrite, 2, 2, true, true, true};
+	Assert(ipm_frame_release(&table, &finished));
+
 	Assert(!ipm_frame_switch(&table, &policy, plans, stops, NULL, 2, next));
 	pages[1].ticket = old[0];
 	Assert(!ipm_frame_switch(&table, &policy, plans, stops, pages, 2, next));
@@ -300,7 +310,7 @@ static void switches_only_complete_batches(void) {
 	const ipm_frame_stop_t duplicate[] = {stops[0], stops[0]};
 	Assert(!ipm_frame_switch(&table, &policy, plans, duplicate, pages, 2, next));
 	plans[1].range.start += 4096;
-	Assert(!next[0].sequence && !next[1].sequence && table.sequence == 3);
+	Assert(!next[0].sequence && !next[1].sequence && table.sequence == 4);
 
 #ifdef IPM_TEST_VERIFY_INTERLEAVING
 	checking = &table;
@@ -315,6 +325,7 @@ static void switches_only_complete_batches(void) {
 #endif
 	Assert(!ipm_frame_switch(&table, &policy, plans, stops, pages, 2, next));
 	Assert(!ipm_frame_reserve(&table, &policy, &writes[1], 1, &dma));
+	Assert(!ipm_frame_reserve(&table, &policy, &writes[2], 1, &writer));
 	for (size_t i = 0; i < 2; i++) {
 		Assert(!ipm_frame_close(&table, old[i]));
 		Assert(ipm_frame_close(&table, next[i]));
