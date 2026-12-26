@@ -100,6 +100,15 @@ ea_policy_result_t ea_ipm_Ops_del_transition(
 
 ea_policy_result_t ea_ipm_Ops_get_authorize(const ea_context_t *ctx, const ea_ipm_Request_t *request)
 {
+	/* 試験用の状態 15 は書込み可能だが照会では非公開とする。 */
+	ea_ipm_LogicalRef_t ref;
+	if (ea_ipm_Logical_ref_at(ea_context_before(ctx), request->index, &ref) != Ok)
+		return Error;
+	ea_ipm_Logical_t item = {0u};
+	if (ea_ipm_Logical_read(ea_context_before(ctx), ref, &item) != Ok)
+		return Error;
+	if (item.state == 15u)
+		return Reject;
 	return Pass;
 }
 
