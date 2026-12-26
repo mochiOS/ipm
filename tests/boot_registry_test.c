@@ -499,9 +499,23 @@ static void logical_effects(void) {
 	Assert(store.version == 4 && store.current.count == 2 && store.retired == 2);
 	Assert(store.current.facts[1].state == 10);
 	Assert(change(&store, "::ipm::Ops::get", 32, 0, 0) == IpmPolicyInvalid);
-	store.version = UINT64_MAX;
-	Assert(change(&store, set, 32, 0, 3) == IpmPolicyLimit);
-	Assert(store.current.facts[1].state == 10);
+
+	/* 最終版まで確定できるが、次の版を要求した後は照会にも使えない。 */
+	store.version = UINT64_MAX - 1;
+	Assert(change(&store, set, 32, 0, 3) == IpmPolicyPass);
+	Assert(store.version == UINT64_MAX && ipm_boot_query_current(&store, UINT64_MAX));
+	Assert(change(&store, set, 32, 0, 10) == IpmPolicyLimit);
+	Assert(store.version == UINT64_MAX && store.current.facts[1].state == 3);
+	Assert(ipm_boot_effect_stopped(&store));
+	Assert(!ipm_boot_query_current(&store, UINT64_MAX));
+
+	ipm_effect_store_t snapshot;
+	Assert(!ipm_boot_snapshot(&store, &snapshot));
+	const uint64_t closed = store.access;
+	ipm_boot_close_effect(&store);
+	ipm_boot_quarantine(&store);
+	Assert(store.access == closed && ipm_boot_effect_stopped(&store));
+	Assert(change(&store, set, 32, 0, 10) != IpmPolicyPass);
 }
 
 static uint8_t *descriptor_after(const char *name, size_t remaining) {
@@ -2267,6 +2281,7 @@ static void logical_repair(void) {
 	exhausted.version = UINT64_MAX;
 	stop_checks = 0;
 	Assert(ipm_boot_review_repaired(&exhausted, 7, UINT64_MAX) == IpmPolicyLimit);
+	Assert(ipm_boot_review_repaired(&exhausted, 7, UINT64_MAX) == IpmPolicyReject);
 	Assert(!ipm_boot_snapshot(&exhausted, &snapshot));
 
 	ipm_clock_page_t page = {

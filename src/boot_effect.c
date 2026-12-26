@@ -74,6 +74,19 @@ static uint32_t stop_revision(uint64_t access) {
 	return (uint32_t)(access >> 32);
 }
 
+/* 読者数と確定中の印を残し、停止通番を再開不能な終端値に固定する。 */
+static uint64_t seal_access(ipm_effect_store_t *store) {
+	const uint64_t terminal = (uint64_t)UINT32_MAX << 32;
+	return __atomic_fetch_or(&store->access, terminal | Closed | Quarantined, __ATOMIC_ACQ_REL);
+}
+
+/* 確定版は単調増加する。固定した写しが最終版なら本体にも次の版はない。 */
+static bool has_next_version(ipm_effect_store_t *store, uint64_t version) {
+	if (version != UINT64_MAX) return true;
+	seal_access(store);
+	return false;
+}
+
 static void block_access(ipm_effect_store_t *store, unsigned flags) {
 	uint64_t access = __atomic_load_n(&store->access, __ATOMIC_RELAXED);
 	for (unsigned attempt = 0; attempt < 256 && stop_revision(access) < UINT32_MAX - 1; attempt++) {
@@ -83,7 +96,7 @@ static void block_access(ipm_effect_store_t *store, unsigned flags) {
 	}
 
 	/* 競合上限でも入口を閉じる。通番の最大値からは修復も再開もしない。 */
-	__atomic_fetch_or(&store->access, (UINT64_C(0xffffffff) << 32) | Closed | Quarantined, __ATOMIC_ACQ_REL);
+	seal_access(store);
 }
 
 void ipm_boot_quarantine(ipm_effect_store_t *store) {
@@ -238,7 +251,6 @@ static ipm_policy_result_t evaluate_change(const ipm_boot_rules_t *rules, const 
 	candidate->version = before->version;
 	targets &= ~before->retired;
 	if (!targets) return IpmPolicyReject;
-	if (before->version == UINT64_MAX) return IpmPolicyLimit;
 
 	ipm_boot_value_t args = {0};
 	if (!ipm_boot_arguments(rules, operation, request, &args)) return IpmPolicyInvalid;
@@ -298,6 +310,7 @@ static ipm_policy_result_t prepare_effect(const ipm_boot_rules_t *rules, ipm_eff
 	    ipm_boot_lookup(rules, request) == &rules->queries[rules->repair_index]))
 		return IpmPolicyReject;
 
+	if (!has_next_version(store, snapshot.version)) return IpmPolicyLimit;
 	const ipm_policy_result_t result = evaluate_change(rules, &snapshot, request, targets, candidate, false);
 	if (result == IpmPolicyPass) candidate->owner = store;
 	return result;
@@ -539,6 +552,7 @@ static ipm_policy_result_t repair_locked(ipm_effect_store_t *store, uint64_t epo
 	    !ipm_boot_graph(&store->current, contract->rules)) return IpmPolicyReject;
 
 	ipm_effect_candidate_t candidate;
+	if (!has_next_version(store, store->version)) return IpmPolicyLimit;
 	const ipm_policy_result_t result = evaluate_change(contract->rules, store, request,
 							   contract->targets, &candidate, true);
 	if (result != IpmPolicyPass) return result;
@@ -776,6 +790,12 @@ static ipm_policy_result_t review_repaired(ipm_effect_store_t *store, uint64_t e
 	if (!lock_stopped(store, Committing, &locked)) return IpmPolicyReject;
 
 	const ipm_policy_result_t result = review_locked(store, epoch, version, candidate, saved, NULL, CheckOnly);
+	if (result == IpmPolicyLimit && version == UINT64_MAX) {
+		/* 自身の永久閉鎖と、検査中に別の停止要求が先行した場合を区別する。 */
+		const uint64_t previous = seal_access(store);
+		__atomic_fetch_sub(&store->access, Committing, __ATOMIC_RELEASE);
+		return previous == locked ? IpmPolicyLimit : IpmPolicyReject;
+	}
 	const uint64_t previous = __atomic_fetch_sub(&store->access, Committing, __ATOMIC_ACQ_REL);
 	return previous == locked ? result : IpmPolicyReject;
 }
@@ -1051,7 +1071,7 @@ static ipm_policy_result_t commit_effect(ipm_effect_store_t *store, ipm_effect_c
 	candidate->owner = NULL;
 	if (!enter(store, Committing))
 		return ipm_boot_effect_stopped(store) ? IpmPolicyReject : IpmPolicyLimit;
-	if (store->version != candidate->version || store->version == UINT64_MAX) {
+	if (store->version != candidate->version || !has_next_version(store, store->version)) {
 		__atomic_fetch_sub(&store->access, Committing, __ATOMIC_RELEASE);
 		return IpmPolicyReject;
 	}

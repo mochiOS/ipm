@@ -24,14 +24,19 @@ struct competition {
 	int cpu;
 };
 
-static ipm_policy_result_t prepare(struct competition *run, ipm_effect_candidate_t *candidate,
-				    uint64_t id, uint8_t value) {
+static ipm_policy_result_t prepare_add(const ipm_boot_rules_t *rules, ipm_effect_store_t *store,
+					ipm_effect_candidate_t *candidate, uint64_t id, uint8_t value) {
 	static const uint8_t name[] = "::ipm::Ops::add";
 	uint8_t args[] = {0x82, 0, value};
 	const ipm_ea01_submit_t request = {
 		.operation = {name, sizeof(name) - 1}, .version = 1, .arguments = {args, sizeof(args)}};
 
-	return ipm_boot_prepare_effect(run->rules, &run->store, &request, logical_bit(id), candidate);
+	return ipm_boot_prepare_effect(rules, store, &request, logical_bit(id), candidate);
+}
+
+static ipm_policy_result_t prepare(struct competition *run, ipm_effect_candidate_t *candidate,
+				    uint64_t id, uint8_t value) {
+	return prepare_add(run->rules, &run->store, candidate, id, value);
 }
 
 /* 末尾の1バイトだけが別名からの書込みと重なる。 */
@@ -94,8 +99,17 @@ static void *compete(void *argument) {
 	}
 	if (run->lifetime) return NULL;
 
+	for (unsigned i = 0; i < Trials; i++) {
+		ipm_effect_candidate_t candidate;
+		pthread_barrier_wait(&run->barrier);
+		run->prepared = prepare(run, &candidate, 32, 8);
+		pthread_barrier_wait(&run->barrier);
+		run->committed = ipm_boot_commit_effect(&run->store, &candidate);
+		pthread_barrier_wait(&run->barrier);
+	}
+
 	replace_public_version(run);
-	for (unsigned i = 0; i < ClosingTrials; i++) {
+	for (unsigned i = 0; i < 2 * ClosingTrials; i++) {
 		pthread_barrier_wait(&run->barrier);
 		ipm_boot_close_effect(&run->store);
 		pthread_barrier_wait(&run->barrier);
@@ -162,6 +176,42 @@ static void run_trials(struct competition *run, const ipm_certificates_t *initia
 		pthread_barrier_wait(&run->barrier);
 		if (run->lifetime) verify_lifetime(run, i % 2 == 0, local);
 		else verify(run, i, local);
+	}
+}
+
+static void serial_add(const ipm_boot_rules_t *rules, ipm_effect_store_t *store, uint8_t value) {
+	ipm_effect_candidate_t candidate;
+	Assert(prepare_add(rules, store, &candidate, 32, value) == IpmPolicyPass);
+	Assert(ipm_boot_commit_effect(store, &candidate) == IpmPolicyPass);
+}
+
+static void compare_store(const ipm_effect_store_t *store, const ipm_effect_store_t *serial) {
+	Assert(store->version == serial->version && store->issued == serial->issued);
+	Assert(store->retired == serial->retired && store->access == serial->access);
+	Assert(ipm_same_projection(&store->current, &serial->current));
+}
+
+/* 同じ番号が両方で未登録でも、別の表の候補を取り違えず独立に確定する。 */
+static void race_independent(struct competition *run, const ipm_certificates_t *initial) {
+	const ipm_effect_store_t start = {.current = *initial, .version = 1};
+	ipm_effect_store_t left = start, right = start;
+	serial_add(run->rules, &left, 7);
+	serial_add(run->rules, &right, 8);
+
+	for (unsigned i = 0; i < Trials; i++) {
+		run->store = start;
+		ipm_effect_store_t local = start;
+		ipm_effect_candidate_t candidate;
+		pthread_barrier_wait(&run->barrier);
+		Assert(prepare_add(run->rules, &local, &candidate, 32, 7) == IpmPolicyPass);
+		Assert(ipm_boot_commit_effect(&run->store, &candidate) == IpmPolicyInvalid);
+		pthread_barrier_wait(&run->barrier);
+		Assert(ipm_boot_commit_effect(&local, &candidate) == IpmPolicyPass);
+		pthread_barrier_wait(&run->barrier);
+
+		Assert(run->prepared == IpmPolicyPass && run->committed == IpmPolicyPass);
+		compare_store(&local, &left);
+		compare_store(&run->store, &right);
 	}
 }
 
@@ -235,6 +285,31 @@ static void race_close(struct competition *run, const ipm_certificates_t *initia
 	}
 }
 
+/* 状態の最終版と停止通番の枯渇を競合させる。停止が後でも旧候補は再利用できない。 */
+static void race_last_version(struct competition *run, const ipm_certificates_t *initial) {
+	for (unsigned i = 0; i < ClosingTrials; i++) {
+		run->store = (ipm_effect_store_t){.current = *initial, .version = UINT64_MAX - 1,
+						  .access = (uint64_t)(UINT32_MAX - 1) << 32};
+		ipm_effect_candidate_t candidate, pending;
+		Assert(prepare(run, &candidate, 32, 7) == IpmPolicyPass);
+		Assert(prepare(run, &pending, 33, 8) == IpmPolicyPass);
+		pthread_barrier_wait(&run->barrier);
+		const ipm_policy_result_t result = ipm_boot_commit_effect(&run->store, &candidate);
+		pthread_barrier_wait(&run->barrier);
+
+		const bool published = result == IpmPolicyPass;
+		Assert(published || result == IpmPolicyReject);
+		Assert(run->store.version == (published ? UINT64_MAX : UINT64_MAX - 1));
+		Assert(run->store.current.count == initial->count + published);
+		Assert(ipm_boot_effect_stopped(&run->store));
+		Assert(!ipm_boot_query_current(&run->store, run->store.version));
+		Assert(ipm_boot_commit_effect(&run->store, &pending) == IpmPolicyReject);
+		const uint64_t closed = run->store.access;
+		ipm_boot_close_effect(&run->store);
+		Assert(run->store.access == closed && (closed >> 32) == UINT32_MAX);
+	}
+}
+
 static void race_frames(struct competition *run) {
 	for (unsigned i = 0; i < Trials; i++) {
 		ipm_memory_policy_t policy = {.backings = resources, .backing_count = 2};
@@ -276,15 +351,18 @@ void check_parallel_effects(const ipm_boot_rules_t *rules, const ipm_certificate
 	if (!started) {
 		run_trials(&run, initial);
 		if (!lifetime) {
+			race_independent(&run, initial);
 			race_query(&run, initial);
 			race_close(&run, initial);
+			race_last_version(&run, initial);
 			race_frames(&run);
 		}
 		Assert(!pthread_join(worker, NULL));
 		Assert(CPU_COUNT(&original) == 1 || sched_getcpu() != run.cpu);
 		if (lifetime) printf("Retirement races: %u trials, CPUs %d and %d\n", Trials, sched_getcpu(), run.cpu);
-		else printf("Effect commits: %u updates, %u query races, %u stops, %u frame races, CPUs %d and %d\n",
-		       Trials, Trials, ClosingTrials, Trials, sched_getcpu(), run.cpu);
+		else printf("Effect commits: %u updates, %u independent pairs, %u query races, "
+			    "%u stops, %u final versions, %u frame races, CPUs %d and %d\n",
+			    Trials, Trials, Trials, ClosingTrials, ClosingTrials, Trials, sched_getcpu(), run.cpu);
 	}
 	Assert(!sched_setaffinity(0, sizeof(original), &original));
 	Assert(!pthread_barrier_destroy(&run.barrier));
