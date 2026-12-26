@@ -62,6 +62,10 @@ static ipm_eap1_status_error_t begin(ipm_eap1_status_session_t *session,
 	return IpmEap1StatusOk;
 }
 
+static bool publication_blocked(const ipm_eap1_status_session_t *session) {
+	return session->publication_unknown || session->refresh_required || session->observed.permanent_closed;
+}
+
 ipm_eap1_status_error_t ipm_eap1_command_begin(ipm_eap1_status_session_t *session,
 					      ipm_eap1_kind_t kind,
 					      ipm_cbor_span_t payload,
@@ -70,8 +74,7 @@ ipm_eap1_status_error_t ipm_eap1_command_begin(ipm_eap1_status_session_t *sessio
 					      size_t *size) {
 	if (kind != IpmEap1PlanRegister && kind != IpmEap1Execute && kind != IpmEap1CloseGate)
 		return IpmEap1StatusInvalidArgument;
-	if (session != NULL && kind != IpmEap1CloseGate &&
-	    (session->publication_unknown || session->observed.permanent_closed))
+	if (session && kind != IpmEap1CloseGate && publication_blocked(session))
 		return IpmEap1StatusBusy;
 	return begin(session, kind, payload.data, payload.len, frame, capacity, size);
 }
@@ -119,7 +122,7 @@ ipm_eap1_status_error_t ipm_eap1_publish_begin(ipm_eap1_status_session_t *sessio
 	    expected_generation == 0 || expected_generation == UINT64_MAX ||
 	    !valid_ref(descriptor->candidate) || !valid_ref(descriptor->projection))
 		return IpmEap1StatusInvalidArgument;
-	if (session->publication_unknown || session->observed.permanent_closed)
+	if (publication_blocked(session))
 		return IpmEap1StatusBusy;
 	if (expected_generation < session->observed.generation) return IpmEap1StatusWrongGeneration;
 	if (deadline != NULL && (deadline->clock_epoch == 0 ||
@@ -146,6 +149,7 @@ ipm_eap1_status_error_t ipm_eap1_publish_begin(ipm_eap1_status_session_t *sessio
 	const ipm_eap1_status_error_t result =
 		begin(session, IpmEap1Publish, request, end, frame, capacity, size);
 	if (result == IpmEap1StatusOk) {
+		session->previous_confirmed = ipm_eap1_publication_matches(session);
 		session->expected_generation = expected_generation;
 		session->pending_descriptor = *descriptor;
 		session->publication_unknown = true;
@@ -159,7 +163,7 @@ ipm_eap1_status_error_t ipm_eap1_view_acquire(ipm_eap1_status_session_t *session
 					     size_t capacity,
 					     size_t *size) {
 	if (session == NULL || expected_generation == 0) return IpmEap1StatusInvalidArgument;
-	if (session->publication_unknown || session->observed.permanent_closed)
+	if (publication_blocked(session))
 		return IpmEap1StatusBusy;
 	if (expected_generation < session->observed.generation) return IpmEap1StatusWrongGeneration;
 
@@ -167,7 +171,7 @@ ipm_eap1_status_error_t ipm_eap1_view_acquire(ipm_eap1_status_session_t *session
 	const size_t end = 1 + ipm_write_cbor_uint(request + 1, expected_generation);
 	const ipm_eap1_status_error_t result =
 		begin(session, IpmEap1ViewAcquire, request, end, frame, capacity, size);
-	if (result == IpmEap1StatusOk) session->expected_generation = expected_generation;
+	if (result == IpmEap1StatusOk) session->view_generation = expected_generation;
 	return result;
 }
 
@@ -229,18 +233,30 @@ static bool same_descriptor(const ipm_eap1_descriptor_t *a, const ipm_eap1_descr
 
 static bool matches_publication(const ipm_eap1_status_session_t *session,
 				const ipm_eap1_state_t *state) {
-	return session->publication_unknown && state->published &&
+	return session->expected_generation && session->expected_generation != UINT64_MAX && state->published &&
 	       session->boot_epoch == state->boot_epoch &&
 	       session->expected_generation + 1 == state->generation &&
 	       same_descriptor(&session->pending_descriptor, &state->descriptor);
 }
 
+bool ipm_eap1_publication_matches(const ipm_eap1_status_session_t *session) {
+	return session && session->boot_epoch && !session->publication_unknown && !session->refresh_required &&
+	       matches_publication(session, &session->observed);
+}
+
 /* 同じ起動中に観測した公開記録は巻き戻さない。版が尽きても永久閉鎖は有効。 */
-static bool consistent_state(const ipm_eap1_state_t *previous, const ipm_eap1_state_t *next) {
+static bool consistent_state(const ipm_eap1_status_session_t *session, const ipm_eap1_state_t *next) {
+	const ipm_eap1_state_t *previous = &session->observed;
 	if (next->generation < previous->generation ||
 	    (previous->permanent_closed && !next->permanent_closed))
 		return false;
 	if (next->generation != previous->generation) return true;
+
+	/* 準備中と遮断中は同じ閉鎖ビットで表される。初回 Ready 後の未公開状態だけを区別する。 */
+	if (previous->gate_closed && !next->gate_closed) {
+		return session->activation_pending && session->pending_sequence == 2 &&
+		       session->pending_kind == IpmEap1StateStatus && !previous->published && !next->published;
+	}
 
 	return previous->published == next->published &&
 	       (!next->published || same_descriptor(&previous->descriptor, &next->descriptor));
@@ -270,9 +286,11 @@ static bool read_state(ipm_cbor_reader_t *reader, ipm_eap1_state_t *state) {
 	return true;
 }
 
-static bool read_phase(ipm_cbor_reader_t *reader) {
+static bool read_phase(ipm_cbor_reader_t *reader, bool *stopped) {
 	uint64_t phase;
-	return ipm_cbor_read_uint(reader, &phase) == IpmCborOk && phase <= 3;
+	if (ipm_cbor_read_uint(reader, &phase) != IpmCborOk || phase > 3) return false;
+	if (stopped) *stopped = phase == 2;
+	return true;
 }
 
 bool ipm_eap1_operation_confirmed(const ipm_eap1_status_reply_t *reply,
@@ -296,7 +314,7 @@ static bool read_status(ipm_cbor_reader_t *reader, const ipm_eap1_status_query_t
 	    ref.id != query->id || ref.generation != query->generation)
 		return false;
 	if (!query->has_step)
-		return read_ref(reader, &ref) && read_positive(reader, &epoch) && read_phase(reader);
+		return read_ref(reader, &ref) && read_positive(reader, &epoch) && read_phase(reader, NULL);
 
 	uint64_t step;
 	uint64_t permit;
@@ -308,10 +326,12 @@ static bool read_status(ipm_cbor_reader_t *reader, const ipm_eap1_status_query_t
 	if (spent != (permit >= 2 && permit <= 4)) return false;
 
 	const bool stopping = ipm_cbor_read_null(reader) != IpmCborOk;
-	if (stopping && !read_phase(reader)) return false;
+	bool stopped = false;
+	if (stopping && !read_phase(reader, &stopped)) return false;
 
 	*operation = (ipm_eap1_operation_t){
-		.issue_epoch = epoch, .permit = (uint8_t)permit, .spent = spent, .stopping = stopping};
+		.issue_epoch = epoch, .permit = (uint8_t)permit, .spent = spent,
+		.stopping = stopping, .stopped = stopped};
 	return true;
 }
 
@@ -330,7 +350,7 @@ static bool read_success(const ipm_eap1_status_session_t *session,
 		if (!read_state(reader, &reply->state)) return false;
 		if (session->boot_epoch != 0 && reply->state.boot_epoch != session->boot_epoch)
 			return false;
-		reply->publication_confirmed = matches_publication(session, &reply->state);
+		reply->publication_confirmed = session->publication_unknown && matches_publication(session, &reply->state);
 		return true;
 	case IpmEap1Publish:
 		reply->state.boot_epoch = session->boot_epoch;
@@ -338,15 +358,24 @@ static bool read_success(const ipm_eap1_status_session_t *session,
 		if (!read_array(reader, 5) || !read_positive(reader, &reply->state.generation) ||
 		    !read_descriptor(reader, &reply->state.descriptor))
 			return false;
-		reply->publication_confirmed = matches_publication(session, &reply->state);
+		reply->publication_confirmed = session->publication_unknown && matches_publication(session, &reply->state);
 		return reply->publication_confirmed;
 	case IpmEap1ViewAcquire:
 		return read_array(reader, 2) && read_positive(reader, &reply->state.generation) &&
-		       reply->state.generation == session->expected_generation &&
+		       reply->state.generation == session->view_generation &&
 		       read_ref(reader, &reply->view);
 	case IpmEap1ViewRelease: return ipm_cbor_read_null(reader) == IpmCborOk;
 	default: return false;
 	}
+}
+
+/* 明示的な拒否では旧版を残す。照会で見ただけの記述子を自分の公開とは扱わない。 */
+static void reject_publication(ipm_eap1_status_session_t *session) {
+	const ipm_eap1_state_t *old = &session->observed;
+	session->expected_generation = session->previous_confirmed ? old->generation - 1 : 0;
+	session->pending_descriptor = session->previous_confirmed ? old->descriptor : (ipm_eap1_descriptor_t){0};
+	session->publication_unknown = false;
+	session->refresh_required = true;
 }
 
 ipm_eap1_status_error_t ipm_eap1_status_accept(ipm_eap1_status_session_t *session,
@@ -380,21 +409,25 @@ ipm_eap1_status_error_t ipm_eap1_status_accept(ipm_eap1_status_session_t *sessio
 		if (!read_success(session, &reader, &reply) || ipm_cbor_finish(&reader) != IpmCborOk)
 			return IpmEap1StatusInvalidReply;
 		if (session->pending_kind == IpmEap1StateStatus || session->pending_kind == IpmEap1Publish) {
-			if (!consistent_state(&session->observed, &reply.state))
+			if (!consistent_state(session, &reply.state))
 				return IpmEap1StatusInvalidReply;
 			session->observed = reply.state;
 			session->boot_epoch = reply.state.boot_epoch;
 		}
+		if (session->pending_kind == IpmEap1StateStatus) session->refresh_required = false;
 		if (reply.publication_confirmed) session->publication_unknown = false;
 	} else if (session->pending_kind == IpmEap1Publish && reply.status != IpmEap1Unknown) {
-		session->publication_unknown = false;
+		reject_publication(session);
 	}
 
+	session->activation_pending = false;
 	*out = reply;
 	session->pending_sequence = 0;
 	return IpmEap1StatusOk;
 }
 
 void ipm_eap1_status_cancel(ipm_eap1_status_session_t *session) {
-	if (session != NULL) session->pending_sequence = 0;
+	if (session == NULL) return;
+	session->pending_sequence = 0;
+	session->activation_pending = false;
 }

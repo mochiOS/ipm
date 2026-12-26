@@ -9,7 +9,13 @@
 #include "abi/frame.h"
 #include "block.h"
 #include "boot_modules.h"
+#ifdef IPM_TEST_SEAL
+#include "../tests/boot_seal_fixture.h"
+#endif
 #include "boot_policy.h"
+#ifdef IPM_LOGICAL_REPAIR
+#include "boot_query.h"
+#endif
 #include "clock_page.h"
 #include "ea01.h"
 #include "ea01_stream.h"
@@ -20,46 +26,280 @@
 #include "platform.h"
 #include "status_stream.h"
 
+#if defined(IPM_LOGICAL_REPAIR) && defined(IPM_SYSTEM_QUERY)
+#ifdef IPM_TEST_REPAIR_STOP
+static bool first_stop = true;
+
+static void log_accepted_stop(const uint8_t *bytes, size_t length) {
+	static const char digits[] = "0123456789abcdef";
+	char line[32 + 2 * StatusFrameLimit] = "IPM: accepted stop ";
+	size_t end = sizeof("IPM: accepted stop ") - 1;
+	for (size_t i = 0; i < length; i++) {
+		line[end++] = digits[bytes[i] >> 4];
+		line[end++] = digits[bytes[i] & 15];
+	}
+	line[end++] = '\n';
+	call(Console, (uintptr_t)line, end);
+}
+#endif
+
+#ifdef IPM_TEST_PRIOR_STOP
+static void reject_prior_stop(const uint8_t *bytes, size_t length) {
+	static const uint8_t prior[] = {
+#include "prior_stop.inc"
+	};
+	/* 起動番号以外の停止条件が同じことを確認してから、前回の原本をそのまま渡す。 */
+	ipm_cbor_reader_t old = {.buf = prior, .len = sizeof(prior)};
+	ipm_cbor_reader_t current = {.buf = bytes, .len = length};
+	const size_t prefix = 2 + sizeof("ipm.stop.v4") - 1;
+	if (length < prefix || sizeof(prior) < prefix || memcmp(prior, bytes, prefix)) finish(59);
+	old.offset = current.offset = prefix;
+	uint64_t previous, now;
+	if (ipm_cbor_read_uint(&old, &previous) != IpmCborOk ||
+	    ipm_cbor_read_uint(&current, &now) != IpmCborOk || previous == now ||
+	    old.len - old.offset != current.len - current.offset ||
+	    memcmp(prior + old.offset, bytes + current.offset, old.len - old.offset)) finish(59);
+
+	memcpy(page, prior, sizeof(prior));
+	if (call(LogicalStop, sizeof(prior), 0) != InvalidArgument) finish(59);
+}
+#endif
+
+/* IPM の制御ページを使い、返却待ちの EA01 応答には触れない。 */
+static bool record_logical_stop(const uint8_t *bytes, size_t length, uint8_t digest[32]) {
+	if (!length || length > StatusFrameLimit) return false;
+#ifdef IPM_TEST_PRIOR_STOP
+	if (first_stop) reject_prior_stop(bytes, length);
+#endif
+	memcpy(page, bytes, length);
+	if (call(LogicalStop, length, 0) != 32) return false;
+	memcpy(digest, page, 32);
+#ifdef IPM_TEST_PRIOR_STOP
+	if (first_stop) {
+		reject_prior_stop(bytes, length);
+		static const char rejected[] = "IPM: prior boot stop rejected before and after registration\n";
+		call(Console, (uintptr_t)rejected, sizeof(rejected) - 1);
+	}
+#endif
+#ifdef IPM_TEST_REPAIR_STOP
+	if (first_stop) log_accepted_stop(bytes, length);
+	first_stop = false;
+#endif
+	return true;
+}
+
+/* 公開と照会は論理操作専用の通番を共有する。応答を確認できなければ候補を保持する。 */
+static bool logical_reply(ipm_eap1_status_session_t *session, uint64_t received, ipm_eap1_status_reply_t *reply) {
+	if (received <= StatusFrameLimit &&
+	    ipm_eap1_status_accept(session, session->peer, page, received, reply) == IpmEap1StatusOk)
+		return true;
+	ipm_eap1_status_cancel(session);
+	return false;
+}
+
+static bool read_logical_status(ipm_eap1_status_session_t *session, ipm_eap1_status_reply_t *reply) {
+	size_t size;
+	if (ipm_eap1_state_begin(session, page, sizeof(page), &size) != IpmEap1StatusOk) return false;
+	return logical_reply(session, call(LogicalStatus, size, 0), reply) && reply->status == IpmEap1Ok;
+}
+
+static bool logical_status(ipm_effect_store_t *store, ipm_eap1_status_session_t *session,
+			   const ipm_logical_stop_t *stop) {
+	ipm_eap1_status_reply_t reply;
+	return read_logical_status(session, &reply) && ipm_boot_confirm_stop(store, session, stop);
+}
+
+/* 遮断の応答が消失しても公開の確定と閉鎖を独立に確認する。 */
+static inline bool finish_logical_withdraw(ipm_effect_store_t *store, const ipm_resume_candidate_t *candidate,
+					   ipm_eap1_status_session_t *session, uint64_t received) {
+	ipm_eap1_status_reply_t reply;
+	if (logical_reply(session, received, &reply) && reply.status != IpmEap1Ok && reply.status != IpmEap1Unknown)
+		return false;
+	return read_logical_status(session, &reply) && reply.publication_confirmed &&
+	       ipm_boot_retire_resume(store, candidate, session);
+}
+
+/* 応答喪失時には同じ候補を再送せず、公開済みの原本を確認する。 */
+static inline bool finish_logical_resume(ipm_effect_store_t *store, const ipm_resume_candidate_t *candidate,
+					 ipm_eap1_status_session_t *session, uint64_t received,
+					 ipm_logical_issue_t *reservation) {
+	ipm_eap1_status_reply_t reply;
+	if (!logical_reply(session, received, &reply) || reply.status == IpmEap1Unknown) {
+		if (!read_logical_status(session, &reply)) return false;
+	}
+	if (!reply.publication_confirmed) return false;
+	if (reservation) return ipm_boot_issue_resume(store, candidate, session, reservation);
+	return ipm_boot_adopt_resume(store, candidate, session);
+}
+
+static bool logical_descriptor(uint64_t operation, const ipm_resume_candidate_t *candidate, uint8_t digests[64]) {
+	const size_t length = candidate->projection_size;
+	if (!length || length > StatusFrameLimit) return false;
+	memcpy(page, candidate->projection, length);
+	const size_t size = ipm_boot_resume_state(candidate, page + length, sizeof(page) - length);
+	if (!size || call(operation, length, size) != 64) return false;
+	memcpy(digests, page, 64);
+	return true;
+}
+
+static bool seal_logical_resume(const ipm_resume_candidate_t *candidate, uint8_t digests[64]) {
+	return logical_descriptor(SealLogicalResume, candidate, digests);
+}
+
+static bool verify_logical_resume(const ipm_resume_candidate_t *candidate, uint8_t digests[64]) {
+	return logical_descriptor(VerifyLogicalResume, candidate, digests);
+}
+#endif
+
+#ifdef IPM_REPAIR_ARGUMENTS
+static const uint8_t pinned_arguments[] = {
+#include "repair_arguments.inc"
+};
+#endif
+
+#ifdef IPM_TEST_LOGICAL_PUBLICATION
+#include "../tests/logical_publication_fixture.h"
+#endif
+
+#ifdef IPM_TEST_REPAIR_STOP
+static void test_logical_stop(ipm_effect_store_t *store, ipm_logical_repair_t *contract,
+			      ipm_eap1_status_session_t *logical, bool pending_observed, bool stop_recorded) {
+	ipm_logical_stop_t stop;
+	if (!pending_observed || !stop_recorded || !ipm_boot_read_stop(store, &stop) ||
+	    logical->observed.published || logical->observed.generation != stop.version ||
+	    stop.stop_revision != 1 || stop.query_ack != 3 || stop.effect_ack != 23 ||
+	    stop.query_boundary.cutoff != 4 || stop.effect_boundary.cutoff != 12 ||
+	    stop.boot_epoch != logical->boot_epoch ||
+	    stop.version != store->version || ipm_boot_query_current(store, stop.version))
+		finish(55);
+	uint8_t first[32], again[32];
+	if (!ipm_boot_measure_stop(store, &stop, first) ||
+	    !ipm_boot_measure_stop(store, &stop, again) || memcmp(first, again, sizeof(first)))
+		finish(56);
+
+	/* 停止証拠を両行に付けても、修復前の再開表は受理されない。 */
+	ipm_logical_stop_t premature = stop;
+	premature.repair_epoch = 7;
+	const size_t size = ipm_boot_resume_projection(contract, &premature, first, page, StatusFrameLimit);
+	if (!size || call(CheckLogicalResume, size, 0) != InvalidArgument) finish(56);
+
+	ipm_resume_candidate_t pending = {
+		.stop = premature, .old_epoch = 7, .new_epoch = 8,
+		.issued = store->issued, .retired = store->retired,
+		.state = store->current};
+	memcpy(pending.stop_digest, first, sizeof(first));
+	const size_t length = ipm_boot_resume_state(&pending, page + size, sizeof(page) - size);
+	if (!length || call(SealLogicalResume, size, length) != InvalidArgument ||
+	    call(VerifyLogicalResume, size, length) != InvalidArgument) finish(56);
+
+	ipm_boot_quarantine(store);
+	if (ipm_boot_measure_stop(store, &stop, again) ||
+	    !ipm_boot_read_stop(store, &stop) || stop.stop_revision != 2 ||
+	    !ipm_boot_measure_stop(store, &stop, again) || !memcmp(first, again, sizeof(first)) ||
+	    !logical_status(store, logical, &stop) || logical->observed.published)
+		finish(57);
+	/* 照会専用の通信先では、形式の正しい公開要求も拒否する。 */
+	const ipm_eap1_descriptor_t descriptor = {
+		.candidate = {BootResumeState, 8}, .projection = {BootResumeProjection, 8}
+	};
+	size_t request_size;
+	if (ipm_eap1_publish_begin(logical, stop.version, &descriptor, NULL, page, sizeof(page),
+				   &request_size) != IpmEap1StatusOk) finish(58);
+	const uint64_t response_size = call(LogicalStatus, request_size, 0);
+	ipm_eap1_status_reply_t denied;
+	if (response_size > StatusFrameLimit ||
+	    ipm_eap1_status_accept(logical, logical->peer, page, response_size, &denied) != IpmEap1StatusOk ||
+	    denied.status != IpmEap1Denied || logical->publication_unknown) finish(58);
+	if (ipm_boot_resume_closed(logical, &stop) || !logical_status(store, logical, &stop) ||
+	    logical->observed.published) finish(58);
+
+#ifdef IPM_TEST_LOGICAL_PUBLICATION
+	test_logical_publication(store, contract, logical, &stop);
+#endif
+	static const char verified[] = "IPM: logical scopes stopped and retired independently; new stop digest verified\n";
+	call(Console, (uintptr_t)verified, sizeof(verified) - 1);
+}
+#endif
+
+#ifdef IPM_LOGICAL_NOTICE
+#include "logical_notice.h"
+#ifdef IPM_TEST_REMOTE_REPAIR
+#include "../tests/logical_publication_fixture.h"
+#endif
+#endif
+
 #ifdef IPM_RECOVERY
 #include "recovery.h"
 #include "ea01_ref.h"
 
+static const ipm_memory_permit_t permit;
 static const ipm_memory_permit_t successor;
+static ipm_memory_stop_t stopped_mapping;
 static ipm_memory_mapping_t recovery_mapping;
 static uint8_t recovery_arguments[MailboxLimit];
 static size_t recovery_length;
 static uint8_t retired_plan[128];
 static size_t retired_length;
 static ipm_ea01_ref_t recovery_authority;
+static uint64_t recovery_epoch;
 static bool recovery_subscribed;
 static bool recovery_pending;
 static bool recovery_notified;
 
 static void notify_recovery(void) {
 	if (!recovery_subscribed || !recovery_pending || recovery_notified) return;
-	memcpy(mailbox, notice, sizeof(notice));
-	recovery_notified = call(Send, RecoveryPort, sizeof(notice)) == 0;
+	recovery_frame(mailbox, RecoveryNotice, recovery_epoch);
+	recovery_notified = call(Send, RecoveryPort, RecoverySize) == 0;
 }
 
-static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy) {
+/* 通常の申請元が終了しても、復旧側の終了を確認するまでポートを監視する。 */
+static void close_subscription(void) {
+	if (!recovery_subscribed || recovery_pending || recovery_notified) return;
+	memcpy(mailbox, subscription_closed, sizeof(subscription_closed));
+	if (call(Send, RecoveryPort, sizeof(subscription_closed)) != 0) finish(46);
+	recovery_subscribed = false;
+}
+
+/* 通知時と受領時の両方で、停止した割り当ての対象と世代を mBoot に照会する。 */
+static bool recovery_ready(void) {
+	const ipm_ea01_ref_t target = recovery_mapping.region;
+	return valid_ref(target) && call(RecoveryCheck, target.id, target.generation) == successor.epoch;
+}
+
+static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool active) {
 	if (recovery_message(RecoveryDomain, size, subscribe, sizeof(subscribe))) {
 		recovery_subscribed = true;
+		if (!active) close_subscription();
 		notify_recovery();
 		return;
 	}
 
-	if (!recovery_notified || !recovery_pending ||
-	    !recovery_message(RecoveryDomain, size, resume_request, sizeof(resume_request))) return;
+	if (!recovery_notified || !recovery_pending) return;
+	const uint64_t epoch = recovery_identifier(RecoveryDomain, size, RecoveryRequest);
+	if (!epoch) return;
+
+	/* 旧起動の申請は現在の通知も通常権限も消費しない。 */
+	if (epoch != recovery_epoch) {
+		recovery_frame(mailbox, RecoveryStale, epoch);
+		call(Send, RecoveryPort, RecoverySize);
+		return;
+	}
 
 	recovery_pending = false;
-	memcpy(mailbox, received, sizeof(received));
-	if (call(Send, RecoveryPort, sizeof(received)) != 0) return;
-	if (policy->quarantined || !policy->plan_size || call(RecoveryCheck, 2, 1) != 2) return;
+	recovery_frame(mailbox, RecoveryReceived, epoch);
+	if (call(Send, RecoveryPort, RecoverySize) != 0) return;
+	if (policy->quarantined || !policy->plan_size || !recovery_ready()) return;
+	/* mBoot が停止を確認した記録だけを保存する。以降の制御通信は同じページを使う。 */
+	stopped_mapping = (ipm_memory_stop_t){.control = permit.reservation, .epoch = permit.epoch};
+	memcpy(stopped_mapping.digest, page, sizeof(stopped_mapping.digest));
+
 	/* 再申請の認証と資源を再利用する権限は別々に検査する。 */
 	if (ipm_memory_reauthorize(policy, &recovery_mapping, recovery_authority)) {
 		retired_length = policy->plan_size;
 		memcpy(retired_plan, policy->plan, retired_length);
 		policy->plan_size = 0;
+		/* 旧表を閉じたまま、障害対象だけを単一の新規計画として再検査する。 */
+		policy->batch = NULL;
 		policy->permit = &successor;
 		static const char pending[] = "EA recovery: new plan required; mapping remains blocked\n";
 		call(Console, (uintptr_t)pending, sizeof(pending) - 1);
@@ -73,6 +313,17 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy) {
 
 #ifdef IPM_SYSTEM_QUERY
 #include "system_query.h"
+
+#ifdef IPM_LOGICAL_REPAIR
+static uint64_t logical_global_epoch(const void *context) {
+	const struct system_queries *queries = context;
+	const ipm_memory_permit_t *active = queries->policy->permit;
+	if (!active || !active->gates || !active->count) return 0;
+	const ipm_memory_gate_t global = active->gates[0];
+	if (global.kind || !same_ref(global.ref, (ipm_ea01_ref_t){11, 1})) return 0;
+	return active->epoch;
+}
+#endif
 #endif
 
 #ifdef IPM_TEST_QUERY
@@ -85,10 +336,17 @@ static ipm_clock_t boot_clock = {.page = &clock_page};
 
 enum { WindowSize = 3 * 4096 };
 _Static_assert(StatusFrameLimit == IpmMemoryPublicationCapacity, "memory publication capacity");
-#ifdef IPM_TEST_SECOND_USE
+#ifdef IPM_TEST_PARENT_CUTOFF
+static ipm_memory_policy_t *cutoff_policy;
+#endif
+#if defined(IPM_TEST_SECOND_USE) || defined(IPM_TEST_SHORTEN) || defined(IPM_TEST_PARENT_CUTOFF)
 enum { MappingUses = 2 };
 #else
-enum { MappingUses = 1 };
+enum { MappingUses = IPM_MAPPING_LIMIT };
+#endif
+
+#if IPM_MAPPING_LIMIT > 1
+static ipm_memory_batch_t mappings = {.limit = IPM_MAPPING_LIMIT};
 #endif
 
 static const ipm_memory_gate_t gates[] = {
@@ -100,7 +358,7 @@ static const ipm_memory_permit_t permit = {
 
 #ifdef IPM_RECOVERY
 static const ipm_memory_permit_t successor = {
-	.operation = {7, 2}, .step = 1, .epoch = 2, .reservation = {9, 2},
+	.operation = {7, 2}, .step = 1, .epoch = 2, .reservation = {9, 2}, .stop = &stopped_mapping,
 	.gates = gates, .count = sizeof(gates) / sizeof(gates[0])};
 
 static ipm_ea01_result_t submit_mapping(void *context, const ipm_ea01_submit_t *request) {
@@ -181,6 +439,14 @@ static void serve_stream(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
 	}
 }
 
+#ifdef IPM_TEST_SHORTEN
+/* 停止要求の認証と対象照合を通した上で、残り一回を期限付きに制限する。 */
+static bool shorten_parent(void *context, ipm_ea01_ref_t target) {
+	const ipm_eap1_deadline_t keep = {boot_clock.epoch, 0, UINT64_MAX};
+	return ipm_memory_shorten(context, target, keep);
+}
+#endif
+
 /* The measured boot registry owns the scope, parent grant and stop record.
  * Only the protected receiver can modify them during this boot. */
 static ipm_memory_capability_t serve(
@@ -219,14 +485,20 @@ static ipm_memory_capability_t serve(
 		.backings = &window_backing, .backing_count = 1,
 		.objects = objects, .count = sizeof(objects) / sizeof(objects[0]),
 		.permit = &permit, .publish = issue_mapping, .close = close_mapping, .context = context};
-	ipm_ea01_record_t records[1];
-	uint8_t requests[MailboxLimit];
+#ifdef IPM_TEST_PARENT_CUTOFF
+	cutoff_policy = &policy;
+#endif
+#if IPM_MAPPING_LIMIT > 1
+	policy.batch = &mappings;
+#endif
+	ipm_ea01_record_t records[IPM_MAPPING_LIMIT];
+	uint8_t requests[IPM_MAPPING_LIMIT * MailboxLimit];
 	ipm_ea01_control_record_t control = {
 		.target = {10, 1}, .id = {9, 1}, .stopper = {1, 1}, .observer = {1, 1}};
 	ipm_ea01_scope_t scope;
 	ipm_ea01_scope_config_t config = {
 		.scope = {11, 1}, .owner = {1, 1}, .recipient = {1, 1},
-		.records = records, .count = 1, .envelopes = requests,
+		.records = records, .count = IPM_MAPPING_LIMIT, .envelopes = requests,
 		.envelope_capacity = sizeof(requests),
 #ifdef IPM_RECOVERY
 		.issue = submit_mapping,
@@ -235,20 +507,45 @@ static ipm_memory_capability_t serve(
 #endif
 		.context = &policy,
 		.controls = {&control, 1, ipm_memory_revoke, observe_mapping, &policy}};
+#ifdef IPM_TEST_SHORTEN
+	config.controls.close = shorten_parent;
+#endif
 	ipm_frame_table_t frames = {0};
+	struct desktop_memory desktop;
 	if ((uintptr_t)window != registered[2].value.space.gpa ||
 	    !ipm_frame_bind(&frames, &policy, &registered[1], window, window_size) ||
 	    !ipm_memory_certify(&policy))
 		finish(2);
 	policy.fallback = control.target;
 	ipm_boot_rules_t rules;
+#ifdef IPM_TEST_SEAL
+	if (!info || !info->module_size) finish(47);
+#endif
 	if (info && info->module_size) {
+#ifdef IPM_TEST_SEAL
+		const ipm_boot_result_t result = ipm_check_boot_operation(
+			(const uint8_t *)info->module_start, info->module_size, &policy.registry, &rules,
+			maintenance_operation);
+		if (result == IpmBootOk && (!seal_preserved(&rules, "::ipm::Ops::edit") ||
+		    !seal_preserved(&rules, maintenance_operation))) finish(47);
+#else
 		const ipm_boot_result_t result = ipm_check_boot_modules(
 			(const uint8_t *)info->module_start, info->module_size, &policy.registry, &rules);
+#endif
 		if (result == IpmBootDependency) finish(48);
 		if (result != IpmBootOk) finish(47);
 		policy.rules = &rules;
 	}
+
+#ifdef IPM_LOGICAL_REPAIR
+	static const struct {
+		ipm_cbor_span_t name;
+		uint64_t targets;
+	} repair =
+#include "logical_repair.inc"
+	;
+	if (!policy.rules || !ipm_boot_register_repair(&rules, repair.name, repair.targets)) finish(47);
+#endif
 
 	/* 初期状態の検査がすべて終わるまで通信を開始しない。 */
 	ipm_stream_t stream = {0};
@@ -258,6 +555,15 @@ static ipm_memory_capability_t serve(
 
 	if (ipm_eap1_status_bind(session, (ipm_eap1_peer_t){Control, 1}) != IpmEap1StatusOk)
 		finish(2);
+
+	/* 初回の状態応答も、mBoot が読取り専用ページに固定した起動番号と照合する。 */
+	session->boot_epoch = clock_page.boot_epoch;
+	if (!session->boot_epoch) finish(49);
+#ifdef IPM_RECOVERY
+	recovery_epoch = clock_page.recovery_epoch;
+	if (!recovery_epoch) finish(49);
+#endif
+
 #ifdef IPM_TEST_QUERY
 	configure_sample(&config);
 #endif
@@ -267,6 +573,31 @@ static ipm_memory_capability_t serve(
 	struct system_queries queries = {0};
 	if (!policy.rules || !select_queries(&queries, &rules) || !bind_system_queries(&queries, &policy))
 		finish(47);
+#ifdef IPM_LOGICAL_REPAIR
+	ipm_logical_repair_t contract;
+	ipm_cbor_span_t arguments = {0};
+#ifdef IPM_REPAIR_ARGUMENTS
+	arguments = (ipm_cbor_span_t){pinned_arguments, sizeof(pinned_arguments)};
+#endif
+	if (!ipm_boot_bind_repair(&queries.store, &contract, &rules, repair.name, repair.targets, arguments))
+		finish(arguments.len ? 80 : 47);
+	if (queries.targets[rules.repair_index]) finish(47);
+	contract.boot_epoch = session->boot_epoch;
+	contract.measure = record_logical_stop;
+	contract.global_epoch = logical_global_epoch;
+	contract.seal_resume = seal_logical_resume;
+	contract.verify_resume = verify_logical_resume;
+	contract.registry = &policy.registry;
+	contract.context = &queries;
+	if (!ipm_boot_bind_scopes(&contract, &queries.scope, &queries.effects)) finish(47);
+	ipm_eap1_status_session_t logical;
+	if (ipm_eap1_status_bind(&logical, (ipm_eap1_peer_t){LogicalStatus, 1}) != IpmEap1StatusOk) finish(47);
+	logical.boot_epoch = session->boot_epoch;
+	uint64_t recorded_generation = 0;
+#ifdef IPM_TEST_REPAIR_STOP
+	bool pending_observed = false;
+#endif
+#endif
 #ifdef IPM_TEST_TIMED_OPERATION
 	/* 実際の時計ページに遅延保証がない場合を、署名済みの操作で検査する。 */
 	ipm_time_limit_t effect_limit = {.clock = boot_clock, .deadline = {boot_clock.epoch, 0, UINT64_MAX}};
@@ -283,10 +614,17 @@ static ipm_memory_capability_t serve(
 	const uint64_t before = boot_clock.sequence;
 	const ipm_eap1_state_t state = receive_control(session, state_size).state;
 	if (!ipm_clock_read(&boot_clock, NULL) || boot_clock.sequence <= before) finish(49);
+#ifdef IPM_TEST_LAST_REVISION
+	const uint64_t initial_revision = UINT64_MAX - 1;
+#else
+	const uint64_t initial_revision = 1;
+#endif
 	if (!state.gate_closed || state.permanent_closed || state.published ||
-	    state.generation != 1 || !accept_devices())
+	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop))
 		finish(42);
 
+	/* mBoot の Ready 応答後に限り、初期準備からの遷移を観測できる。 */
+	session->activation_pending = true;
 	enum block_phase phase = BlockAvailable;
 	const uint64_t client = UINT64_C(1) << BlockClient;
 	const uint64_t adapter = UINT64_C(1) << BlockAdapter;
@@ -294,12 +632,15 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_SYSTEM_QUERY
 	connected |= UINT64_C(1) << SystemQueryPort;
 #endif
-#ifdef IPM_RECOVERY
+#if defined(IPM_RECOVERY) || defined(IPM_LOGICAL_NOTICE)
 	connected |= UINT64_C(1) << RecoveryPort;
 #endif
 	size_t reply = 0;
 	unsigned recipient = 0;
 	uint64_t last_ticket = 0;
+#ifdef IPM_TEST_QUERY_BUSY
+	bool refused = false;
+#endif
 	while (connected != 0) {
 		/* Only defer the last reply. A failed send must not stall other clients. */
 		uint64_t ready = InvalidArgument;
@@ -310,6 +651,13 @@ static ipm_memory_capability_t serve(
 		if (ready == InvalidArgument && stream.in)
 			ready = call(WaitMailbox, connected, 1);
 		if (ready == InvalidArgument) ready = call(WaitMailbox, connected, 0);
+#ifdef IPM_SYSTEM_QUERY
+		/* mBoot からの起床理由。メールボックスのペイロードとしては受理しない。 */
+		if (ready == ExecSubmit && !isolated.count && !block_lease) {
+			if (call(ExecDecide, check_exec_pages() ? 1 : 0, 0) != 0) finish(42);
+			continue;
+		}
+#endif
 		const uint64_t delivered = ready >> MailboxSizeShift;
 		ready &= MailboxPorts;
 		if (ready == 0 || (ready & ~connected) != 0) finish(46);
@@ -320,7 +668,7 @@ static ipm_memory_capability_t serve(
 		if (!(connected & adapter) && phase == BlockIssued) finish(45);
 
 		static const unsigned ports[] = {11, 12,
-#ifdef IPM_RECOVERY
+#if defined(IPM_RECOVERY) || defined(IPM_LOGICAL_NOTICE)
 			RecoveryPort,
 #endif
 #ifdef IPM_SYSTEM_QUERY
@@ -335,8 +683,9 @@ static ipm_memory_capability_t serve(
 			if (size == InvalidArgument) {
 				connected &= ~bit;
 #ifdef IPM_RECOVERY
-				if (port == 11 && !recovery_pending)
-					connected &= ~(UINT64_C(1) << RecoveryPort);
+				if (port == 11) close_subscription();
+#elif defined(IPM_LOGICAL_NOTICE)
+				if (port == SystemQueryPort) deliver_stop(false);
 #endif
 				continue;
 			}
@@ -344,7 +693,20 @@ static ipm_memory_capability_t serve(
 			if (size > MailboxLimit) finish(3);
 #ifdef IPM_RECOVERY
 			if (port == RecoveryPort) {
-				receive_recovery(size, &policy);
+				receive_recovery(size, &policy, (connected & (UINT64_C(1) << 11)) != 0);
+				continue;
+			}
+#endif
+#ifdef IPM_LOGICAL_NOTICE
+			if (port == RecoveryPort) {
+#ifdef IPM_TEST_REMOTE_REPAIR
+				if (logical_notice.phase == NoticeConfirmed) {
+					test_remote_repair(size, &queries.store, &contract, &logical);
+					continue;
+				}
+#endif
+				receive_receipt(size, (connected & (UINT64_C(1) << SystemQueryPort)) != 0,
+						&queries.store, &logical);
 				continue;
 			}
 #endif
@@ -364,6 +726,58 @@ static ipm_memory_capability_t serve(
 			if (port == SystemQueryPort) selected = system_scope(&queries, frame, (size_t)size);
 #endif
 			reply = ipm_ea01_receive(selected, source, frame, (size_t)size, mailbox, MailboxLimit);
+#ifdef IPM_SYSTEM_QUERY
+			if (port == SystemQueryPort) {
+				if (queries.contract.limit && queries.contract.limit->closed)
+					ipm_issue_cutoff(&query_control(&queries)->boundary, IpmStopClock);
+				if (queries.store.limit && queries.store.limit->closed)
+					ipm_issue_cutoff(&effect_control(&queries)->boundary, IpmStopClock);
+			}
+#endif
+#ifdef IPM_TEST_QUERY_BUSY
+			if (port == SystemQueryPort && queries.record.serial) {
+				const ipm_query_grant_t *grant = &queries.grant;
+				if (grant->issued.deliveries != 1 || grant->issued.bytes != 1 ||
+				    !grant->cancelled || grant->confirmed || grant->uncertain) finish(81);
+				refused = true;
+			}
+#endif
+#if defined(IPM_LOGICAL_REPAIR) && defined(IPM_SYSTEM_QUERY)
+			/* 両側の最終 ACK 後だけ記録する。停止の受理で修復や再開は許可しない。 */
+			if (port == SystemQueryPort && query_control(&queries)->id.generation != recorded_generation &&
+			    query_control(&queries)->phase == IpmEa01ControlStopped &&
+			    effect_control(&queries)->phase == IpmEa01ControlStopped) {
+				ipm_logical_stop_t notice;
+				uint8_t digest[32];
+				if (ipm_boot_read_stop(&queries.store, &notice) &&
+				    ipm_boot_measure_stop(&queries.store, &notice, digest) && logical_status(&queries.store, &logical, &notice)) {
+					recorded_generation = notice.query_control.generation;
+#ifdef IPM_TEST_LOGICAL_ISSUE
+					if (recorded_generation == 2) {
+						if (notice.query_boundary.cutoff != 1 || notice.effect_boundary.cutoff != 1 ||
+						    queries.store.repair != &successors[0].contract) finish(75);
+						test_logical_publication(&queries.store, &successors[0].contract, &logical, &notice);
+					}
+#endif
+#ifdef IPM_LOGICAL_NOTICE
+					notify_logical_stop(digest, port, &reply);
+#endif
+				}
+			}
+#endif
+#ifdef IPM_TEST_REPAIR_STOP
+			/* 停止済みでも ACK 前の開示記録があれば証拠は完成しない。 */
+			if (port == SystemQueryPort && query_control(&queries)->phase == IpmEa01ControlStopped &&
+			    queries.record.serial) {
+				ipm_logical_stop_t stop;
+				if (ipm_boot_read_stop(&queries.store, &stop)) finish(54);
+				pending_observed = true;
+			}
+#endif
+#ifdef IPM_TEST_LOGICAL_ISSUE
+			if (recorded_generation && selected == &queries.effects && !queries.store.issue_epoch)
+				test_logical_stop(&queries.store, &contract, &logical, pending_observed, recorded_generation == 1);
+#endif
 			recipient = port;
 #ifdef IPM_RECOVERY
 			if (recovery_pending && recovery_subscribed && !recovery_notified) {
@@ -379,9 +793,53 @@ static ipm_memory_capability_t serve(
 			}
 		}
 	}
+#ifdef IPM_TEST_QUERY_BUSY
+	if (!refused || queries.record.serial || queries.scope.retired_through != 7 ||
+	    query_control(&queries)->phase != IpmEa01ControlStopped) finish(82);
+	static const char charged[] = "IPM: refused disclosure charged once without confirmation\n";
+	call(Console, (uintptr_t)charged, sizeof(charged) - 1);
+#endif
+#ifdef IPM_TEST_LOGICAL_ISSUE
+	ipm_logical_stop_t last;
+	if (recorded_generation != 3 || queries.store.issue_epoch != 3 || !ipm_boot_read_stop(&queries.store, &last) ||
+	    last.query_control.generation != 3 || last.effect_control.generation != 3 ||
+	    last.query_ack != 5 || last.effect_ack != 27 ||
+	    last.query_boundary.cutoff != 1 || last.effect_boundary.cutoff != 1 ||
+	    !ipm_boot_resume_closed(&logical, &last))
+		finish(75);
+	static const char reissued[] = "IPM: successor control records verified\n";
+	call(Console, (uintptr_t)reissued, sizeof(reissued) - 1);
+#elif defined(IPM_TEST_REPAIR_STOP)
+#ifdef IPM_LOGICAL_NOTICE
+	if (logical_notice.phase != NoticeConfirmed) finish(76);
+	static const char receipt[] = "IPM: logical receipt verified while stopped\n";
+	call(Console, (uintptr_t)receipt, sizeof(receipt) - 1);
+#endif
+#ifdef IPM_TEST_REMOTE_REPAIR
+	if (queries.store.repair_serial != 1 || queries.store.issue_epoch) finish(79);
+	static const char repaired[] = "IPM: recovery VM repair committed without reopening\n";
+	call(Console, (uintptr_t)repaired, sizeof(repaired) - 1);
+#endif
+	test_logical_stop(&queries.store, &contract, &logical, pending_observed, recorded_generation == 1);
+#endif
 #ifdef IPM_TEST_TIMED_OPERATION
 	if (!effect_limit.clock.failed && !query_limit.clock.failed) finish(51);
 	if (queries.store.version != 1 || queries.grant.issued.bytes) finish(52);
+	const ipm_ea01_control_record_t *timed = effect_limit.clock.failed
+		? effect_control(&queries) : query_control(&queries);
+	if (!ipm_issue_stopped(timed->boundary) || timed->boundary.cutoff ||
+	    timed->boundary.causes != (IpmStopClock | IpmStopRequested) ||
+	    timed->phase != IpmEa01ControlStopped) finish(83);
+	static const char combined[] = "IPM: clock and explicit stop retained at first cutoff\n";
+	call(Console, (uintptr_t)combined, sizeof(combined) - 1);
+#endif
+#ifdef IPM_TEST_SHORTEN
+	const ipm_memory_capability_t *parent = &objects[5].value.capability;
+	if (!parent->time_restricted || parent->closing || parent->remaining != 1 ||
+	    parent->mask != UINT64_MAX || objects[5].version != 3) finish(53);
+#endif
+#ifdef IPM_TEST_PARENT_CUTOFF
+	cutoff_policy = NULL;
 #endif
 	return objects[5].value.capability;
 }

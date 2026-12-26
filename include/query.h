@@ -34,6 +34,8 @@ typedef enum ipm_query_boundary {
 typedef enum ipm_query_delivery {
 	IpmQueryDelivered,
 	IpmQueryUncertain,
+	/* 端点に一切渡らなかったと確認できる場合だけ使う。 */
+	IpmQueryNotDelivered,
 } ipm_query_delivery_t;
 
 /* 一つの保護記録と同じ寿命を持つ。要求の参照先は保存済みの正準包絡。 */

@@ -427,6 +427,41 @@ static void publication_size_matches_encoding(void) {
 	Assert(!ipm_memory_publication_fits(&test.mapping, &permit, SIZE_MAX));
 }
 
+static void recovery_projection_requires_stop_evidence(void) {
+	struct fixture test;
+	setup(&test);
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	ipm_memory_stop_t stop = {.control = permit.reservation, .epoch = permit.epoch, .digest = {7}};
+	ipm_memory_permit_t next = permit;
+	next.epoch++;
+	next.operation.generation++;
+	next.reservation.generation++;
+	Assert(!ipm_memory_publication_fits(&test.mapping, &next, sizeof(arguments)));
+	next.stop = &stop;
+	Assert(ipm_memory_publication_fits(&test.mapping, &next, sizeof(arguments)));
+
+	const uint8_t digest[32] = {1};
+	uint8_t bytes[IpmMemoryResumeCapacity];
+	size_t length = ipm_memory_projection(&test.mapping, &next, digest, bytes, sizeof(bytes));
+	Assert(length > 8 * 43 && length <= sizeof(bytes) - sizeof(arguments));
+	Assert(!ipm_memory_projection(&test.mapping, &next, digest, bytes, length - 1));
+	Assert(ipm_memory_projection(&test.mapping, &next, digest, bytes, length) == length);
+
+	const uint8_t *rows = bytes + length - 8 * 43;
+	Assert(rows[-1] == 0x88);
+	for (size_t i = 0; i < 8; i++) {
+		const uint8_t prefix[] = {0x85, 0x82, (uint8_t)(11 + i), 1, 1, 2, 0x82, 9, 1, 0x58, 32};
+		Assert(!memcmp(rows, prefix, sizeof(prefix)));
+		Assert(!memcmp(rows + sizeof(prefix), stop.digest, sizeof(stop.digest)));
+		rows += 43;
+	}
+	stop.control.generation++;
+	Assert(!ipm_memory_publication_fits(&test.mapping, &next, sizeof(arguments)));
+	stop.control.generation--;
+	stop.epoch++;
+	Assert(!ipm_memory_publication_fits(&test.mapping, &next, sizeof(arguments)));
+}
+
 static void ancestor_cutoff_precedes_reissue(void) {
 	struct fixture test;
 	setup(&test);
@@ -914,6 +949,13 @@ static void recovery_does_not_reuse_initial_proofs(void) {
 	ipm_certificates_t current = rules.initial;
 	Assert(ipm_boot_check_resume(&rules, &current, &current) == IpmPolicyPass);
 
+	/* 既存の証票が残っていても、権限の対象が別世代なら前後どちらも拒否する。 */
+	Assert(current.facts[5].kind == IpmCapability);
+	current.facts[5].links[1].generation++;
+	Assert(ipm_boot_check_resume(&rules, &current, &rules.initial) == IpmPolicyReject);
+	Assert(ipm_boot_check_resume(&rules, &rules.initial, &current) == IpmPolicyReject);
+	current = rules.initial;
+
 	/* 消費前に不変条件が破れていれば、候補が健全でも再開できない。 */
 	current.facts[5].exhausted = true;
 	Assert(ipm_boot_check_resume(&rules, &current, &rules.initial) == IpmPolicyReject);
@@ -964,7 +1006,145 @@ static void cannot_drop_a_registered_deadline(void) {
 	Assert(!test.policy.registry.rule);
 }
 
+static void shortening_survives_lost_close_and_wider_retry(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_object_t *parent = &test.objects[4];
+	const ipm_eap1_deadline_t first = {7, 10, 90};
+	Assert(ipm_memory_certify(&test.policy));
+	Assert(!ipm_memory_shorten(&test.policy, parent->ref, (ipm_eap1_deadline_t){0, 0, 90}));
+	Assert(!ipm_memory_shorten(&test.policy, parent->ref, (ipm_eap1_deadline_t){7, 10, 10}));
+	Assert(!test.closes && !test.policy.limit_count && parent->version == 3);
+
+	Assert(!ipm_memory_shorten(&test.policy, parent->ref, first));
+	Assert(parent->version == 4 && parent->value.capability.closing);
+	denied(&test);
+
+	Assert(ipm_memory_shorten(&test.policy, parent->ref, (ipm_eap1_deadline_t){7, 0, 100}));
+	Assert(parent->version == 4 && test.closes == 2);
+	ipm_ea01_submit_t sibling = request;
+	sibling.authority.id = 9;
+	Assert(ipm_memory_issue(&test.policy, &sibling).reason == IpmEa01ReasonUnsupported);
+	Assert(!test.issued && parent->value.capability.remaining == 1);
+
+	Assert(ipm_memory_shorten(&test.policy, parent->ref, (ipm_eap1_deadline_t){7, 20, 95}));
+	const ipm_eap1_deadline_t *window = &test.policy.limits[0].window;
+	Assert(parent->version == 5 && window->clock_epoch == 7);
+	Assert(window->not_before == 20 && window->expires_at == 90);
+	parent->value.capability.time_restricted = false;
+	denied(&test);
+	Assert(!test.policy.registry.rule);
+}
+
+static void shortening_invalidates_existing_mapping(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_object_t *parent = &test.objects[4];
+	parent->value.capability.remaining = 2;
+	test.expected_remaining = 1;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+
+	const ipm_eap1_deadline_t keep = {7, 10, 90};
+	Assert(!ipm_memory_shorten(&test.policy, parent->ref, keep));
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(ipm_memory_shorten(&test.policy, parent->ref, keep));
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(parent->value.capability.remaining == 1 && test.issued == 1);
+}
+
+static void shortening_respects_registered_clock_and_version(void) {
+	const ipm_eap1_deadline_t original = {7, 10, 90};
+	const ipm_eap1_deadline_t attempts[] = {{7, 90, 100}, {8, 20, 70}, {7, 20, 70}};
+	for (size_t i = 0; i < 3; i++) {
+		struct fixture test;
+		setup(&test);
+		ipm_memory_object_t *parent = &test.objects[4];
+		parent->value.capability.deadline = &original;
+		if (i == 2) parent->version = UINT64_MAX;
+
+		Assert(!ipm_memory_shorten(&test.policy, parent->ref, attempts[i]));
+		Assert(ipm_memory_shorten(&test.policy, parent->ref, original));
+		Assert(!parent->value.capability.mask && parent->value.capability.deadline == &original);
+		Assert(parent->version == (i == 2 ? UINT64_MAX : 4));
+		denied(&test);
+	}
+}
+
+static void mapping_batch_refuses_overlap_before_debit(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_batch_t batch = {.limit = 3};
+	test.policy.batch = &batch;
+	test.objects[4].value.capability.remaining = 3;
+	test.expected_remaining = 2;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(batch.count == 1 && !batch.closed);
+	Assert(ipm_memory_issue(&test.policy, &request).reason == IpmEa01ReasonConflict);
+	Assert(test.issued == 1 && batch.count == 1 && test.objects[4].value.capability.remaining == 2);
+
+	uint8_t single[256], table[256];
+	size_t length = ipm_memory_projection(&test.mapping, &permit, batch.rows[0].digest, single, sizeof(single));
+	Assert(length && ipm_memory_table(&batch, &permit, table, length) == length);
+	Assert(!memcmp(single, table, length));
+	Assert(!ipm_memory_table(&batch, &permit, table, length - 1));
+}
+
+static void rejected_append_preserves_the_committed_plan(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_batch_t batch = {.limit = 2};
+	test.policy.batch = &batch;
+	test.objects[2].value.space.length = 8192;
+	test.objects[5].value.capability.range.length = 8192;
+	test.objects[4].value.capability.remaining = 2;
+	test.expected_remaining = 1;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+
+	const size_t length = test.policy.plan_size;
+	uint8_t saved[sizeof(test.policy.plan)];
+	memcpy(saved, test.policy.plan, length);
+
+	/* 二件目の射影が上限を超えても、一件目の照会に使う計画は変えない。 */
+	ipm_memory_gate_t dependencies[sizeof(gates) / sizeof(gates[0])];
+	memcpy(dependencies, gates, sizeof(gates));
+	ipm_memory_permit_t candidate = permit;
+	candidate.gates = dependencies;
+	for (size_t i = 0; i < candidate.count; i++) dependencies[i].ref.generation = UINT64_MAX;
+	test.policy.permit = &candidate;
+
+	const uint8_t second[] = {
+		0x86, 0x82, 3, 1, 0x82, 2, 1, 0x1a, 0, 3, 0x30, 0, 0x19, 0x10, 0, 0x19, 0x10, 0, 1};
+	ipm_ea01_submit_t append = request;
+	append.serial++;
+	append.arguments = (ipm_cbor_span_t){second, sizeof(second)};
+	Assert(ipm_memory_issue(&test.policy, &append).reason == IpmEa01ReasonResourceLimit);
+	Assert(test.issued == 1 && batch.count == 1 && !batch.closed);
+	Assert(test.objects[4].value.capability.remaining == 1);
+	Assert(test.policy.plan_size == length && memcmp(saved, test.policy.plan, length) == 0);
+}
+
+static void uncertain_mapping_seals_the_batch(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_batch_t batch = {.limit = 2};
+	test.policy.batch = &batch;
+	test.objects[4].value.capability.remaining = 2;
+	test.expected_remaining = 1;
+	test.result = (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01IssuedUnknown);
+	Assert(batch.closed && batch.count == 1 && test.issued == 1);
+	Assert(ipm_memory_issue(&test.policy, &request).reason == IpmEa01ReasonConflict);
+	Assert(test.objects[4].value.capability.remaining == 1 && test.issued == 1);
+}
+
 int main(void) {
+	RunTest(mapping_batch_refuses_overlap_before_debit);
+	RunTest(rejected_append_preserves_the_committed_plan);
+	RunTest(uncertain_mapping_seals_the_batch);
+	RunTest(shortening_survives_lost_close_and_wider_retry);
+	RunTest(shortening_invalidates_existing_mapping);
+	RunTest(shortening_respects_registered_clock_and_version);
 	RunTest(refuses_timed_cpu_before_reserving);
 	RunTest(cannot_drop_a_registered_deadline);
 	RunTest(recovery_does_not_reuse_initial_proofs);
@@ -996,6 +1176,7 @@ int main(void) {
 	RunTest(publication_capacity_precedes_charging);
 	RunTest(maximum_dependencies_preserve_the_stop_path);
 	RunTest(publication_size_matches_encoding);
+	RunTest(recovery_projection_requires_stop_evidence);
 	RunTest(ancestor_cutoff_precedes_reissue);
 	RunTest(exhausted_version_still_allows_cutoff);
 	RunTest(cutoff_survives_lost_reply_and_retirement);

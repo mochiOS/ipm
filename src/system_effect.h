@@ -6,18 +6,19 @@
 #ifndef IPM_SYSTEM_EFFECT_H
 #define IPM_SYSTEM_EFFECT_H
 
-static const ipm_ea01_ref_t effect_authority = {23, 1};
-
 static ipm_ea01_result_t issue_effect(void *context, const ipm_ea01_submit_t *request) {
 	struct system_queries *queries = context;
 	const ipm_boot_rules_t *rules = queries->policy->rules;
 	const ipm_boot_query_t *entry = ipm_boot_lookup(rules, request);
 	ipm_ea01_reason_t reason = IpmEa01ReasonDenied;
-	if (entry && entry->effect && !queries->effect_control.closed && current_projection(queries) &&
-	    same_ref(request->authority, effect_authority) && same_ref(request->principal, system_peer)) {
+	if (entry && entry->effect && !effect_control(queries)->closed &&
+	    ipm_issue_open(&effect_control(queries)->boundary) && current_projection(queries) &&
+	    same_ref(request->authority, effect_control(queries)->target) && same_ref(request->principal, system_peer)) {
 		const uint64_t targets = queries->targets[entry - rules->queries];
 		switch (ipm_boot_apply(rules, &queries->store, request, targets)) {
 		case IpmPolicyPass:
+			/* 変更の確定時だけ進める。同じ要求への再応答では呼ばれない。 */
+			ipm_issue_record(&effect_control(queries)->boundary);
 			return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 		case IpmPolicyReject: break;
 		case IpmPolicyInvalid: reason = IpmEa01ReasonInvalid; break;
@@ -30,23 +31,27 @@ static ipm_ea01_result_t issue_effect(void *context, const ipm_ea01_submit_t *re
 
 static bool close_effect(void *context, ipm_ea01_ref_t target) {
 	struct system_queries *queries = context;
-	if (!same_ref(target, effect_authority)) return false;
+	if (!same_ref(target, effect_control(queries)->target)) return false;
+	ipm_issue_cutoff(&effect_control(queries)->boundary, IpmStopRequested);
 	ipm_boot_close_effect(&queries->store);
 	queries->effects.query_closed = true;
 	return true;
 }
 
 static ipm_ea01_control_phase_t observe_effect(void *context, ipm_ea01_ref_t target) {
-	const struct system_queries *queries = context;
-	return ipm_boot_effect_stopped(&queries->store) && same_ref(target, effect_authority)
-		? IpmEa01ControlStopped : IpmEa01ControlDraining;
+	struct system_queries *queries = context;
+	if (!same_ref(target, effect_control(queries)->target) || !ipm_boot_effect_stopped(&queries->store))
+		return IpmEa01ControlDraining;
+	if (query_control(queries)->closed && !ipm_boot_drain_closed(&queries->store, &queries->scope))
+		return IpmEa01ControlDraining;
+	return IpmEa01ControlStopped;
 }
 
 static bool bind_system_effects(struct system_queries *queries) {
 	queries->effect_control = (ipm_ea01_control_record_t){
-		.target = effect_authority, .id = {24, 1}, .stopper = system_peer, .observer = system_peer};
+		.target = {BootEffectAuthority, BootOperationGeneration}, .id = {BootEffectControl, BootOperationGeneration}, .stopper = system_peer, .observer = system_peer};
 	const ipm_ea01_scope_config_t config = {
-		.scope = {22, 1}, .owner = system_peer, .recipient = system_peer,
+		.scope = {BootEffectScope, BootOperationGeneration}, .owner = system_peer, .recipient = system_peer,
 		.records = &queries->effect_record, .count = 1, .envelopes = queries->effect_request,
 		.envelope_capacity = sizeof(queries->effect_request), .issue = issue_effect,
 		.context = queries,
@@ -65,8 +70,12 @@ static ipm_ea01_scope_t *system_scope(struct system_queries *queries, const uint
 	ipm_ea01_ref_t ref;
 	if (ipm_cbor_read_array(&reader, &fields) != IpmCborOk || !read_ref(&reader, &ref))
 		return &queries->scope;
-	if (same_ref(ref, queries->effects.config.scope) || same_ref(ref, effect_authority) ||
-	    same_ref(ref, queries->effect_control.id)) return &queries->effects;
+	if (header.kind == IpmEa01ControlStatus) {
+		ipm_ea01_scope_t *old = ipm_boot_stopped_control(queries->store.repair, ref);
+		if (old) return old;
+	}
+	if (same_ref(ref, queries->effects.config.scope) || same_ref(ref, effect_control(queries)->target) ||
+	    same_ref(ref, effect_control(queries)->id)) return &queries->effects;
 	return &queries->scope;
 }
 

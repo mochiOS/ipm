@@ -236,7 +236,85 @@ static void rejects_ignored_limit(void) {
 	Assert(!current.count && !current.rule);
 }
 
+static void rechecks_core_without_reusing_or_replacing_proofs(void) {
+	const ipm_fact_t facts[] = {
+		{.ref = {1, 1}, .kind = Selector, .links = {{2, 1}}},
+		{.ref = {2, 1}, .kind = Target, .state = 1},
+	};
+	ipm_certificates_t current = {0};
+	Assert(ipm_certify(&current, facts, 2, safe_selection));
+
+	calls = 0;
+	current.dependencies[0] = 0;
+	current.cost[1] = 0;
+	Assert(ipm_revalidate(&current, safe_selection));
+	Assert(calls == 2 && !current.dependencies[0] && !current.cost[1]);
+
+	current.facts[1].state = 0;
+	Assert(!ipm_revalidate(&current, safe_selection));
+	current.facts[1].state = 1;
+
+	/* 不正な並びや規則の差し替えは、規則を呼び出す前に検出する。 */
+	calls = 0;
+	Assert(!ipm_revalidate(&current, enumerate_targets));
+	current.facts[1].ref.id = 1;
+	Assert(!ipm_revalidate(&current, safe_selection));
+	current.facts[1] = facts[0];
+	current.facts[0] = facts[1];
+	Assert(!ipm_revalidate(&current, safe_selection));
+	current.count = IpmInvariantCapacity + 1;
+	Assert(!ipm_revalidate(&current, safe_selection));
+	Assert(!calls);
+}
+
+static void compares_the_complete_boot_projection(void) {
+	const ipm_fact_t facts[] = {
+		{.ref = {1, 1}, .kind = Selector, .links = {{2, 1}}},
+		{.ref = {2, 1}, .kind = Target, .state = 1},
+	};
+	ipm_certificates_t initial = {0};
+	Assert(ipm_certify(&initial, facts, 2, safe_selection));
+
+	ipm_certificates_t current = initial;
+	current.dependencies[0] = 0;
+	current.cost[1] = 0;
+	calls = 0;
+	Assert(ipm_same_projection(&current, &initial));
+
+	current.facts[1].retiring = true;
+	Assert(!ipm_same_projection(&current, &initial));
+	current = initial;
+	current.facts[1].exhausted = true;
+	Assert(!ipm_same_projection(&current, &initial));
+	current = initial;
+	current.facts[0].links[2].generation++;
+	Assert(!ipm_same_projection(&current, &initial));
+	current = initial;
+	current.facts[0].ref.generation++;
+	Assert(!ipm_same_projection(&current, &initial));
+	current = initial;
+	current.facts[1].state++;
+	Assert(!ipm_same_projection(&current, &initial));
+	current = initial;
+	current.facts[1].kind++;
+	Assert(!ipm_same_projection(&current, &initial));
+
+	current = initial;
+	current.rule = enumerate_targets;
+	Assert(!ipm_same_projection(&current, &initial));
+	current = initial;
+	current.count--;
+	Assert(!ipm_same_projection(&current, &initial));
+	current.count = IpmInvariantCapacity + 1;
+	Assert(!ipm_same_projection(&current, &current));
+	ipm_invalidate(&current);
+	Assert(!ipm_same_projection(&current, &current));
+	Assert(!calls);
+}
+
 int main(void) {
+	RunTest(compares_the_complete_boot_projection);
+	RunTest(rechecks_core_without_reusing_or_replacing_proofs);
 	RunTest(replaces_reads_after_a_successful_switch);
 	RunTest(rejection_discards_all_candidate_reads);
 	RunTest(tracks_membership_and_generation);

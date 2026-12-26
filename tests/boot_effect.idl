@@ -36,6 +36,10 @@ module ipm {
     @ea::reference("::ipm::Watch")
     struct WatchRef { ea::ObjectRef value; };
 
+    @ea::relation(source = "::ipm::Logical", target = "::ipm::Watch")
+    @ea::retention(ea::REF_RETENTION_STRONG)
+    struct WatchLink { uint64 state; };
+
     struct Request {
         uint64 index;
         uint64 value;
@@ -104,6 +108,16 @@ module ipm {
         @ea::reads("::ipm::Watch")
         @ea::writes("::ipm::Watch")
         ea::OperationResult zap(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::Logical,::ipm::Watch")
+        @ea::writes("::ipm::WatchLink")
+        ea::OperationResult pin(in Request request);
+
+        @ea::effect
+        @ea::reads("::ipm::WatchLink")
+        @ea::writes("::ipm::WatchLink")
+        ea::OperationResult pop(in Request request);
 
         @ea::query
         @ea::reads("::ipm::Logical")

@@ -283,8 +283,17 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 	if (ins->arg != Count && !ins->arity) return false;
 	const bool edge = ins->arg == BootEdgeCount || ins->arg == BootEdgeAt || ins->arg >= BootLink;
 	if (edge != ipm_edge_kind(ins->source)) return false;
+	if (edge) {
+		const ipm_boot_types_t *types = program->types;
+		const ipm_edge_types_t pair = types->endpoints[ins->source - IpmEdge];
+		if (pair.source >= MaxBootTypes || pair.target >= MaxBootTypes || program->words[type] != 1)
+			return false;
+		ins->operand.endpoints = (ipm_edge_types_t){types->kind[pair.source], types->kind[pair.target]};
+		if (!mutation) program->reads |= 1u << ins->source;
+		return true;
+	}
 	if (mutation && ipm_projected_kind(ins->source)) return ins->operand.value == 2;
-	if (mutation) return (edge || ins->source == IpmLogical) && ins->operand.value == 1;
+	if (mutation) return ins->source == IpmLogical && ins->operand.value == 1;
 	program->reads |= 1u << ins->source;
 	return true;
 }
@@ -292,7 +301,8 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 static bool decode_constant(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types,
 			    ipm_instruction_t *ins) {
 	const uint8_t type = ins->arg;
-	if (types && type && type == types->logical_ref) {
+	/* 端点の型付き空参照は検索時にワイルドカードとして扱う。 */
+	if (types && type < MaxBootTypes && types->endpoint_ref[type]) {
 		ins->operand.value = 0;
 		return ipm_cbor_read_null(reader) == IpmCborOk;
 	}
@@ -442,19 +452,23 @@ static bool push(struct state *state, uint8_t type) {
 	return true;
 }
 
-static bool edge_signature(struct state *state, const ipm_instruction_t *ins, uint8_t endpoint) {
+static bool edge_signature(struct state *state, const ipm_instruction_t *ins,
+			   const ipm_boot_types_t *types) {
+	const ipm_edge_types_t pair = types->endpoints[ins->source - IpmEdge];
+	const uint8_t source = types->reference[pair.source];
+	const uint8_t target = types->reference[pair.target];
 	const uint8_t edge = (uint8_t)ins->arity;
 	const uint8_t attrs = (uint8_t)ins->target;
 	switch (ins->arg) {
 	case BootEdgeCount:
-		return pop(state, endpoint) && pop(state, endpoint) && pop(state, View) &&
+		return pop(state, target) && pop(state, source) && pop(state, View) &&
 		       push(state, ApiStatus) && push(state, U64);
 	case BootEdgeAt:
-		return pop(state, U64) && pop(state, endpoint) && pop(state, endpoint) &&
+		return pop(state, U64) && pop(state, target) && pop(state, source) &&
 		       pop(state, View) && push(state, ApiStatus) && push(state, edge) &&
-		       push(state, endpoint) && push(state, endpoint) && push(state, attrs);
+		       push(state, source) && push(state, target) && push(state, attrs);
 	case BootLink:
-		return pop(state, attrs) && pop(state, endpoint) && pop(state, endpoint) &&
+		return pop(state, attrs) && pop(state, target) && pop(state, source) &&
 		       pop(state, Transition) && push(state, ApiStatus) && push(state, edge);
 	case BootUnlink: case BootEdgeUpdate:
 		return (ins->arg == BootUnlink || pop(state, attrs)) && pop(state, edge) &&
@@ -506,7 +520,7 @@ static bool transfer(struct state *state, ipm_instruction_t *ins, const struct p
 		if (arg == Mode || arg == Before || arg == After)
 			return pop(state, Context) && push(state, arg == Mode ? RequestMode : View);
 		if (ipm_edge_kind(ins->source))
-			return edge_signature(state, ins, program->types->logical_ref);
+			return edge_signature(state, ins, program->types);
 		const uint8_t reference = (uint8_t)ins->arity;
 		if (arg >= BootCreate) {
 			if (arg != BootDestroy && !pop(state, (uint8_t)ins->target)) return false;

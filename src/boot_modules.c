@@ -106,6 +106,9 @@ static bool owns_name(ipm_cbor_span_t module, ipm_cbor_span_t name) {
 }
 
 struct registry {
+	const char *operation;
+	bool registered;
+	ipm_cbor_span_t declarations;
 	ipm_boot_rules_t *program;
 	ipm_cbor_span_t names[MaxBootRules];
 	ipm_cbor_reader_t constraints;
@@ -132,17 +135,30 @@ static const struct {
 	{"::ipm::Principal", "::ipm::PrincipalRef", IpmPrincipal},
 };
 
-static bool object_type(ipm_cbor_reader_t *reader, uint8_t kind, bool *has_exhausted) {
+/* 寿命の宣言は終了の契機だけを決める。実資源の寿命は論理操作で変更しない。 */
+static bool lifecycle(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, uint8_t kind) {
+	enum { Automatic, Explicit, Hybrid, Persistent };
+	uint64_t mode;
+	if (ipm_cbor_read_uint(reader, &mode) != IpmCborOk || mode > Persistent) return false;
+	if (kind != IpmLogical && !ipm_projected_kind(kind)) return mode == Explicit;
+
+	if (mode == Automatic || mode == Hybrid) types->automatic |= 1u << kind;
+	if (mode == Automatic || mode == Persistent) types->no_destroy |= 1u << kind;
+	return true;
+}
+
+static bool object_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index) {
+	const uint8_t kind = types->kind[index];
 	uint64_t fields;
 	if (!array(reader, 4) || !number(reader, 6) ||
 	    ipm_cbor_read_array(reader, &fields) != IpmCborOk ||
 	    !(fields == 1 || (fields == 2 && kind == IpmCapability))) return false;
 
 	if (!array(reader, 2) || !text(reader, "state") || !text(reader, "::ea::U64")) return false;
-	*has_exhausted = fields == 2;
-	if (*has_exhausted && (!array(reader, 2) || !text(reader, "exhausted") ||
+	types->has_exhausted[index] = fields == 2;
+	if (fields == 2 && (!array(reader, 2) || !text(reader, "exhausted") ||
 			       !text(reader, "::ea::Bool"))) return false;
-	return number(reader, 1) && array(reader, 0);
+	return lifecycle(reader, types, kind) && array(reader, 0);
 }
 
 static bool named(ipm_cbor_span_t value, const char *expected) {
@@ -216,16 +232,20 @@ static bool array_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_
 	return true;
 }
 
-/* この構成では両端が論理オブジェクトで、辺の属性は状態値だけ。 */
+/* 宣言順に依存しないよう、端点は型表の読み込み後に検査する。 */
 static bool edge_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index) {
+	ipm_cbor_span_t source, target;
 	uint64_t retention;
 	int dependency;
 	if (!array(reader, 6) || !number(reader, 7) || !array(reader, 1) || !array(reader, 2) ||
 	    !text(reader, "state") || !text(reader, "::ea::U64") ||
-	    !text(reader, "::ipm::Logical") || !text(reader, "::ipm::Logical") ||
+	    ipm_cbor_read_text(reader, &source) != IpmCborOk ||
+	    ipm_cbor_read_text(reader, &target) != IpmCborOk ||
 	    ipm_cbor_read_uint(reader, &retention) != IpmCborOk || retention > 1 ||
 	    ipm_cbor_read_bool(reader, &dependency) != IpmCborOk) return false;
 	if (types->edge_count >= IpmProjection - IpmEdge) return false;
+	types->endpoints[types->edge_count] = (ipm_edge_types_t){
+		member_id(types, source), member_id(types, target)};
 	const uint8_t kind = (uint8_t)(IpmEdge + types->edge_count++);
 	const uint32_t mask = 1u << kind;
 	types->kind[index] = kind;
@@ -257,6 +277,8 @@ static bool reference_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, s
 
 /* 権限を派生しない関連だけを受理する。所有者の失効契約は別の検査を要する。 */
 static bool projected_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index) {
+	if (types->projection_count >= IpmKindLimit - IpmProjection) return false;
+	const uint8_t kind = (uint8_t)(IpmProjection + types->projection_count);
 	ipm_cbor_span_t field;
 	uint64_t retention;
 	int dependency;
@@ -264,7 +286,7 @@ static bool projected_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, s
 	    !array(reader, 2) || !text(reader, "state") || !text(reader, "::ea::U64") ||
 	    !array(reader, 2) || ipm_cbor_read_text(reader, &field) != IpmCborOk ||
 	    !identifier(field) || named(field, "state") || !text(reader, "::ipm::LogicalRef") ||
-	    !number(reader, 1) || !array(reader, 1) || !array(reader, 6) ||
+	    !lifecycle(reader, types, kind) || !array(reader, 1) || !array(reader, 6) ||
 	    !number(reader, 1) || !number(reader, 0) ||
 	    ipm_cbor_read_uint(reader, &retention) != IpmCborOk || retention > 1 ||
 	    ipm_cbor_read_bool(reader, &dependency) != IpmCborOk ||
@@ -280,8 +302,7 @@ static bool projected_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, s
 		    !memcmp(name.data + owner.len + 2, field.data, field.len)) return false;
 	}
 
-	if (types->projection_count >= IpmKindLimit - IpmProjection) return false;
-	const uint8_t kind = (uint8_t)(IpmProjection + types->projection_count++);
+	types->projection_count++;
 	const uint32_t mask = 1u << kind;
 	types->kind[index] = kind;
 	types->relations |= mask;
@@ -331,7 +352,7 @@ static bool module_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size
 	for (size_t i = 0; i < sizeof(exposed) / sizeof(exposed[0]); i++) {
 		if (named(name, exposed[i].object)) {
 			types->kind[index] = exposed[i].kind;
-			return object_type(reader, exposed[i].kind, &types->has_exhausted[index]);
+			return object_type(reader, types, index);
 		}
 		if (named(name, exposed[i].reference))
 			return reference_type(reader, types, index);
@@ -359,8 +380,13 @@ static bool value_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_
 	return array_type(reader, types, index);
 }
 
+static bool valid_endpoint(const ipm_boot_types_t *types, uint8_t index) {
+	if (index >= MaxBootTypes || !types->reference[index]) return false;
+	return types->kind[index] == IpmLogical || ipm_projected_kind(types->kind[index]);
+}
+
 static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t *types,
-				    const ipm_boot_set_t *set) {
+				    const ipm_boot_set_t *set, bool selected) {
 	ipm_cbor_reader_t *reader = &module->definitions;
 	uint64_t count;
 	if (ipm_cbor_read_array(reader, &count) != IpmCborOk || count < CoreTypes ||
@@ -397,7 +423,7 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 						   reader->offset - bodies[i].offset};
 		const ipm_boot_module_t *owner = ipm_boot_type_owner(set, module, types->names[i], descriptor);
 		if (!owner) return IpmBootDependency;
-		system_type[i] = owner == module && named(module->name, "::ipm");
+		system_type[i] = (owner == module || selected) && named(owner->name, "::ipm");
 	}
 
 	if (!types->order.count || next != count) return IpmBootPolicy;
@@ -409,6 +435,14 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 	}
 	for (size_t i = CoreTypes; i < count; i++) {
 		if (types->kind[i] >= IpmEdge && (!types->logical_ref || !types->reference[i])) return IpmBootPolicy;
+	}
+	if (types->logical_ref) types->endpoint_ref[types->logical_ref] = true;
+	for (size_t i = 0; i < types->edge_count; i++) {
+		const ipm_edge_types_t pair = types->endpoints[i];
+		if (!valid_endpoint(types, pair.source) || !valid_endpoint(types, pair.target))
+			return IpmBootPolicy;
+		types->endpoint_ref[types->reference[pair.source]] = true;
+		types->endpoint_ref[types->reference[pair.target]] = true;
 	}
 	module->declarations = (ipm_cbor_span_t){reader->buf + start, reader->offset - start};
 	return IpmBootOk;
@@ -422,7 +456,7 @@ static bool read_type_index(ipm_cbor_reader_t *reader, const ipm_boot_types_t *t
 }
 
 static bool declared_reads(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types,
-			   uint32_t required) {
+			   uint32_t required, uint32_t *declared) {
 	uint64_t count, previous = 0;
 	if (ipm_cbor_read_array(reader, &count) != IpmCborOk || count >= IpmKindLimit) return false;
 
@@ -430,6 +464,7 @@ static bool declared_reads(ipm_cbor_reader_t *reader, const ipm_boot_types_t *ty
 		uint64_t type;
 		if (!read_type_index(reader, types, &type) || type <= previous ||
 		    !types->kind[type]) return false;
+		if (declared) *declared |= 1u << types->kind[type];
 		required &= ~(1u << types->kind[type]);
 		previous = type;
 	}
@@ -454,7 +489,7 @@ static bool query_result(const ipm_boot_types_t *types, uint8_t type,
 
 /* 書込みを宣言できるのは論理状態だけ。機器とメモリの射影は変更できない。 */
 static bool effect_contract(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types,
-			    const ipm_boot_function_t *action, uint8_t request) {
+			    const ipm_boot_function_t *action, uint8_t request, uint32_t *writes) {
 	uint64_t type;
 	const uint8_t *params = action->params;
 	if (action->arity != 3 || ipm_boot_param(action, &params) != Context || ipm_boot_param(action, &params) != request ||
@@ -468,6 +503,7 @@ static bool effect_contract(ipm_cbor_reader_t *reader, const ipm_boot_types_t *t
 		    types->kind[type] < IpmLogical)
 			return false;
 		previous = type;
+		*writes |= 1u << types->kind[type];
 		required &= ~(1u << types->kind[type]);
 	}
 	return !required && ipm_cbor_read_null(reader) == IpmCborOk && array(reader, 2) &&
@@ -488,11 +524,13 @@ static bool query_entry(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types
 	    ipm_cbor_read_uint(reader, &action) != IpmCborOk || action >= count) return false;
 
 	const ipm_boot_function_t *check = &functions[auth], *read = &functions[action];
+	entry->reads = 0;
 	if (!query_signature(check, request) || check->result != PolicyResult ||
-	    check->writes || !declared_reads(reader, types, check->reads | read->reads)) return false;
+	    check->writes || !declared_reads(reader, types, check->reads | read->reads, &entry->reads)) return false;
+	entry->writes = 0;
 	entry->effect = kind == 0;
 	if (entry->effect) {
-		if (!effect_contract(reader, types, read, (uint8_t)request)) return false;
+		if (!effect_contract(reader, types, read, (uint8_t)request, &entry->writes)) return false;
 		entry->deliveries = entry->bytes = 0;
 	} else if (read->writes || !query_signature(read, request) ||
 	    !query_result(types, read->result, entry->name, output) || !array(reader, 0) || ipm_cbor_read_null(reader) != IpmCborOk ||
@@ -517,9 +555,23 @@ static bool query_table(ipm_boot_module_t *module, struct registry *registry,
 	    total > MaxBootQueries - registry->queries) return false;
 
 	ipm_cbor_span_t previous = {0};
-	/* 独自型を公開できるのは、起動集合で一意の ::ipm だけ。 */
-	if (total || types->relations) {
-		if (registry->queries || !named(module->name, "::ipm")) return false;
+	const bool imported = !named(module->name, "::ipm");
+	if (imported && total) {
+		/* 型番号を共有するため、依存先の宣言表全体と順序まで一致させる。 */
+		if (!registry->operation || registry->registered || total != 1 || !registry->queries || !types->logical_ref ||
+		    module->declarations.len != registry->declarations.len ||
+		    memcmp(module->declarations.data, registry->declarations.data, module->declarations.len))
+			return false;
+	} else if (total || types->relations || types->automatic || types->no_destroy) {
+		if (registry->queries || imported) return false;
+		registry->declarations = module->declarations;
+		for (size_t i = 0; i < types->edge_count; i++) {
+			const ipm_edge_types_t pair = types->endpoints[i];
+			registry->program->endpoints[i] = (ipm_edge_types_t){
+				types->kind[pair.source], types->kind[pair.target]};
+		}
+		registry->program->automatic = types->automatic;
+		registry->program->no_destroy = types->no_destroy;
 		registry->program->relations = types->relations;
 		registry->program->strong = types->strong;
 		registry->program->dependency = types->dependency;
@@ -531,6 +583,13 @@ static bool query_table(ipm_boot_module_t *module, struct registry *registry,
 		if (!array(reader, 12) || ipm_cbor_read_text(reader, &entry->name) != IpmCborOk ||
 		    !ordered(previous, entry->name) || !owns_name(module->name, entry->name) ||
 		    !query_entry(reader, types, functions, count, entry)) return false;
+		if (imported) {
+			const ipm_boot_query_t *last = &registry->program->queries[registry->queries - 1];
+			if (!named(entry->name, registry->operation) || !entry->effect ||
+			    entry->writes != (1u << IpmLogical) || !ordered(last->name, entry->name))
+				return false;
+			registry->registered = true;
+		}
 		previous = entry->name;
 		registry->queries++;
 	}
@@ -607,7 +666,7 @@ static bool constraint_table(ipm_boot_module_t *module, struct registry *registr
 		    ipm_cbor_read_uint(reader, &index) != IpmCborOk || index >= count) return false;
 
 		if (!bind_constraint(registry, types, &functions[index], kind, target, &targets[i]) ||
-		    !declared_reads(reader, types, functions[index].reads)) return false;
+		    !declared_reads(reader, types, functions[index].reads, NULL)) return false;
 
 		previous = name;
 		indices[i] = (uint16_t)index;
@@ -661,7 +720,7 @@ static bool stage_module(ipm_boot_module_t *module, struct registry *registry,
 		    !ordered(previous, name) || !owns_name(module->name, name) ||
 		    ipm_cbor_read_uint(reader, &index) != IpmCborOk || index >= count ||
 		    functions[index].writes || !ipm_boot_is_invariant(&functions[index]) ||
-		    !declared_reads(reader, types, functions[index].reads))
+		    !declared_reads(reader, types, functions[index].reads, NULL))
 			return false;
 		previous = name;
 		registry->names[registry->rules] = name;
@@ -697,11 +756,14 @@ static bool unique_operations(const struct registry *registry, size_t *next,
 	return true;
 }
 
-ipm_boot_result_t ipm_check_boot_modules(const uint8_t *image, size_t size,
-					 const ipm_certificates_t *initial, ipm_boot_rules_t *rules) {
-	if (!rules) return IpmBootPolicy;
+static ipm_boot_result_t stage_boot_modules(const uint8_t *image, size_t size,
+					    const ipm_certificates_t *initial, ipm_boot_rules_t *rules,
+					    const char *operation) {
 	rules->relations = rules->strong = rules->dependency = 0;
+	rules->automatic = rules->no_destroy = 0;
 	rules->query_count = 0;
+	rules->repair_index = 0;
+	rules->repair_targets = 0;
 	rules->resource_count = 0;
 	rules->count = 0;
 	rules->code.count = 0;
@@ -711,21 +773,26 @@ ipm_boot_result_t ipm_check_boot_modules(const uint8_t *image, size_t size,
 	const ipm_boot_result_t result = ipm_link_boot_modules(image, size, &set);
 	if (result != IpmBootOk) return result;
 
-	struct registry registry = {.program = rules};
+	struct registry registry = {.program = rules, .operation = operation};
+	size_t length = 0;
+	while (operation && operation[length]) length++;
+	const ipm_cbor_span_t requested = {(const uint8_t *)operation, length};
 	size_t next[MaxBootModules], end[MaxBootModules];
 	for (size_t i = 0; i < set.count; i++) {
 		next[i] = registry.rules;
 		ipm_boot_module_t *module = &set.modules[set.order[i]];
 		ipm_boot_types_t types = {0};
-		const ipm_boot_result_t status = boot_types(module, &types, &set);
+		const bool selected = operation && !registry.registered && owns_name(module->name, requested);
+		const ipm_boot_result_t status = boot_types(module, &types, &set, selected);
 		if (status != IpmBootOk) return status;
 		if (!stage_module(module, &registry, &types)) return IpmBootPolicy;
 		end[i] = registry.rules;
 	}
+	if (operation && !registry.registered) return IpmBootPolicy;
 	if ((set.count > 1 || registry.queries || registry.resources) && !unique_operations(&registry, next, end, set.count))
 		return IpmBootPolicy;
 
-	if (!ipm_boot_graph(initial, rules->relations, rules->strong)) return IpmBootPolicy;
+	if (!ipm_boot_graph(initial, rules)) return IpmBootPolicy;
 	for (size_t i = 0; i < registry.rules; i++) {
 		if (ipm_boot_evaluate(rules->rules[i], InitialFuel, initial) != IpmPolicyPass)
 			return IpmBootPolicy;
@@ -738,6 +805,22 @@ ipm_boot_result_t ipm_check_boot_modules(const uint8_t *image, size_t size,
 	return IpmBootOk;
 }
 
+ipm_boot_result_t ipm_check_boot_modules(const uint8_t *image, size_t size,
+					 const ipm_certificates_t *initial, ipm_boot_rules_t *rules) {
+	return ipm_check_boot_operation(image, size, initial, rules, NULL);
+}
+
+ipm_boot_result_t ipm_check_boot_operation(const uint8_t *image, size_t size,
+					   const ipm_certificates_t *initial,
+					   ipm_boot_rules_t *rules, const char *operation) {
+	if (!rules) return IpmBootPolicy;
+
+	/* 成功時は登録表を複製しない。失敗時は借用中の宣言と検査途中の命令も破棄する。 */
+	const ipm_boot_result_t result = stage_boot_modules(image, size, initial, rules, operation);
+	if (result != IpmBootOk) memset(rules, 0, sizeof(*rules));
+	return result;
+}
+
 /* 起動時の証明を再利用できるのは、規則から見える集合と値が一致する場合だけ。 */
 static uint32_t changed_types(const ipm_certificates_t *initial, const ipm_certificates_t *candidate) {
 	if (initial->count != candidate->count) return UINT32_MAX;
@@ -748,7 +831,7 @@ static uint32_t changed_types(const ipm_certificates_t *initial, const ipm_certi
 		const ipm_fact_t *b = &candidate->facts[i];
 		if (a->ref.id != b->ref.id || a->ref.generation != b->ref.generation ||
 		    a->kind != b->kind || b->kind >= IpmKindLimit) return UINT32_MAX;
-		if (a->state != b->state || a->exhausted != b->exhausted ||
+		if (a->state != b->state || a->exhausted != b->exhausted || a->retiring != b->retiring ||
 		    memcmp(a->links, b->links, sizeof(a->links)))
 			changed |= 1u << b->kind;
 	}
@@ -767,6 +850,8 @@ static bool compatible_instances(const ipm_certificates_t *before, const ipm_cer
 		if (old == before->count || before->facts[old].ref.id != next->ref.id) continue;
 
 		const ipm_fact_t *prior = &before->facts[old];
+		if (prior->retiring && (!next->retiring || next->ref.generation != prior->ref.generation ||
+		    next->state != prior->state || memcmp(next->links, prior->links, sizeof(next->links)))) return false;
 		if (ipm_edge_kind(prior->kind) && next->ref.generation == prior->ref.generation &&
 		    memcmp(next->links, prior->links, sizeof(next->links))) return false;
 		if (next->ref.generation < prior->ref.generation ||
@@ -784,7 +869,7 @@ static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 	if (before != candidate && !compatible_instances(before, candidate))
 		return IpmPolicyInvalid;
 
-	if (rules->relations && !ipm_boot_graph(candidate, rules->relations, rules->strong)) return IpmPolicyReject;
+	if ((rules->relations || rules->automatic) && !ipm_boot_graph(candidate, rules)) return IpmPolicyReject;
 
 	ipm_observation_t view = {.before = before, .candidate = candidate, .remaining = InitialFuel};
 	for (size_t i = 0; i < rules->resource_count; i++) {
@@ -828,17 +913,40 @@ static ipm_policy_result_t evaluate_all(const ipm_boot_rules_t *rules, const ipm
 	return IpmPolicyPass;
 }
 
+/* 論理修復後は同じ状態を新しい証票で固定する。全条件の合格前に候補を渡さない。 */
+ipm_policy_result_t ipm_boot_rebuild_repaired(const ipm_boot_rules_t *rules,
+					      const ipm_certificates_t *state, ipm_certificates_t *out) {
+	if (!rules || !rules->count || rules->count > MaxBootRules || !state || !out || state == out)
+		return IpmPolicyInvalid;
+	if (!ipm_rebuild_certificates(state, rules->initial.rule, out)) return IpmPolicyReject;
+
+	ipm_policy_result_t result = IpmPolicyReject;
+	if (ipm_boot_graph(out, rules)) result = evaluate_all(rules, out);
+	if (result == IpmPolicyPass) result = check_transition(rules, out, out);
+	if (result != IpmPolicyPass) ipm_invalidate(out);
+	return result;
+}
+
 ipm_policy_result_t ipm_boot_check_resume(const ipm_boot_rules_t *rules,
 					  const ipm_certificates_t *before,
 					  const ipm_certificates_t *candidate) {
 	if (!rules || !rules->count || rules->count > MaxBootRules ||
-	    !before || !before->rule || before->count > IpmInvariantCapacity) return IpmPolicyInvalid;
-	if (!ipm_boot_graph(before, rules->relations, rules->strong)) return IpmPolicyReject;
+	    !rules->initial.rule || !before || !candidate ||
+	    before->count > IpmInvariantCapacity || candidate->count > IpmInvariantCapacity)
+		return IpmPolicyInvalid;
+
+	/* 消費後の候補には、消費前の証票が残る。両方とも起動時の Core 規則で検査する。 */
+	if (!ipm_revalidate(before, rules->initial.rule) || !ipm_boot_graph(before, rules))
+		return IpmPolicyReject;
+	if (before != candidate && (!ipm_revalidate(candidate, rules->initial.rule) ||
+				    !ipm_boot_graph(candidate, rules)))
+		return IpmPolicyReject;
 
 	ipm_policy_result_t result = evaluate_all(rules, before);
 	if (result != IpmPolicyPass) return result;
 	result = check_transition(rules, before, candidate);
-	return result == IpmPolicyPass ? evaluate_all(rules, candidate) : result;
+	if (result != IpmPolicyPass || before == candidate) return result;
+	return evaluate_all(rules, candidate);
 }
 
 ipm_policy_result_t ipm_boot_recheck(const ipm_boot_rules_t *rules,

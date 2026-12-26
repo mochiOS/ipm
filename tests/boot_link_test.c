@@ -8,7 +8,7 @@
 
 #include <string.h>
 
-/* These are linker inputs after authentication, not signed boot images. */
+/* 認証後のリンク処理だけを試す入力。署名付きの起動イメージは VM 試験で扱う。 */
 struct image {
 	uint8_t bytes[2048];
 	size_t size;
@@ -72,13 +72,52 @@ static void test_dependency_order(void) {
 	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootOk);
 	Assert(set.count == 3 && set.order[0] == 2 && set.order[1] == 1 && set.order[2] == 0);
 
-	image.bytes[image.import_hash] ^= 1;
-	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootDependency);
-	Assert(set.count == 0);
-	image.bytes[image.import_hash] ^= 1;
+	for (size_t i = 0; i < 32; i++) {
+		image.bytes[image.import_hash + i] ^= 1;
+		Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootDependency);
+		Assert(set.count == 0);
+		image.bytes[image.import_hash + i] ^= 1;
+	}
 	image.bytes[image.import_version]++;
 	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootDependency);
 	Assert(set.count == 0);
+}
+
+/* 実装の探索順に依存せず、3件の並べ方を全通り調べる。 */
+static bool valid_order(const unsigned imports[3], const uint8_t order[3]) {
+	unsigned ready = 0;
+	for (size_t i = 0; i < 3; i++) {
+		const unsigned id = order[i];
+		if (id >= 3 || (ready & (1u << id)) || (imports[id] & ~ready)) return false;
+		ready |= 1u << id;
+	}
+	return true;
+}
+
+static void test_all_dependency_graphs(void) {
+	static const uint8_t orders[][3] = {
+		{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}
+	};
+	struct image image;
+	ipm_boot_set_t set;
+	unsigned accepted = 0;
+	for (unsigned graph = 0; graph < 512; graph++) {
+		const unsigned imports[] = {graph & 7, (graph >> 3) & 7, graph >> 6};
+		bool possible = false;
+		for (size_t i = 0; i < sizeof(orders) / sizeof(orders[0]); i++)
+			possible |= valid_order(imports, orders[i]);
+
+		prepare(&image, imports);
+		const ipm_boot_result_t result = ipm_link_boot_modules(image.bytes, image.size, &set);
+		if (!possible) {
+			Assert(result == IpmBootDependency && !set.count);
+			continue;
+		}
+		Assert(result == IpmBootOk && set.count == 3 && valid_order(imports, set.order));
+		for (size_t i = 0; i < 3; i++) Assert(set.modules[i].imports == imports[i]);
+		accepted++;
+	}
+	Assert(accepted == 25);
 }
 
 static void test_no_partial_link(void) {
@@ -122,6 +161,7 @@ static void test_type_owner(void) {
 
 int main(void) {
 	RunTest(test_dependency_order);
+	RunTest(test_all_dependency_graphs);
 	RunTest(test_no_partial_link);
 	RunTest(test_type_owner);
 	return ipm_test_end();

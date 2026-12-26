@@ -1,0 +1,166 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "../src/data_volume.h"
+#include "framework/test.h"
+
+#ifdef IPM_TEST_POSIX
+#include <stdio.h>
+#include <unistd.h>
+#include <string.h>
+#endif
+
+static const ipm_device_contract_t contract = {
+	.group = {1, 2}, .driver = {2, 1}, .profile = {3, 1},
+	.members = {{1}}, .expires = 100,
+};
+static const ipm_data_policy_t policy = {
+	.client = {1, 1}, .adapter = {2, 1}, .group = {1, 2},
+	.first = 8, .sectors = 24, .rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
+};
+static const ipm_data_request_t write_last = {1, 24, 8, IpmDataWrite};
+static ipm_device_table_t table;
+static ipm_data_volume_t volume;
+
+static void setup(void) {
+	table = (ipm_device_table_t){0};
+	volume = (ipm_data_volume_t){0};
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &contract, &contract, 1);
+	Assert(ipm_data_open(&volume, &policy, lease, 1));
+}
+
+static void inventory_and_frames(void) {
+	uint8_t inventory[48] = {
+		4, 3, 7, 1, 24, 0, 0xf4, 0x1a, 0x42, 0x10,
+		[12] = 2, [16] = 1, [34] = 4, [40] = 1, [44] = 1,
+	};
+	table = (ipm_device_table_t){0};
+	for (size_t i = 0; i < sizeof(inventory); ++i) {
+		if (i == 2) continue;
+		inventory[i] ^= 1;
+		Assert(!ipm_device_bind_data(&table, inventory, sizeof(inventory)));
+		inventory[i] ^= 1;
+	}
+	Assert(!ipm_device_bind_block(&table, inventory, 24));
+	const ipm_device_lease_t *lease = ipm_device_bind_data(&table, inventory, sizeof(inventory));
+	ipm_data_policy_t fixed = policy;
+	fixed.group.generation = 1;
+	volume = (ipm_data_volume_t){0};
+	Assert(ipm_data_open(&volume, &fixed, lease, 0));
+
+	uint8_t frame[40] = {1, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 24, [32] = 8, [36] = 2};
+	Assert(!ipm_data_dispatch(&volume, frame, 39));
+	frame[12] = 1;
+	Assert(!ipm_data_dispatch(&volume, frame, 40));
+	frame[12] = 0;
+	Assert(ipm_data_dispatch(&volume, frame, 40));
+	frame[1] = 2;
+	frame[2] = 1;
+	Assert(!ipm_data_dispatch(&volume, frame, 40));
+	frame[4] = 2;
+	Assert(ipm_data_dispatch(&volume, frame, 40));
+	Assert(!ipm_data_dispatch(&volume, frame, 40));
+}
+
+static void extent_and_rights(void) {
+	setup();
+	const ipm_data_request_t invalid[] = {
+		{1, 7, 1, IpmDataRead}, {1, 25, 8, IpmDataWrite}, {1, UINT64_MAX, 2, IpmDataRead},
+		{1, 8, 9, IpmDataRead}, {1, 8, 0, IpmDataWrite}, {1, 8, 1, 3},
+		{1, 1, 0, IpmDataFlush}, {1, 0, 1, IpmDataFlush}, {0, 8, 1, IpmDataRead},
+	};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+		Assert(!ipm_data_issue(&volume, policy.client, invalid[i], 2));
+
+	ipm_data_volume_t read_only = {0};
+	ipm_data_policy_t limits = policy;
+	limits.rights = IpmDataRead;
+	Assert(ipm_data_open(&read_only, &limits, volume.lease, 1));
+	Assert(!ipm_data_issue(&read_only, policy.client, write_last, 2));
+	Assert(ipm_data_issue(&read_only, policy.client, (ipm_data_request_t){1, 8, 1, IpmDataRead}, 2));
+	Assert(!volume.issued);
+}
+
+static void owner_and_sequence(void) {
+	setup();
+	const ipm_resource_ref_t stale = {1, 2};
+	Assert(!ipm_data_issue(&volume, stale, write_last, 2));
+	Assert(!ipm_data_issue(&volume, policy.adapter, write_last, 2));
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
+	Assert(!ipm_data_issue(&volume, policy.client, (ipm_data_request_t){2, 0, 0, IpmDataFlush}, 2));
+	Assert(!ipm_data_complete(&volume, policy.client, write_last, true, 3));
+	Assert(ipm_data_complete(&volume, policy.adapter, write_last, true, 3));
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 3));
+	Assert(!ipm_data_issue(&volume, policy.client, write_last, 4));
+	volume.issued = UINT64_MAX;
+	Assert(!ipm_data_issue(&volume, policy.client, (ipm_data_request_t){0, 8, 1, IpmDataRead}, 4));
+}
+
+static void uncertain_result(void) {
+	setup();
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
+	ipm_data_request_t other = write_last;
+	other.lba--;
+	Assert(!ipm_data_complete(&volume, policy.adapter, other, true, 3));
+	Assert(volume.stopped && volume.pending.serial == 1);
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 4));
+	Assert(!ipm_data_open(&volume, &policy, volume.lease, 4));
+
+	setup();
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, false, 3));
+	Assert(volume.stopped);
+}
+
+static void lease_lifetime(void) {
+	setup();
+	Assert(!ipm_data_issue(&volume, policy.client, write_last, 100));
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 99));
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 100));
+	Assert(volume.stopped);
+
+	setup();
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
+	Assert(ipm_device_stop(&table, policy.group, volume.sequence));
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 3));
+	Assert(volume.stopped);
+}
+
+#ifdef IPM_TEST_POSIX
+static void file_round_trip(void) {
+	setup();
+	FILE *file = tmpfile();
+	Assert(file != NULL);
+	unsigned char bytes[4096], result[4096];
+	memset(bytes, 0x5a, sizeof(bytes));
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
+	Assert(pwrite(fileno(file), bytes, sizeof(bytes), 24 * 512) == 4096);
+	Assert(ipm_data_complete(&volume, policy.adapter, write_last, true, 3));
+
+	const ipm_data_request_t flush = {2, 0, 0, IpmDataFlush};
+	Assert(ipm_data_issue(&volume, policy.client, flush, 4));
+	Assert(fsync(fileno(file)) == 0);
+	Assert(ipm_data_complete(&volume, policy.adapter, flush, true, 5));
+
+	const ipm_data_request_t read_back = {3, 24, 8, IpmDataRead};
+	Assert(ipm_data_issue(&volume, policy.client, read_back, 6));
+	Assert(pread(fileno(file), result, sizeof(result), 24 * 512) == 4096);
+	Assert(ipm_data_complete(&volume, policy.adapter, read_back, true, 7));
+	Assert(!memcmp(bytes, result, sizeof(bytes)));
+	Assert(fclose(file) == 0);
+}
+#endif
+
+int main(void) {
+	RunTest(inventory_and_frames);
+	RunTest(extent_and_rights);
+	RunTest(owner_and_sequence);
+	RunTest(uncertain_result);
+	RunTest(lease_lifetime);
+#ifdef IPM_TEST_POSIX
+	RunTest(file_round_trip);
+#endif
+	return ipm_test_end();
+}

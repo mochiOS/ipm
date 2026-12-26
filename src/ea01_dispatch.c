@@ -315,29 +315,9 @@ static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 	return record;
 }
 
-size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
-		       ipm_ea01_source_t source,
-		       const uint8_t *frame,
-		       size_t size,
-		       uint8_t *reply,
-		       size_t capacity) {
-	if (scope == NULL || reply == NULL || capacity < IpmEa01ReplyCapacity)
-		return 0;
-	ipm_frame_header_t header;
-	if (ipm_decode_frame(IpmFrameEa01Request, frame, size, &header) != IpmFrameOk)
-		return 0;
-	if (!valid_ref(source.reply_endpoint)) return no_result(reply, header.sequence);
-	ipm_cbor_reader_t reader = {
-		.buf = frame + IpmFrameHeaderSize, .len = header.payload_len};
-	if (header.kind == IpmEa01ControlStop || header.kind == IpmEa01ControlStatus)
-		return receive_control(scope, source.principal, &header, &reader, reply);
-	if (!same_ref(source.principal, scope->config.owner) ||
-	    !same_ref(source.reply_endpoint, scope->config.recipient))
-		return no_result(reply, header.sequence);
-	if (header.kind != IpmEa01Submit && header.kind != IpmEa01Status &&
-	    header.kind != IpmEa01Ack && header.kind != IpmEa01Delegate)
-		return no_result(reply, header.sequence);
-
+static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
+				ipm_frame_header_t header, ipm_cbor_reader_t reader,
+				uint8_t *reply, size_t capacity) {
 	uint64_t field;
 	ipm_ea01_ref_t requested_scope;
 	uint64_t serial;
@@ -395,4 +375,40 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 
 	/* STATUS の返却型は操作結果のみ。委任参照を返すのは DELEGATE に限る。 */
 	return operation_reply(reply, header.sequence, requested_scope, record, create ? grant : NULL);
+}
+
+size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
+		       ipm_ea01_source_t source,
+		       const uint8_t *frame,
+		       size_t size,
+		       uint8_t *reply,
+		       size_t capacity) {
+	if (scope == NULL || reply == NULL || capacity < IpmEa01ReplyCapacity)
+		return 0;
+	ipm_frame_header_t header;
+	if (ipm_decode_frame(IpmFrameEa01Request, frame, size, &header) != IpmFrameOk)
+		return 0;
+	/* 停止の予約は通常の受付枠から独立しているが、返信先は同じ保護端点に限る。 */
+	if (!valid_ref(source.reply_endpoint) || !same_ref(source.reply_endpoint, scope->config.recipient))
+		return no_result(reply, header.sequence);
+
+	ipm_cbor_reader_t reader = {
+		.buf = frame + IpmFrameHeaderSize, .len = header.payload_len};
+	if (header.kind == IpmEa01ControlStop || header.kind == IpmEa01ControlStatus)
+		return receive_control(scope, source.principal, &header, &reader, reply);
+	if (!same_ref(source.principal, scope->config.owner))
+		return no_result(reply, header.sequence);
+	if (header.kind != IpmEa01Submit && header.kind != IpmEa01Status &&
+	    header.kind != IpmEa01Ack && header.kind != IpmEa01Delegate)
+		return no_result(reply, header.sequence);
+
+	/* 本人と代理人は同じ委任を更新する。競合時は受付記録に触れず再照会に委ねる。 */
+	ipm_delegation_t *grant = scope->config.delegation;
+	if (!grant) return receive_operation(scope, source, header, reader, reply, capacity);
+	if (__atomic_test_and_set(&grant->receiving, __ATOMIC_ACQUIRE))
+		return no_result(reply, header.sequence);
+
+	const size_t length = receive_operation(scope, source, header, reader, reply, capacity);
+	__atomic_clear(&grant->receiving, __ATOMIC_RELEASE);
+	return length;
 }

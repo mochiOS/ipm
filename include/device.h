@@ -49,6 +49,7 @@ typedef struct ipm_device_lease {
 	ipm_device_contract_t contract;
 	uint64_t sequence;
 	ipm_device_phase_t phase;
+	uint16_t window_requester;
 } ipm_device_lease_t;
 
 /* A single IPM writer owns this table for one boot epoch. Group IDs are
@@ -74,6 +75,25 @@ const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 /* Version 1 registers only the disposable block adapter for this boot. */
 const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
 					       const uint8_t *frame, size_t size);
+
+/* 専用 Data 媒体。試験用の単発読み取り契約とは相互に変換しない。 */
+const ipm_device_lease_t *ipm_device_bind_data(ipm_device_table_t *table,
+					      const uint8_t *frame, size_t size);
+
+/* 起動署名を確認した契約原本と mBoot が実測した資源を別々に受け取る。 */
+enum { IpmDeviceWindowBytes = 48, IpmDeviceMaxInterrupts = 2 };
+enum { IpmDisplayProfile = 4, IpmInputProfile = 5 };
+const ipm_device_lease_t *ipm_device_bind_input(ipm_device_table_t *table,
+                                               const uint8_t *policy, size_t policy_size,
+                                               const uint8_t *frame, size_t size);
+
+const ipm_device_lease_t *ipm_device_bind_window(ipm_device_table_t *table,
+						const uint8_t *policy, size_t policy_size,
+						const uint8_t *frame, size_t size);
+
+/* 予約時からの経過ミリ秒で判定する。照合しても期限は延長しない。 */
+bool ipm_device_recheck_window(const ipm_device_lease_t *lease, const uint8_t *policy,
+			       const uint8_t *frame, size_t size, uint64_t elapsed_ms);
 
 const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
 					      const uint8_t *frame, size_t size);

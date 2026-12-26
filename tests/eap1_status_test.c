@@ -6,6 +6,8 @@
 #include "abi/frame.h"
 #include "eap1_status.h"
 #include "framework/test.h"
+#include "../src/mapping_delivery.h"
+#include "../src/mapping_view.h"
 #include "../src/wire_write.h"
 
 #include <string.h>
@@ -139,12 +141,22 @@ static void test_operation_confirmation(void) {
 		Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1Execute, 6));
 		Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1CloseGate, 5));
 
-		operation[10] = 0;
-		Assert(ipm_eap1_status_begin(&session, &query, frame, sizeof(frame), &size) ==
-		       IpmEap1StatusOk);
-		Assert(accept(&session, operation, sizeof(operation), &reply) == IpmEap1StatusOk);
-		Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1PlanRegister, 5));
-		Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1Execute, 5));
+		Assert(!reply.operation.stopping && !reply.operation.stopped);
+		Assert(stopped_delivery(&reply, 5) == DeliveryUnknown);
+		for (uint8_t phase = 0; phase <= 3; phase++) {
+			operation[10] = phase;
+			Assert(ipm_eap1_status_begin(&session, &query, frame, sizeof(frame), &size) ==
+			       IpmEap1StatusOk);
+			Assert(accept(&session, operation, sizeof(operation), &reply) == IpmEap1StatusOk);
+			Assert(reply.operation.stopping && reply.operation.stopped == (phase == 2));
+			enum mapping_delivery expected = DeliveryUnknown;
+			if (phase == 2 && permit == 2) expected = DeliveryHandedOff;
+			if (phase == 2 && permit == 5) expected = DeliveryCancelled;
+			Assert(stopped_delivery(&reply, 5) == expected);
+			Assert(stopped_delivery(&reply, 6) == DeliveryUnknown);
+			Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1PlanRegister, 5));
+			Assert(!ipm_eap1_operation_confirmed(&reply, IpmEap1Execute, 5));
+		}
 	}
 }
 
@@ -207,6 +219,90 @@ static void test_recover_lost_publication(void) {
 				    &size) == IpmEap1StatusWrongGeneration);
 }
 
+static void test_logical_publication_after_reclosure(void) {
+	const ipm_eap1_descriptor_t descriptor = {
+		.candidate = {25, 8}, .candidate_digest = {0x47},
+		.projection = {26, 8}, .projection_digest = {0x54}};
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	uint8_t frame[IpmEap1PublishFrameCapacity];
+	size_t size;
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	session.boot_epoch = 11;
+	Assert(ipm_eap1_publish_begin(&session, 4, &descriptor, NULL, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	ipm_eap1_status_cancel(&session);
+	Assert(!ipm_eap1_publication_matches(&session));
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+
+	/* 公開の直後に再遮断された。公開済みと判明しても、両ゲートは閉じたまま。 */
+	uint8_t state[83] = {0x82, 0, 0x88, 11, 5, 0x82, 0x18, 25, 8, 0x58, 32, 0x47,
+			     [43] = 0x82, 0x18, 26, 8, 0x58, 32, 0x54, [81] = 0xf5, 0xf4};
+	ipm_eap1_status_session_t other = session;
+	state[80]++;
+	Assert(accept(&other, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(other.publication_unknown && !ipm_eap1_publication_matches(&other));
+	state[80]--;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(reply.publication_confirmed && reply.state.gate_closed && ipm_eap1_publication_matches(&session));
+
+	/* 読取り枠の取得は公開時の照合対象を変更しない。 */
+	Assert(ipm_eap1_view_acquire(&session, 5, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	ipm_eap1_status_cancel(&session);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(!reply.publication_confirmed && reply.state.gate_closed && ipm_eap1_publication_matches(&session));
+
+	/* 次の再開が拒否された場合、確認済みの旧版だけを再照合できる。 */
+	const uint8_t denied[] = {0x82, IpmEap1Denied, 0xf6};
+	ipm_eap1_descriptor_t next = descriptor;
+	next.candidate.generation++;
+	next.projection.generation++;
+	Assert(ipm_eap1_publish_begin(&session, 5, &next, NULL, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, denied, sizeof(denied), &reply) == IpmEap1StatusOk);
+	Assert(!ipm_eap1_publication_matches(&session));
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(!reply.publication_confirmed && ipm_eap1_publication_matches(&session));
+	Assert(session.expected_generation == 4 && session.observed.gate_closed);
+}
+
+static void test_publication_rejection_requires_observation(void) {
+	const uint8_t initial[] = {0x82, 0, 0x88, 7, 1, 0xf6, 0xf6, 0xf6, 0xf6, 0xf5, 0xf4};
+	const uint8_t denied[] = {0x82, IpmEap1Denied, 0xf6};
+	const uint8_t unknown[] = {0x82, IpmEap1Unknown, 0xf6};
+	const ipm_eap1_descriptor_t descriptor = {.candidate = {8, 1}, .projection = {9, 1}};
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	uint8_t frame[IpmEap1PublishFrameCapacity];
+	size_t size;
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, initial, sizeof(initial), &reply) == IpmEap1StatusOk);
+	Assert(ipm_eap1_publish_begin(&session, 1, &descriptor, NULL, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	ipm_eap1_status_session_t lost = session;
+	Assert(accept(&lost, unknown, sizeof(unknown), &reply) == IpmEap1StatusOk);
+	Assert(lost.publication_unknown && lost.expected_generation == 1);
+	Assert(ipm_eap1_state_begin(&lost, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&lost, initial, sizeof(initial), &reply) == IpmEap1StatusOk);
+	Assert(ipm_eap1_publish_begin(&lost, 1, &descriptor, NULL, frame, sizeof(frame), &size) == IpmEap1StatusBusy);
+
+	Assert(accept(&session, denied, sizeof(denied), &reply) == IpmEap1StatusOk);
+	Assert(!session.expected_generation && !session.publication_unknown && session.refresh_required);
+	Assert(ipm_eap1_view_acquire(&session, 1, frame, sizeof(frame), &size) == IpmEap1StatusBusy);
+	const uint8_t close[] = {0x84, 0x82, 9, 1, 0x82, 2, 1, 1, 0};
+	const ipm_cbor_span_t stop = {.data = close, .len = sizeof(close)};
+	Assert(ipm_eap1_command_begin(&session, IpmEap1Execute, stop, frame, sizeof(frame), &size) == IpmEap1StatusBusy);
+	Assert(ipm_eap1_command_begin(&session, IpmEap1CloseGate, stop, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	ipm_eap1_status_cancel(&session);
+	Assert(session.refresh_required);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, denied, sizeof(denied), &reply) == IpmEap1StatusOk);
+	Assert(ipm_eap1_publish_begin(&session, 1, &descriptor, NULL, frame, sizeof(frame), &size) == IpmEap1StatusBusy);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, initial, sizeof(initial), &reply) == IpmEap1StatusOk);
+	Assert(ipm_eap1_publish_begin(&session, 1, &descriptor, NULL, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+}
+
 static void test_state_revision_and_permanent_closure(void) {
 	uint8_t state[] = {0x82, 0, 0x88, 7, 3, 0xf6, 0xf6, 0xf6, 0xf6, 0xf5, 0xf4};
 	uint8_t frame[IpmEap1PublishFrameCapacity];
@@ -231,6 +327,62 @@ static void test_state_revision_and_permanent_closure(void) {
 	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
 	state[10] = 0xf5;
 	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+}
+
+static void test_closed_gate_requires_a_new_revision(void) {
+	uint8_t state[] = {0x82, 0, 0x88, 7, 3, 0xf6, 0xf6, 0xf6, 0xf6, 0xf5, 0xf4};
+	uint8_t frame[IpmEap1PublishFrameCapacity];
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	size_t size;
+
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+
+	/* 同じ版の再開は観測済みの遮断を取り消さず、照会も消費しない。 */
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	state[9] = 0xf4;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
+	Assert(session.observed.gate_closed && session.observed.generation == 3);
+	Assert(session.pending_sequence != 0);
+
+	state[4] = 4;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(!session.observed.gate_closed && session.observed.generation == 4);
+}
+
+static void test_ready_observation_is_single_use(void) {
+	uint8_t state[] = {0x82, 0, 0x88, 7, 1, 0xf6, 0xf6, 0xf6, 0xf6, 0xf5, 0xf4};
+	uint8_t frame[IpmEap1PublishFrameCapacity];
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	size_t size;
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	session.activation_pending = true;
+
+	/* 起動番号の違う応答は準備完了の証拠にならない。 */
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	state[3] = 8;
+	state[9] = 0xf4;
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
+	state[3] = 7;
+	ipm_eap1_status_session_t lost = session;
+	ipm_eap1_status_cancel(&lost);
+	Assert(ipm_eap1_state_begin(&lost, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&lost, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
+
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(!session.activation_pending && !session.observed.gate_closed);
+	state[9] = 0xf5;
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	state[9] = 0xf4;
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
+	Assert(session.observed.gate_closed);
 }
 
 static void test_permanent_closure_preserves_stop(void) {
@@ -291,13 +443,54 @@ static void test_publication_reply_and_deadline(void) {
 	Assert(reply.publication_confirmed && !session.publication_unknown);
 }
 
+static void test_mapping_view(void) {
+	const ipm_eap1_state_t state = {
+		.boot_epoch = 7, .generation = 12, .published = true, .gate_closed = true,
+		.descriptor = {.candidate = {3, 1}, .projection = {4, 1}}};
+	const uint8_t bytes[] = {0x81, 1};
+	const ipm_cbor_span_t plan = {bytes, sizeof(bytes)};
+	uint8_t row[ViewHeader + sizeof(bytes) + ViewTrailer] = {
+		[0] = 7, [8] = 12, [16] = 1, [24] = 3, [32] = 1, [40] = 4, [48] = 1,
+		[56] = 5, [128] = 1, [129] = 2, [130] = 2, [ViewHeader] = 0x81, 1, 9};
+	struct mapping_progress first = {0};
+	Assert(stopped_row(&first, &state, 1, row, sizeof(row), plan, false));
+	Assert(first.last == 5 && first.cutoff == 9);
+
+	row[56] = 9;
+	for (size_t i = 0; i < sizeof(row); i++) {
+		struct mapping_progress current = first;
+		row[i] ^= 0x80;
+		Assert(!stopped_row(&current, &state, 1, row, sizeof(row), plan, true));
+		Assert(current.last == 5 && current.cutoff == 9);
+		row[i] ^= 0x80;
+	}
+	Assert(!stopped_row(&first, &state, 1, row, sizeof(row) - 1, plan, true));
+	Assert(!stopped_row(&first, &state, 1, row, UINT64_MAX, plan, true));
+	struct mapping_progress current = first;
+	Assert(stopped_row(&current, &state, 1, row, sizeof(row), plan, true));
+	Assert(!stopped_row(&current, &state, 1, row, sizeof(row), plan, true));
+
+	row[130] = 3;
+	Assert(!stopped_row(&first, &state, 1, row, sizeof(row), plan, false));
+	Assert(stopped_row(&first, &state, 1, row, sizeof(row), plan, true));
+	row[130] = 5;
+	row[56] = 0;
+	Assert(stopped_row(&first, &state, 1, row, sizeof(row), plan, true));
+	Assert(!stopped_row(&first, &state, 1, row, sizeof(row), plan, false));
+}
+
 int main(void) {
+	RunTest(test_mapping_view);
 	RunTest(test_status_round_trip);
 	RunTest(test_cancel_and_sequence_exhaustion);
 	RunTest(test_operation_status_matches_query);
 	RunTest(test_operation_confirmation);
 	RunTest(test_recover_lost_publication);
+	RunTest(test_publication_rejection_requires_observation);
+	RunTest(test_logical_publication_after_reclosure);
 	RunTest(test_state_revision_and_permanent_closure);
+	RunTest(test_closed_gate_requires_a_new_revision);
+	RunTest(test_ready_observation_is_single_use);
 	RunTest(test_permanent_closure_preserves_stop);
 	RunTest(test_publication_reply_and_deadline);
 	return ipm_test_end();

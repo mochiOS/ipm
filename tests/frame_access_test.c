@@ -93,6 +93,60 @@ static void requires_all_stops(void) {
 	Assert(!ipm_frame_reserve(&table, &policy, writes, 3, tickets));
 }
 
+/* 同じフレームを別のドメインと異なる backing から参照する。 */
+static void drain_writers(const unsigned order[3]) {
+	ipm_frame_table_t table = {0};
+	ipm_frame_ticket_t tickets[3], execute = {0};
+	Assert(ipm_frame_reserve(&table, &policy, writes, 3, tickets));
+	for (size_t i = 0; i < 3; i++)
+		Assert(ipm_frame_close(&table, tickets[i]));
+
+	for (size_t i = 0; i < 3; i++) {
+		const unsigned index = order[i];
+		ipm_frame_stop_t stop = {
+			tickets[index], writes[index].mode, index == 1 ? 1 : 2, 2, true, true, true};
+		Assert(!ipm_frame_reserve(&table, &policy, &code, 1, &execute));
+		Assert(!execute.sequence && table.sequence == 3);
+		Assert(ipm_frame_release(&table, &stop));
+	}
+	Assert(ipm_frame_reserve(&table, &policy, &code, 1, &execute));
+	Assert(execute.sequence == 4);
+}
+
+static void writer_stop_order(void) {
+	static const unsigned orders[][3] = {
+		{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+	for (size_t i = 0; i < sizeof(orders) / sizeof(orders[0]); i++)
+		drain_writers(orders[i]);
+}
+
+static void execution_aliases_block_writes(void) {
+	ipm_frame_table_t table = {0};
+	ipm_frame_plan_t aliases[] = {code, writes[0]};
+	aliases[1].mode = IpmCpuExecute;
+	ipm_frame_ticket_t tickets[2], renewed, writer;
+	Assert(ipm_frame_reserve(&table, &policy, aliases, 2, tickets));
+	Assert(ipm_frame_close(&table, tickets[0]));
+	const ipm_frame_stop_t first = {tickets[0], IpmCpuExecute, 2, 2, true, true, true};
+	Assert(ipm_frame_release(&table, &first));
+
+	/* 同じドメインが同じ世代に再登録しても、旧停止証拠は引き継がない。 */
+	Assert(ipm_frame_reserve(&table, &policy, &code, 1, &renewed));
+	Assert(renewed.sequence != tickets[0].sequence);
+	Assert(ipm_frame_close(&table, renewed));
+	Assert(!ipm_frame_release(&table, &first));
+	Assert(ipm_frame_close(&table, tickets[1]));
+	const ipm_frame_stop_t second = {tickets[1], IpmCpuExecute, 2, 2, true, true, true};
+	Assert(ipm_frame_release(&table, &second));
+	for (size_t i = 0; i < 3; i++)
+		Assert(!ipm_frame_reserve(&table, &policy, &writes[i], 1, &writer));
+
+	const ipm_frame_stop_t last = {renewed, IpmCpuExecute, 2, 2, true, true, true};
+	Assert(ipm_frame_release(&table, &last));
+	ipm_frame_ticket_t restored[3];
+	Assert(ipm_frame_reserve(&table, &policy, writes, 3, restored));
+}
+
 static void rejects_whole_batch(void) {
 	ipm_frame_table_t table = {0};
 	ipm_frame_ticket_t tickets[2] = {0};
@@ -129,6 +183,34 @@ static void exhaustion_preserves_stop_path(void) {
 	Assert(!ipm_frame_close(&table, first));
 	Assert(ticket.sequence > first.sequence);
 }
+
+#ifdef IPM_TEST_VERIFY_INTERLEAVING
+/* 実際の規則照合の途中に別の操作を挟み、スケジューラのタイミングに依存せず検査する。 */
+static ipm_frame_table_t *checking;
+static const ipm_frame_stop_t *closing;
+static size_t checked;
+
+bool __real_ipm_code_matches(const ipm_code_page_t *page, const uint8_t *rule, size_t size);
+
+bool __wrap_ipm_code_matches(const ipm_code_page_t *page, const uint8_t *rule, size_t size) {
+	if (checking) {
+		ipm_frame_ticket_t ticket;
+		ipm_frame_plan_t other = writes[0];
+		other.range.start = 12288;
+
+		Assert(!ipm_frame_release(checking, &closing[0]));
+		Assert(!ipm_frame_release(checking, &closing[1]));
+		Assert(!ipm_frame_reserve(checking, &policy, &writes[1], 1, &ticket));
+		Assert(ipm_frame_reserve(checking, &policy, &other, 1, &ticket));
+		Assert(ipm_frame_close(checking, ticket));
+		const ipm_frame_stop_t stopped = {ticket, IpmCpuWrite, 4, 4, true, true, true};
+		Assert(ipm_frame_release(checking, &stopped));
+		checked++;
+	}
+
+	return __real_ipm_code_matches(page, rule, size);
+}
+#endif
 
 static void switches_only_complete_batches(void) {
 	ipm_frame_table_t table = {0};
@@ -176,6 +258,7 @@ static void switches_only_complete_batches(void) {
 	rules[1][101]++;
 	Assert(!ipm_frame_switch(&table, &policy, plans, stops, pages, 2, next));
 	rules[1][101]--;
+	Assert(!table.slots[0].verifying && !table.slots[1].verifying);
 
 	stops[1].coherent = false;
 	Assert(!ipm_frame_switch(&table, &policy, plans, stops, pages, 2, next));
@@ -190,7 +273,17 @@ static void switches_only_complete_batches(void) {
 	plans[1].range.start += 4096;
 	Assert(!next[0].sequence && !next[1].sequence && table.sequence == 3);
 
+#ifdef IPM_TEST_VERIFY_INTERLEAVING
+	checking = &table;
+	closing = stops;
+	checked = 0;
+#endif
 	Assert(ipm_frame_switch(&table, &policy, plans, stops, pages, 2, next));
+#ifdef IPM_TEST_VERIFY_INTERLEAVING
+	checking = NULL;
+	closing = NULL;
+	Assert(checked == 2);
+#endif
 	Assert(!ipm_frame_switch(&table, &policy, plans, stops, pages, 2, next));
 	Assert(!ipm_frame_reserve(&table, &policy, &writes[1], 1, &dma));
 	for (size_t i = 0; i < 2; i++) {
@@ -208,6 +301,8 @@ int main(void) {
 	RunTest(switches_only_complete_batches);
 	RunTest(exhaustion_preserves_stop_path);
 	RunTest(requires_all_stops);
+	RunTest(writer_stop_order);
+	RunTest(execution_aliases_block_writes);
 	RunTest(cpu_stop_does_not_release_aliases);
 	RunTest(rejects_whole_batch);
 	return ipm_test_end();

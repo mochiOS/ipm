@@ -7,23 +7,29 @@
 #include "ea01_ref.h"
 
 /* 参照元と異なる時点の状態を読む場合も、同じ世代の端点を探す。 */
-uint64_t ipm_boot_endpoint(ipm_observation_t *view, uint64_t handle) {
+static uint64_t endpoint(ipm_observation_t *view, uint64_t handle, uint8_t kind) {
 	const ipm_fact_t *item = ipm_boot_source(view, handle);
-	if (item && item->kind == IpmLogical && item->ref.generation == 1)
+	if (item && item->kind == kind && item->ref.generation == 1)
 		return item->ref.id;
 
 	const uint64_t first = 2 * IpmInvariantCapacity + 1;
 	if (!view->change || handle < first || handle >= first + 64) return 0;
 	const uint64_t id = LogicalFirst + handle - first;
-	if (view->change->kind[id - LogicalFirst] != IpmLogical) return 0;
+	if (view->change->kind[id - LogicalFirst] != kind) return 0;
 	return view->change->created & logical_bit(id) ? id : 0;
+}
+
+uint64_t ipm_boot_endpoint(ipm_observation_t *view, uint64_t handle) {
+	return endpoint(view, handle, IpmLogical);
 }
 
 static bool permitted(const ipm_boot_change_t *change, uint64_t id) {
 	return (change->allowed & logical_bit(id)) != 0;
 }
 
-static bool change_edge(uint8_t action, uint8_t kind, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
+static bool change_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
+	const uint8_t action = ins->arg, kind = ins->source;
+	const ipm_edge_types_t pair = ins->operand.endpoints;
 	ipm_boot_change_t *change = view->change;
 	if (!change || change->edge_count >= IpmInvariantCapacity * 2) return false;
 	ipm_edge_change_t *edit = &change->edges[change->edge_count];
@@ -32,8 +38,8 @@ static bool change_edge(uint8_t action, uint8_t kind, ipm_observation_t *view, u
 	if (action != BootUnlink) edit->state = stack[--*depth];
 
 	if (action == BootLink) {
-		const uint64_t target = ipm_boot_endpoint(view, stack[--*depth]);
-		const uint64_t source = ipm_boot_endpoint(view, stack[--*depth]);
+		const uint64_t target = endpoint(view, stack[--*depth], pair.target);
+		const uint64_t source = endpoint(view, stack[--*depth], pair.source);
 		if (!permitted(change, target) || !permitted(change, source) ||
 		    change->issued > UINT64_MAX - EdgeFirst) return false;
 		edit->id = EdgeFirst + change->issued++;
@@ -45,6 +51,8 @@ static bool change_edge(uint8_t action, uint8_t kind, ipm_observation_t *view, u
 		    !permitted(change, edge->links[0].id) || !permitted(change, edge->links[1].id))
 			return false;
 		edit->id = edge->ref.id;
+		edit->source = (uint8_t)edge->links[0].id;
+		edit->target = (uint8_t)edge->links[1].id;
 		for (size_t i = 0; i < change->edge_count; i++) {
 			if (change->edges[i].id == edit->id) return false;
 		}
@@ -56,13 +64,15 @@ static bool change_edge(uint8_t action, uint8_t kind, ipm_observation_t *view, u
 	return true;
 }
 
-static uint64_t resolve_endpoint(ipm_observation_t *selected, ipm_ea01_ref_t ref) {
+static uint64_t resolve_endpoint(ipm_observation_t *selected, ipm_ea01_ref_t ref, uint8_t kind) {
 	const ipm_fact_t *item = ipm_observe(selected, ref);
-	if (!item || item->kind != IpmLogical) return 0;
+	if (!item || item->kind != kind) return 0;
 	return (uint64_t)(item - selected->candidate->facts) + 1;
 }
 
-static bool read_edge(uint8_t action, uint8_t kind, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
+static bool read_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
+	const uint8_t action = ins->arg, kind = ins->source;
+	const ipm_edge_types_t pair = ins->operand.endpoints;
 	const uint64_t position = action == BootEdgeAt ? stack[--*depth] : 0;
 	const uint64_t target = stack[--*depth];
 	const uint64_t source = stack[--*depth];
@@ -74,8 +84,8 @@ static bool read_edge(uint8_t action, uint8_t kind, ipm_observation_t *view, uin
 	selected.candidate = state;
 	const ipm_fact_t *left = ipm_boot_source(view, source);
 	const ipm_fact_t *right = ipm_boot_source(view, target);
-	if (source && (!left || !resolve_endpoint(&selected, left->ref))) goto fail;
-	if (target && (!right || !resolve_endpoint(&selected, right->ref))) goto fail;
+	if (source && (!left || !resolve_endpoint(&selected, left->ref, pair.source))) goto fail;
+	if (target && (!right || !resolve_endpoint(&selected, right->ref, pair.target))) goto fail;
 
 	uint64_t count = 0;
 	const ipm_fact_t *match = NULL;
@@ -91,8 +101,8 @@ static bool read_edge(uint8_t action, uint8_t kind, ipm_observation_t *view, uin
 		stack[(*depth)++] = count;
 	} else {
 		if (!match) goto fail;
-		const uint64_t a = resolve_endpoint(&selected, match->links[0]);
-		const uint64_t b = resolve_endpoint(&selected, match->links[1]);
+		const uint64_t a = resolve_endpoint(&selected, match->links[0], pair.source);
+		const uint64_t b = resolve_endpoint(&selected, match->links[1], pair.target);
 		if (!a || !b) goto fail;
 		const uint64_t base = prior * IpmInvariantCapacity;
 		stack[(*depth)++] = base + (uint64_t)(match - state->facts) + 1;
@@ -118,52 +128,98 @@ bool ipm_boot_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64
 		return false;
 	}
 	view->remaining -= limit;
-	if (ins->arg >= BootLink) return change_edge(ins->arg, ins->source, view, stack, depth);
-	return read_edge(ins->arg, ins->source, view, stack, depth);
+	if (ins->arg >= BootLink) return change_edge(ins, view, stack, depth);
+	return read_edge(ins, view, stack, depth);
 }
 
-/* 端点の削除は関連する辺の解除と同じ候補で行う。強い保持だけは循環も拒否する。 */
-bool ipm_boot_graph(const ipm_certificates_t *candidate, uint32_t relations, uint32_t strong) {
-	uint64_t objects = 0, endpoints = 0;
+/* 同一候補に追加した端点も含め、ID から種別を直接照合する。 */
+static bool matches(const uint8_t *kinds, ipm_ea01_ref_t ref, uint8_t kind) {
+	return kind && logical_bit(ref.id) && ref.generation == 1 && kinds[ref.id - LogicalFirst] == kind;
+}
+
+/* 多重辺は候補内の位置で区別する。保持数と索引は同じ候補の検査中だけ使う。 */
+enum { ObjectSlots = LogicalLast - LogicalFirst + 1 };
+_Static_assert(IpmInvariantCapacity <= 16, "outgoing edge mask");
+
+struct retention {
+	uint16_t outgoing[ObjectSlots];
+	uint8_t incoming[ObjectSlots];
+	uint8_t target[IpmInvariantCapacity];
+	uint64_t roots;
+};
+
+static bool retain(struct retention *graph, size_t index, uint64_t from, uint64_t to) {
+	const unsigned source = (unsigned)(from - LogicalFirst);
+	const unsigned target = (unsigned)(to - LogicalFirst);
+	if (graph->incoming[target] >= IpmInvariantCapacity) return false;
+	graph->incoming[target]++;
+	graph->outgoing[source] |= (uint16_t)(1u << index);
+	graph->target[index] = (uint8_t)target;
+	graph->roots &= ~logical_bit(to);
+	return true;
+}
+
+/* 入次数が0の頂点から順に取り除く。残った頂点があれば強い保持の循環がある。 */
+static bool acyclic(struct retention *graph, uint64_t nodes) {
+	while (graph->roots) {
+		const unsigned source = (unsigned)__builtin_ctzll(graph->roots);
+		graph->roots &= graph->roots - 1;
+		nodes &= ~(UINT64_C(1) << source);
+		for (unsigned bits = graph->outgoing[source]; bits; bits &= bits - 1) {
+			const unsigned target = graph->target[__builtin_ctz(bits)];
+			if (!graph->incoming[target]) return false;
+			if (!--graph->incoming[target]) graph->roots |= UINT64_C(1) << target;
+		}
+	}
+	return !nodes;
+}
+
+/* 参照属性と独立した辺を同じグラフで検査し、強い保持だけの循環を拒否する。 */
+bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t *rules) {
+	uint8_t kinds[ObjectSlots] = {0};
+	uint64_t nodes = 0, requires_holder = 0, waiting = 0, automatic_wait = 0;
+	if (candidate->count > IpmInvariantCapacity) return false;
 	for (size_t i = 0; i < candidate->count; i++) {
 		const ipm_fact_t *item = &candidate->facts[i];
-		if (item->kind == IpmLogical) {
-			if (item->ref.generation != 1 || !logical_bit(item->ref.id)) return false;
-			objects |= logical_bit(item->ref.id);
-		}
+		if (item->kind >= IpmKindLimit) return false;
+		if (item->retiring && item->kind != IpmLogical && !ipm_projected_kind(item->kind)) return false;
+		if (item->retiring && (rules->no_destroy & ~rules->automatic & (1u << item->kind))) return false;
+		if (item->kind >= IpmEdge && !(rules->relations & (1u << item->kind))) return false;
+		if (item->kind != IpmLogical && !ipm_projected_kind(item->kind)) continue;
+		const uint64_t bit = logical_bit(item->ref.id);
+		if (!bit || (bit & nodes) || item->ref.generation != 1) return false;
+		kinds[item->ref.id - LogicalFirst] = (uint8_t)item->kind;
+		nodes |= bit;
+		if (item->retiring) {
+			waiting |= bit;
+			if (rules->no_destroy & (1u << item->kind)) automatic_wait |= bit;
+		} else if (rules->automatic & (1u << item->kind)) requires_holder |= bit;
+	}
+
+	struct retention graph = {.roots = nodes};
+	for (size_t i = 0; i < candidate->count; i++) {
+		const ipm_fact_t *item = &candidate->facts[i];
 		if (item->kind < IpmEdge) continue;
-		if (item->kind >= IpmKindLimit || !(relations & (1u << item->kind))) return false;
-		/* 射影の始点は参照属性の所有元に固定し、終点だけが Logical になる。 */
+		if (item->exhausted || item->links[2].id || item->links[2].generation) return false;
+		const bool strong = (rules->strong & (1u << item->kind)) != 0;
 		if (ipm_projected_kind(item->kind)) {
-			const uint64_t target = logical_bit(item->links[0].id);
-			if (!logical_bit(item->ref.id) || item->ref.generation != 1 ||
-			    !target || item->links[0].generation != 1 || item->exhausted ||
-			    item->links[1].id || item->links[1].generation ||
-			    item->links[2].id || item->links[2].generation) return false;
-			endpoints |= target;
+			if (!matches(kinds, item->links[0], IpmLogical) ||
+			    item->links[1].id || item->links[1].generation) return false;
+			if (strong && !retain(&graph, i, item->ref.id, item->links[0].id)) return false;
 			continue;
 		}
-		if (item->ref.id < EdgeFirst || item->ref.generation != 1 || item->exhausted ||
-		    item->links[2].id || item->links[2].generation) return false;
-		const uint64_t from = logical_bit(item->links[0].id);
-		const uint64_t to = logical_bit(item->links[1].id);
-		if (!from || !to || item->links[0].generation != 1 || item->links[1].generation != 1)
-			return false;
-		endpoints |= from | to;
-	}
-	if (endpoints & ~objects) return false;
-	if (!(strong & ((1u << IpmProjection) - 1))) return true;
 
-	while (endpoints) {
-		uint64_t retained = 0;
-		for (size_t i = 0; i < candidate->count; i++) {
-			const ipm_fact_t *edge = &candidate->facts[i];
-			if (ipm_edge_kind(edge->kind) && (strong & (1u << edge->kind)) &&
-			    (logical_bit(edge->links[0].id) & endpoints))
-				retained |= logical_bit(edge->links[1].id);
-		}
-		if (retained == endpoints) return false;
-		endpoints = retained;
+		const ipm_edge_types_t pair = rules->endpoints[item->kind - IpmEdge];
+		if (item->ref.id < EdgeFirst || item->ref.generation != 1 ||
+		    !matches(kinds, item->links[0], pair.source) ||
+		    !matches(kinds, item->links[1], pair.target)) return false;
+		if (strong && !retain(&graph, i, item->links[0].id, item->links[1].id)) return false;
 	}
-	return true;
+
+	/* 自動退役だけの型は、最後の保持を外すまで退役できない。 */
+	if (automatic_wait & ~graph.roots) return false;
+	if (waiting && (waiting & ~ipm_dependents(candidate->facts, candidate->count, rules->dependency | rules->strong)))
+		return false;
+	if (graph.roots & requires_holder) return false;
+	return graph.roots == nodes || acyclic(&graph, nodes);
 }

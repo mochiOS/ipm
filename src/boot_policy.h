@@ -55,6 +55,13 @@ typedef struct ipm_boot_enum {
 
 bool ipm_boot_enum_contains(const ipm_boot_enum_t *variants, uint64_t value);
 
+/* 論理オブジェクトの候補は実資源の射影と分け、対象ごとに変更を一度だけ記録する。 */
+enum { IpmLogical = 5, IpmEdge = 6, IpmProjection = 16, IpmKindLimit = 32, LogicalFirst = 32, LogicalLast = 95, EdgeFirst = 96 };
+
+typedef struct ipm_edge_types {
+	uint8_t source, target;
+} ipm_edge_types_t;
+
 typedef struct ipm_boot_types {
 	ipm_boot_order_t order;
 	ipm_boot_record_t records[MaxBootTypes];
@@ -63,10 +70,13 @@ typedef struct ipm_boot_types {
 	uint8_t kind[MaxBootTypes];
 	uint8_t reference[MaxBootTypes];
 	bool is_reference[MaxBootTypes];
+	bool endpoint_ref[MaxBootTypes];
 	bool is_array[MaxBootTypes];
 	bool has_exhausted[MaxBootTypes];
 	uint8_t logical_ref, edge_count, projection_count;
+	ipm_edge_types_t endpoints[IpmProjection - IpmEdge];
 	uint32_t relations, strong, dependency;
+	uint32_t automatic, no_destroy;
 } ipm_boot_types_t;
 
 typedef struct ipm_instruction {
@@ -74,6 +84,7 @@ typedef struct ipm_instruction {
 	uint16_t target, arity;
 	union {
 		uint64_t value;
+		ipm_edge_types_t endpoints;
 		const struct ipm_instruction *callee;
 	} operand;
 } ipm_instruction_t;
@@ -86,8 +97,6 @@ typedef struct ipm_boot_code {
 /* 確認した命令と呼び出し先の寿命を、受信処理の終了まで揃える。 */
 enum { MaxBootRules = 4096, MaxBootQueries = 64, InitialFuel = 1000000 };
 
-/* 論理オブジェクトの候補は実資源の射影と分け、対象ごとに変更を一度だけ記録する。 */
-enum { IpmLogical = 5, IpmEdge = 6, IpmProjection = 16, IpmKindLimit = 32, LogicalFirst = 32, LogicalLast = 95, EdgeFirst = 96 };
 enum { BootEdgeCount = 14, BootEdgeAt, BootLink = 23, BootUnlink, BootEdgeUpdate };
 
 typedef struct ipm_edge_change {
@@ -108,7 +117,6 @@ typedef struct ipm_boot_change {
 
 const ipm_fact_t *ipm_boot_source(const ipm_observation_t *view, uint64_t handle);
 bool ipm_boot_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64_t *stack, size_t *depth);
-bool ipm_boot_graph(const ipm_certificates_t *candidate, uint32_t relations, uint32_t strong);
 uint64_t ipm_boot_endpoint(ipm_observation_t *view, uint64_t handle);
 
 static inline bool ipm_edge_kind(uint64_t kind) {
@@ -132,6 +140,7 @@ typedef struct ipm_boot_query {
 	uint8_t request;
 	uint8_t output;
 	bool effect;
+	uint32_t reads, writes;
 	uint64_t deliveries;
 	uint64_t bytes;
 } ipm_boot_query_t;
@@ -143,12 +152,22 @@ typedef struct ipm_boot_rules {
 	ipm_boot_record_t records[MaxBootTypes];
 	ipm_boot_enum_t enums[MaxBootTypes];
 	size_t query_count, resource_count;
+	/* 対象が 0 なら修復操作は未登録。位置は公開する操作表の中で保持する。 */
+	size_t repair_index;
+	uint64_t repair_targets;
+	ipm_edge_types_t endpoints[IpmProjection - IpmEdge];
 	uint32_t relations, strong, dependency;
+	uint32_t automatic, no_destroy;
 	const ipm_instruction_t *rules[MaxBootRules];
 	uint32_t reads[MaxBootRules];
 	size_t count;
 	ipm_certificates_t initial;
 } ipm_boot_rules_t;
+
+bool ipm_retire_logical(const ipm_boot_rules_t *rules, const ipm_certificates_t *before,
+			ipm_boot_change_t *change, const ipm_boot_query_t *operation, ipm_fact_t *facts, size_t *count);
+uint64_t ipm_dependents(const ipm_fact_t *facts, size_t count, uint32_t dependency);
+bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t *rules);
 
 ipm_policy_result_t ipm_boot_check_candidate(const ipm_boot_rules_t *rules,
 					     const ipm_certificates_t *before,
@@ -156,6 +175,8 @@ ipm_policy_result_t ipm_boot_check_candidate(const ipm_boot_rules_t *rules,
 ipm_policy_result_t ipm_boot_check_repair(const ipm_boot_rules_t *rules,
 					  const ipm_certificates_t *before,
 					  const ipm_certificates_t *candidate);
+ipm_policy_result_t ipm_boot_rebuild_repaired(const ipm_boot_rules_t *rules,
+					      const ipm_certificates_t *state, ipm_certificates_t *out);
 ipm_policy_result_t ipm_boot_check_resume(const ipm_boot_rules_t *rules,
 					  const ipm_certificates_t *before,
 					  const ipm_certificates_t *candidate);

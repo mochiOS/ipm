@@ -1,0 +1,258 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "../src/input.h"
+#include "../src/device_review.h"
+#include "framework/test.h"
+
+static uint8_t page[IpmInputBytes] __attribute__((aligned(4096)));
+static const ipm_memory_backing_t backing = {{8, 1}, (uintptr_t)page, sizeof(page)};
+static ipm_frame_table_t frames;
+static ipm_device_table_t devices;
+static ipm_memory_policy_t memory;
+static ipm_input_channel_t channel;
+static ipm_input_mapping_t mapping;
+static const ipm_device_lease_t *lease;
+
+static void setup(void) {
+	frames = (ipm_frame_table_t){0};
+	devices = (ipm_device_table_t){0};
+	memory = (ipm_memory_policy_t){.backings = &backing, .backing_count = 1};
+	mapping = (ipm_input_mapping_t){
+		.driver = {6, 1}, .system = {1, 1},
+		.driver_rights = IpmMemoryRead | IpmMemoryWrite, .system_rights = IpmMemoryRead,
+	};
+	channel = (ipm_input_channel_t){
+		.system = mapping.system, .sequence = 1,
+		.reports = {{8, 1}, 1, IpmMemoryRegion, IpmActive,
+			    {.region = {{{8, 1}, 0, sizeof(page)}, mapping.system, true}}},
+	};
+	const ipm_device_contract_t device = {
+		.group = {4, 1}, .driver = {6, 1}, .profile = {IpmInputProfile, 1},
+		.members = {{8}}, .expires = 100,
+	};
+	lease = ipm_device_issue(&devices, &device, &device, 0);
+	Assert(lease);
+}
+
+static bool publish(uint64_t now) {
+	return ipm_input_publish(&channel, &frames, &memory, lease, &mapping,
+				 page, sizeof(page), now);
+}
+
+static void reservation(void) {
+	uint8_t policy[IpmDeviceWindowBytes] = {
+		5, IpmInputProfile, 0, 1, 0x30, 0, 4, [12] = 6, [16] = 1,
+		[27] = 0x10, [33] = 0x40, [40] = 4, 2, 3,
+	};
+	devices = (ipm_device_table_t){0};
+	Assert(!ipm_device_bind_input(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+
+	/* 24 時間を 1 ミリ秒でも超える期限は、署名と実測が一致しても拒否する。 */
+	policy[8] = 1;
+	policy[9] = 0x5c;
+	policy[10] = 0x26;
+	policy[11] = 0x05;
+	Assert(!ipm_device_bind_input(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	Assert(!devices.high_water);
+
+	policy[8] = 0;
+	uint8_t frame[sizeof(policy)];
+	for (size_t i = 0; i < sizeof(frame); ++i) frame[i] = policy[i];
+	frame[2] = 255;
+	lease = ipm_device_bind_input(&devices, policy, sizeof(policy), frame, sizeof(frame));
+	Assert(lease && lease->contract.expires == 86400000);
+	Assert(ipm_device_recheck_window(lease, policy, frame, sizeof(frame), 86399999));
+	Assert(!ipm_device_recheck_window(lease, policy, frame, sizeof(frame), 86400000));
+
+	ipm_device_lease_t extra = *lease;
+	extra.contract.members.words[0] = 1;
+	Assert(!ipm_device_recheck_window(&extra, policy, frame, sizeof(frame), 0));
+	Assert(ipm_device_stop(&devices, lease->contract.group, lease->sequence));
+	Assert(!ipm_device_recheck_window(lease, policy, frame, sizeof(frame), 0));
+
+	devices = (ipm_device_table_t){0};
+	policy[8] = 1;
+	policy[9] = policy[10] = policy[11] = 0;
+	lease = ipm_device_bind_input(&devices, policy, sizeof(policy), policy, sizeof(policy));
+	Assert(lease && lease->contract.expires == 1);
+	Assert(ipm_device_recheck_window(lease, policy, policy, sizeof(policy), 0));
+	Assert(!ipm_device_recheck_window(lease, policy, policy, sizeof(policy), 1));
+}
+
+static void mapping_plans(void) {
+	setup();
+	const ipm_device_contract_t gpu = {
+		.group = {3, 1}, .driver = {5, 1}, .profile = {IpmDisplayProfile, 1},
+		.members = {{4}}, .expires = 100,
+	};
+	const ipm_device_lease_t *display = ipm_device_issue(&devices, &gpu, &gpu, 0);
+	uint8_t plans[48] = {
+		1, [4] = 3, [8] = 5, [12] = 1, [18] = 0x30,
+		[24] = 1, [28] = 1, [32] = 6, [36] = 3, [41] = 0x10,
+	};
+	const size_t bytes = 3 * 1024 * 1024;
+	Assert(ipm_input_check_plans(plans, sizeof(plans), display, lease, bytes));
+	Assert(!ipm_input_check_plans(plans, sizeof(plans) - 1, display, lease, bytes));
+	Assert(!ipm_input_check_plans(plans, sizeof(plans), lease, display, bytes));
+	for (size_t i = 0; i < sizeof(plans); i++) {
+		plans[i] ^= 1;
+		Assert(!ipm_input_check_plans(plans, sizeof(plans), display, lease, bytes));
+		plans[i] ^= 1;
+	}
+}
+
+static void review_time(uint8_t *request, uint64_t ms) {
+	for (size_t i = 0; i < 8; ++i) request[8 + i] = (uint8_t)(ms >> (8 * i));
+}
+
+static void review(void) {
+	/* 表示・入力ともに 20,000 ms で失効する。 */
+	uint8_t request[256] = {
+		1,
+		[16] = 5, IpmDisplayProfile, 0, 1, 0x28, 0, 3, [24] = 0x20, 0x4e, [28] = 5, [32] = 1,
+		[43] = 0x10, [49] = 0x80, [56] = 2, 2, 3,
+		[112] = 5, IpmInputProfile, 0, 1, 0x30, 0, 4, [120] = 0x20, 0x4e, [124] = 6, [128] = 1,
+		[139] = 0x10, [145] = 0x40, [152] = 4, 2, 3,
+		[208] = 1, [212] = 3, [216] = 5, [220] = 1, [226] = 0x30,
+		[232] = 1, [236] = 1, [240] = 6, [244] = 3, [249] = 0x10,
+	};
+	review_time(request, 5000);
+
+	const size_t bytes = 3 * 1024 * 1024;
+	const size_t span = IpmDeviceWindowBytes;
+	for (size_t i = 0; i < span; ++i) {
+		request[64 + i] = request[16 + i];
+		request[160 + i] = request[112 + i];
+	}
+	request[66] = 7;
+	request[162] = 8;
+
+	devices = (ipm_device_table_t){0};
+	const ipm_device_lease_t *display =
+		ipm_device_bind_window(&devices, request + 16, span, request + 64, span);
+	lease = ipm_device_bind_input(&devices, request + 112, span, request + 160, span);
+	Assert(display && lease);
+
+	ipm_device_review_t last = {0};
+	uint8_t single[136];
+	for (size_t i = 0; i < 112; ++i) single[i] = request[i];
+	for (size_t i = 0; i < 24; ++i) single[112 + i] = request[208 + i];
+	review_time(single, 4999);
+	Assert(!ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
+	review_time(single, 10000);
+	Assert(!ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
+	review_time(single, 5000);
+	Assert(!ipm_device_review(&last, single, 112, display, NULL, bytes));
+	Assert(!ipm_device_review(&last, single, sizeof(single) - 1, display, NULL, bytes));
+	Assert(!ipm_device_review(&last, request, sizeof(request), display, NULL, bytes));
+	for (size_t i = 112; i < sizeof(single); ++i) {
+		single[i] ^= 1;
+		Assert(!ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
+		Assert(!last.serial && !last.elapsed_ms);
+		single[i] ^= 1;
+	}
+	Assert(ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
+
+	last = (ipm_device_review_t){0};
+	Assert(!ipm_device_review(&last, request, 255, display, lease, bytes));
+	Assert(ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+
+	review_time(request, 10000);
+	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+	request[0] = 3;
+	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+
+	request[0] = 2;
+	const uint64_t invalid[] = {4999, 5000, 9999, 15000, 20000};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+		review_time(request, invalid[i]);
+		Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+		Assert(last.serial == 1 && last.elapsed_ms == 5000);
+	}
+
+	review_time(request, 14999);
+	for (size_t i = 16; i < sizeof(request); ++i) {
+		request[i] ^= 1;
+		Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+		Assert(last.serial == 1 && last.elapsed_ms == 5000);
+		request[i] ^= 1;
+	}
+	Assert(ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+	Assert(last.serial == 2 && last.elapsed_ms == 14999);
+
+	request[0] = 3;
+	review_time(request, 20000);
+	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+	review_time(request, 19999);
+	Assert(ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+}
+
+static void endpoints(void) {
+	setup();
+	mapping.driver.generation++;
+	Assert(!publish(1));
+	mapping.driver.generation--;
+	mapping.system.id++;
+	Assert(!publish(1));
+	mapping.system.id--;
+	channel.reports.value.region.reader.generation++;
+	Assert(!publish(1));
+	channel.reports.value.region.reader.generation--;
+	channel.sequence++;
+	Assert(!publish(1));
+	channel.sequence--;
+	Assert(!publish(100));
+	Assert(ipm_device_stop(&devices, lease->contract.group, lease->sequence));
+	Assert(!publish(1));
+	Assert(!channel.issued && !memory.allocation);
+}
+
+static void one_way(void) {
+	setup();
+	for (unsigned rights = 0; rights < 8; rights++) {
+		mapping.system_rights = rights;
+		if (rights != IpmMemoryRead) Assert(!publish(1));
+	}
+	mapping.system_rights = IpmMemoryRead;
+	for (unsigned rights = 0; rights < 8; rights++) {
+		mapping.driver_rights = rights;
+		if (rights != (IpmMemoryRead | IpmMemoryWrite)) Assert(!publish(1));
+	}
+	mapping.driver_rights = IpmMemoryRead | IpmMemoryWrite;
+	Assert(!channel.issued && !memory.allocation);
+	Assert(publish(1));
+	Assert(memory.allocation && memory.allocation->reader.id == 1);
+	Assert(!publish(1));
+}
+
+static void exclusive(void) {
+	setup();
+	page[sizeof(page) - 1] = 1;
+	Assert(!publish(1));
+	page[sizeof(page) - 1] = 0;
+	Assert(!channel.issued && !memory.allocation);
+
+	ipm_frame_ticket_t ticket;
+	ipm_frame_plan_t alias = {{3, 1}, 1, IpmDmaWrite, {{8, 1}, 0, sizeof(page)}};
+	Assert(ipm_frame_reserve(&frames, &memory, &alias, 1, &ticket));
+	Assert(!publish(1));
+
+	setup();
+	Assert(publish(1));
+	Assert(!ipm_frame_reserve(&frames, &memory, &alias, 1, &ticket));
+	alias.mode = IpmCpuExecute;
+	Assert(!ipm_frame_reserve(&frames, &memory, &alias, 1, &ticket));
+}
+
+int main(void) {
+	RunTest(reservation);
+	RunTest(mapping_plans);
+	RunTest(review);
+	RunTest(endpoints);
+	RunTest(one_way);
+	RunTest(exclusive);
+	return ipm_test_end();
+}

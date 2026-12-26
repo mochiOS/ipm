@@ -62,9 +62,13 @@ typedef struct ipm_eap1_status_session {
 
 	uint64_t boot_epoch;
 	uint64_t expected_generation;
+	uint64_t view_generation;
 	ipm_eap1_descriptor_t pending_descriptor;
 	ipm_eap1_state_t observed;
 	bool publication_unknown;
+	bool previous_confirmed;
+	bool refresh_required;
+	bool activation_pending;
 } ipm_eap1_status_session_t;
 
 typedef struct ipm_eap1_operation {
@@ -72,6 +76,8 @@ typedef struct ipm_eap1_operation {
 	uint8_t permit;
 	bool spent;
 	bool stopping;
+	/* 停止要求の受理と、旧アクセスの停止完了を区別する。 */
+	bool stopped;
 } ipm_eap1_operation_t;
 
 typedef struct ipm_eap1_status_reply {
@@ -149,6 +155,9 @@ ipm_eap1_status_error_t ipm_eap1_status_accept(ipm_eap1_status_session_t *sessio
 					    const uint8_t *frame,
 					    size_t size,
 					    ipm_eap1_status_reply_t *out);
+
+/* 最後に確定した公開と観測結果の一致を確認する。現在の利用可否は gate_closed で別に判定する。 */
+bool ipm_eap1_publication_matches(const ipm_eap1_status_session_t *session);
 
 /* Losing a PUBLISH reply keeps the candidate pinned until STATE_STATUS matches. */
 void ipm_eap1_status_cancel(ipm_eap1_status_session_t *session);

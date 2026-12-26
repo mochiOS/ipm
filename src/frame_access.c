@@ -27,11 +27,16 @@ static bool resolve_plan(const ipm_memory_policy_t *policy, const ipm_frame_plan
 	return true;
 }
 
+static bool verifying(const ipm_frame_slot_t *slot) {
+	return __atomic_load_n(&slot->verifying, __ATOMIC_ACQUIRE) != 0;
+}
+
 static bool compatible(const ipm_frame_slot_t *slots, size_t count, const ipm_frame_slot_t *next) {
 	for (size_t i = 0; i < count; i++) {
 		const ipm_frame_slot_t *slot = &slots[i];
 		if (!slot->ticket.sequence || slot->last < next->first || next->last < slot->first)
 			continue;
+		if (verifying(slot) || verifying(next)) return false;
 		if (slot->mode == IpmFixedRegion || next->mode == IpmFixedRegion) return false;
 		if ((slot->mode == IpmCpuExecute) != (next->mode == IpmCpuExecute))
 			return false;
@@ -152,7 +157,7 @@ bool ipm_frame_close(ipm_frame_table_t *table, ipm_frame_ticket_t ticket) {
 static ipm_frame_slot_t *stopped(ipm_frame_table_t *table, const ipm_frame_stop_t *stop) {
 	if (!stop || !stop->drained || !stop->invalidated || !stop->coherent) return NULL;
 	ipm_frame_slot_t *slot = lookup(table, stop->ticket);
-	if (!slot || !slot->closing || slot->mode != stop->mode ||
+	if (!slot || !slot->closing || verifying(slot) || slot->mode != stop->mode ||
 	    slot->first != stop->first || slot->last != stop->last)
 		return NULL;
 
@@ -192,11 +197,10 @@ static bool ordered_page(const ipm_frame_code_t *code, size_t index) {
 	       memcmp(page->profile, code->page.profile, sizeof(page->profile)) == 0;
 }
 
-static bool replace(ipm_frame_table_t *table, ipm_frame_slot_t *pending,
-		    const ipm_frame_stop_t *stops, size_t count, ipm_frame_ticket_t *tickets) {
+static bool collect_targets(ipm_frame_table_t *table, const ipm_frame_slot_t *pending,
+			    const ipm_frame_stop_t *stops, size_t count, ipm_frame_slot_t **targets) {
 	if (count > UINT64_MAX - table->sequence) return false;
 
-	ipm_frame_slot_t *targets[IpmFrameSlots];
 	bool replacing[IpmFrameSlots] = {false};
 	for (size_t i = 0; i < count; i++) {
 		targets[i] = stopped(table, &stops[i]);
@@ -212,6 +216,27 @@ static bool replace(ipm_frame_table_t *table, ipm_frame_slot_t *pending,
 		if (!slot->ticket.sequence || replacing[i]) continue;
 		if (!compatible(pending, count, slot)) return false;
 	}
+
+	return true;
+}
+
+/* 検査対象だけを保持する。失敗時には表のロックを再取得できなくても保持を解除する。 */
+static void mark_verification(ipm_frame_slot_t **targets, size_t count, unsigned active) {
+	for (size_t i = 0; i < count; i++)
+		__atomic_store_n(&targets[i]->verifying, active, __ATOMIC_RELEASE);
+}
+
+static bool verify_pages(const ipm_frame_code_t *code, const ipm_frame_stop_t *stops, size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		if (!ordered_page(code, i) || !verified_page(&code[i], &stops[i])) return false;
+	}
+	return true;
+}
+
+static bool commit_switch(ipm_frame_table_t *table, ipm_frame_slot_t **targets,
+			  ipm_frame_slot_t *pending, size_t count, ipm_frame_ticket_t *tickets) {
+	/* 別の予約が検査中に番号を消費する場合がある。 */
+	if (count > UINT64_MAX - table->sequence) return false;
 
 	for (size_t i = 0; i < count; i++) {
 		pending[i].ticket.sequence = ++table->sequence;
@@ -241,12 +266,26 @@ bool ipm_frame_switch(ipm_frame_table_t *table, const ipm_memory_policy_t *polic
 		    !resolve_plan(policy, &plans[i], &pending[i]) ||
 		    pending[i].first != stops[i].first || pending[i].last != stops[i].last)
 			return false;
-		if (code && (!ordered_page(code, i) || !verified_page(&code[i], &stops[i])))
-			return false;
 	}
 
+	ipm_frame_slot_t *targets[IpmFrameSlots];
 	if (!acquire(table)) return false;
-	bool switched = replace(table, pending, stops, count, tickets);
+	if (!collect_targets(table, pending, stops, count, targets)) {
+		unlock(table);
+		return false;
+	}
+
+	if (code) {
+		mark_verification(targets, count, 1);
+		unlock(table);
+
+		bool valid = verify_pages(code, stops, count);
+		bool locked = valid && acquire(table);
+		mark_verification(targets, count, 0);
+		if (!locked) return false;
+	}
+
+	bool switched = commit_switch(table, targets, pending, count, tickets);
 	unlock(table);
 	return switched;
 }

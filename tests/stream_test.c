@@ -120,7 +120,8 @@ static void checks_stopped_template(void) {
 	ipm_ea01_control_record_t record = {
 		.target = {10, 1}, .id = {9, 1}, .observer = {1, 1},
 		.closed = true, .phase = IpmEa01ControlStopped};
-	ipm_ea01_scope_t scope = {.config.controls = {.records = &record, .count = 1}};
+	ipm_ea01_scope_t scope = {.config = {
+		.scope = {11, 1}, .recipient = {1, 1}, .controls = {.records = &record, .count = 1}}};
 	ipm_ea01_source_t source = {{1, 1}, {1, 1}};
 	ipm_status_template_t status = {0};
 	uint8_t request[IpmFrameHeaderSize + 4], reply[IpmEa01ReplyCapacity];
@@ -149,6 +150,27 @@ static void checks_stopped_template(void) {
 		request[i] ^= 1;
 	}
 
+	scope.config.scope.generation++;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	scope.config.scope.generation--;
+
+	scope.config.controls.count = 0;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	scope.config.controls.count = 1;
+	ipm_ea01_control_record_t replacement = record;
+	replacement.phase = IpmEa01ControlDraining;
+	scope.config.controls.records = &replacement;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	scope.config.controls.records = &record;
+	Assert(matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+
+	scope.config.recipient.generation++;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	ipm_status_template_t stale = {0};
+	remember_status(&stale, &scope, source, request, sizeof(request), reply, n);
+	Assert(!stale.scope);
+	scope.config.recipient.generation--;
+
 	source.reply_endpoint.generation++;
 	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
 	source.reply_endpoint.generation--;
@@ -175,7 +197,7 @@ static void checks_stopped_template(void) {
 	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
 	ipm_status_template_t pending = {0};
 	remember_status(&pending, &scope, source, request, sizeof(request), reply, n);
-	Assert(pending.record == NULL);
+	Assert(pending.scope == NULL);
 }
 
 int main(void) {

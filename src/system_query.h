@@ -12,9 +12,6 @@
 
 enum { SystemQueryPort = 17 };
 
-static const ipm_ea01_ref_t system_peer = {1, 1};
-static const ipm_ea01_ref_t query_authority = {19, 1};
-
 struct system_queries {
 	ipm_ea01_scope_t scope;
 	ipm_ea01_control_record_t control;
@@ -42,9 +39,17 @@ static bool select_queries(struct system_queries *queries, ipm_boot_rules_t *rul
 	const size_t count = sizeof(bindings) / sizeof(bindings[0]);
 	if (!rules || !count || count > rules->query_count) return false;
 
+	/* 修復専用の操作は表に残すが、System に対象を渡さない。 */
+	const size_t reserved = rules->repair_index;
 	size_t next = 0;
 	for (size_t i = 0; i < rules->query_count; i++) {
 		const ipm_boot_query_t *entry = &rules->queries[i];
+		if (rules->repair_targets && i == reserved) {
+			rules->repair_index = next;
+			queries->targets[next] = 0;
+			rules->queries[next++] = *entry;
+			continue;
+		}
 		for (size_t j = 0; j < count; j++) {
 			const ipm_cbor_span_t name = bindings[j].name;
 			if (name.len != entry->name.len || memcmp(name.data, entry->name.data, name.len)) continue;
@@ -54,22 +59,24 @@ static bool select_queries(struct system_queries *queries, ipm_boot_rules_t *rul
 			break;
 		}
 	}
-	if (next != count) return false;
-	rules->query_count = count;
+	if (next != count + (rules->repair_targets != 0)) return false;
+	rules->query_count = next;
 	return true;
 }
 
 /* 起動後に実資源の証明が失効・変更された場合、古い射影を認可に使わない。 */
 static bool current_projection(const struct system_queries *queries) {
-	const ipm_certificates_t *active = &queries->policy->registry;
-	const ipm_certificates_t *initial = &queries->policy->rules->initial;
-	if (!active->rule || active->rule != initial->rule || active->count != initial->count) return false;
-	for (size_t i = 0; i < active->count; i++) {
-		const ipm_fact_t *a = &active->facts[i], *b = &initial->facts[i];
-		if (!same_ref(a->ref, b->ref) || a->kind != b->kind || a->state != b->state ||
-		    a->exhausted != b->exhausted || memcmp(a->links, b->links, sizeof(a->links))) return false;
-	}
-	return true;
+	const ipm_memory_policy_t *policy = queries->policy;
+	return ipm_same_projection(&policy->registry, &policy->rules->initial);
+}
+
+/* 再発行時は現在の予約枠を参照する。初回の記録は旧世代の停止結果として残す。 */
+static ipm_ea01_control_record_t *query_control(const struct system_queries *queries) {
+	return queries->scope.config.controls.records;
+}
+
+static ipm_ea01_control_record_t *effect_control(const struct system_queries *queries) {
+	return queries->effects.config.controls.records;
 }
 
 #include "system_effect.h"
@@ -78,13 +85,13 @@ static ipm_ea01_reason_t read_system_query(void *context, const ipm_ea01_submit_
 					 ipm_query_value_t *value) {
 	struct system_queries *queries = context;
 	const ipm_memory_policy_t *policy = queries->policy;
-	if (!same_ref(request->authority, query_authority) || queries->control.closed ||
+	if (!same_ref(request->authority, query_control(queries)->target) || query_control(queries)->closed ||
 	    !current_projection(queries))
 		return IpmEa01ReasonDenied;
 
 	ipm_effect_store_t snapshot;
 	if (!ipm_boot_snapshot(&queries->store, &snapshot)) return IpmEa01ReasonEvaluationLimit;
-	value->target = query_authority;
+	value->target = query_control(queries)->target;
 	value->version = snapshot.version;
 	return ipm_boot_query_read(policy->rules, &snapshot.current, request, value);
 }
@@ -93,35 +100,49 @@ static bool allow_system_query(void *context, const ipm_query_grant_t *grant,
 			       ipm_query_boundary_t boundary) {
 	struct system_queries *queries = context;
 	const ipm_memory_policy_t *policy = queries->policy;
-	if (!same_ref(grant->request.authority, query_authority)) return false;
+	if (!same_ref(grant->request.authority, query_control(queries)->target)) return false;
 	if (boundary == IpmQueryObserve) return true;
-	ipm_effect_store_t snapshot;
-	if (queries->control.closed || !current_projection(queries) || !same_ref(grant->value.target, query_authority) ||
-	    !ipm_boot_snapshot(&queries->store, &snapshot) || grant->value.version != snapshot.version)
+	if (query_control(queries)->closed || !current_projection(queries) || !same_ref(grant->value.target, query_control(queries)->target))
 		return false;
 
-	return boundary == IpmQueryAccept ||
-	       ipm_boot_query_permits(policy->rules, &snapshot.current, &grant->request);
+	const uint64_t version = grant->value.version;
+	if (boundary == IpmQueryAccept) return ipm_boot_query_current(&queries->store, version);
+	if (boundary != IpmQueryDisclose || !ipm_issue_open(&query_control(queries)->boundary)) return false;
+
+	/* 評価中は更新を妨げず、送出直前に評価した版がまだ有効か確かめる。 */
+	ipm_effect_store_t snapshot;
+	if (!ipm_boot_snapshot(&queries->store, &snapshot) || version != snapshot.version) return false;
+	return ipm_boot_query_permits(policy->rules, &snapshot.current, &grant->request) &&
+	       ipm_boot_query_current(&queries->store, version);
 }
 
 static ipm_query_delivery_t deliver_system_query(void *context, ipm_ea01_source_t source,
 						ipm_cbor_span_t frame) {
 	const struct system_queries *queries = context;
 	if (!same_ref(source.principal, system_peer) || !same_ref(source.reply_endpoint, system_peer) ||
-	    queries->control.closed || frame.len > MailboxLimit) return IpmQueryUncertain;
+	    query_control(queries)->closed || frame.len > MailboxLimit) return IpmQueryNotDelivered;
 
+	/* 送出枠を消費した時点を数える。受渡しの拒否や結果不明でも番号を戻さない。 */
+	if (!ipm_issue_record(&query_control(queries)->boundary)) return IpmQueryNotDelivered;
 	memcpy(mailbox, frame.data, frame.len);
-	return call(Send, SystemQueryPort, frame.len) == 0 ? IpmQueryDelivered : IpmQueryUncertain;
+	/* 単独の Send はキュー登録前の拒否だけが InvalidArgument を返す。 */
+	const uint64_t result = call(Send, SystemQueryPort, frame.len);
+	if (result == 0) return IpmQueryDelivered;
+	return result == InvalidArgument ? IpmQueryNotDelivered : IpmQueryUncertain;
 }
 
 static bool close_system_query(void *context, ipm_ea01_ref_t target) {
 	const struct system_queries *queries = context;
-	return queries->scope.query_closed && same_ref(target, query_authority);
+	if (!queries->scope.query_closed || !same_ref(target, query_control(queries)->target)) return false;
+	ipm_issue_cutoff(&query_control(queries)->boundary, IpmStopRequested);
+	return true;
 }
 
 static ipm_ea01_control_phase_t observe_system_query(void *context, ipm_ea01_ref_t target) {
-	const struct system_queries *queries = context;
-	if (!queries->control.closed || !same_ref(target, query_authority) || queries->grant.uncertain)
+	struct system_queries *queries = context;
+	if (!query_control(queries)->closed || !same_ref(target, query_control(queries)->target) || queries->grant.uncertain)
+		return IpmEa01ControlDraining;
+	if (effect_control(queries)->closed && !ipm_boot_drain_closed(&queries->store, &queries->scope))
 		return IpmEa01ControlDraining;
 	return IpmEa01ControlStopped;
 }
@@ -133,12 +154,12 @@ static bool bind_system_queries(struct system_queries *queries, const ipm_memory
 	queries->store.version = 1;
 	if (!bind_system_effects(queries)) return false;
 	queries->control = (ipm_ea01_control_record_t){
-		.target = query_authority, .id = {20, 1}, .stopper = system_peer, .observer = system_peer};
+		.target = {BootQueryAuthority, BootOperationGeneration}, .id = {BootQueryControl, BootOperationGeneration}, .stopper = system_peer, .observer = system_peer};
 	queries->contract = (ipm_query_t){
 		&queries->grant, 1, IpmQueryMaxBytes, 1, read_system_query, allow_system_query, deliver_system_query, NULL};
 
 	const ipm_ea01_scope_config_t config = {
-		.scope = {21, 1}, .owner = system_peer, .recipient = system_peer,
+		.scope = {BootQueryScope, BootOperationGeneration}, .owner = system_peer, .recipient = system_peer,
 		.records = &queries->record, .count = 1, .envelopes = queries->request,
 		.envelope_capacity = sizeof(queries->request), .query = &queries->contract,
 		.context = queries,

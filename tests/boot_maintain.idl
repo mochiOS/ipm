@@ -1,0 +1,14 @@
+#include <effect.idl>
+
+module maintenance {
+    interface Ops {
+        @ea::effect
+        @ea::reads("::ipm::Logical")
+        @ea::writes("::ipm::Logical")
+        ea::OperationResult restore(in ::ipm::Request request);
+
+        @ea::invariant
+        @ea::reads("::ipm::Logical")
+        ea::PolicyResult single();
+    };
+};

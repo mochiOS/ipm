@@ -1,0 +1,97 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "data_volume.h"
+#include "ipm_endian.h"
+
+static bool same(ipm_resource_ref_t a, ipm_resource_ref_t b) {
+	return a.id && a.generation && a.id == b.id && a.generation == b.generation;
+}
+
+static bool active(const ipm_data_volume_t *volume, uint64_t now) {
+	const ipm_device_lease_t *lease = volume->lease;
+	return !volume->stopped && lease && lease->phase == IpmDeviceIssued &&
+	       volume->sequence && volume->sequence == lease->sequence &&
+	       same(lease->contract.profile, (ipm_resource_ref_t){3, 1}) &&
+	       same(volume->policy.group, lease->contract.group) &&
+	       same(volume->policy.adapter, lease->contract.driver) &&
+	       now < lease->contract.expires;
+}
+
+bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
+		   const ipm_device_lease_t *lease, uint64_t now) {
+	const uint32_t allowed = IpmDataRead | IpmDataWrite | IpmDataFlush;
+	if (!volume || volume->lease || volume->stopped || !policy || !lease ||
+	    !policy->client.id || !policy->client.generation || policy->client.id == policy->adapter.id ||
+	    !policy->sectors || policy->sectors > UINT64_MAX - policy->first ||
+	    !policy->rights || (policy->rights & ~allowed) ||
+	    ((policy->rights & IpmDataWrite) && !(policy->rights & IpmDataFlush)))
+		return false;
+
+	const ipm_data_volume_t initial = {.policy = *policy, .lease = lease, .sequence = lease->sequence};
+	if (!active(&initial, now)) return false;
+	*volume = initial;
+	return true;
+}
+
+static bool permitted(const ipm_data_policy_t *policy, ipm_data_request_t request) {
+	if (!(policy->rights & request.operation)) return false;
+	if (request.operation == IpmDataFlush) return !request.lba && !request.sectors;
+	if (request.operation != IpmDataRead && request.operation != IpmDataWrite) return false;
+
+	/* 共有ページは 4 KiB。末尾の加算で範囲を判定しない。 */
+	if (!request.sectors || request.sectors > 8 || request.lba < policy->first) return false;
+	const uint64_t offset = request.lba - policy->first;
+	return offset < policy->sectors && request.sectors <= policy->sectors - offset;
+}
+
+bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
+		    ipm_data_request_t request, uint64_t now) {
+	if (!volume || !active(volume, now) || !same(client, volume->policy.client) ||
+	    volume->pending.serial || volume->issued == UINT64_MAX ||
+	    request.serial != volume->issued + 1 || !permitted(&volume->policy, request))
+		return false;
+
+	volume->pending = request;
+	volume->issued = request.serial;
+	return true;
+}
+
+void ipm_data_stop(ipm_data_volume_t *volume) {
+	if (volume) volume->stopped = true;
+}
+
+bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
+		       ipm_data_request_t report, bool success, uint64_t now) {
+	if (!volume || !volume->pending.serial || !same(adapter, volume->policy.adapter)) return false;
+
+	/* 結果不明時は同じ媒体に再発行しない。実行中の要求は隔離のため残す。 */
+	const ipm_data_request_t expected = volume->pending;
+	if (!success || !active(volume, now) || report.serial != expected.serial ||
+	    report.operation != expected.operation || report.lba != expected.lba ||
+	    report.sectors != expected.sectors) {
+		ipm_data_stop(volume);
+		return false;
+	}
+
+	volume->pending = (ipm_data_request_t){0};
+	return true;
+}
+
+bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t size) {
+	/* この通信路は期限なしの起動時契約専用。時限契約には保護時計が必要。 */
+	if (!volume || !volume->lease || volume->lease->contract.expires != UINT64_MAX ||
+	    !frame || size != 40 || frame[0] != 1 || frame[3] || ipm_read_le32(frame + 12))
+		return false;
+
+	const ipm_resource_ref_t sender = {ipm_read_le32(frame + 4), ipm_read_le32(frame + 8)};
+	const ipm_data_request_t request = {
+		.serial = ipm_read_le64(frame + 16), .lba = ipm_read_le64(frame + 24),
+		.sectors = ipm_read_le32(frame + 32), .operation = ipm_read_le32(frame + 36),
+	};
+	if (frame[1] == 1 && !frame[2]) return ipm_data_issue(volume, sender, request, 0);
+	if (frame[1] != 2) return false;
+	return ipm_data_complete(volume, sender, request, frame[2] == 1, 0);
+}

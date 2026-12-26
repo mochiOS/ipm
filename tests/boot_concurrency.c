@@ -20,7 +20,7 @@ struct competition {
 	ipm_effect_store_t store;
 	ipm_policy_result_t prepared, committed;
 	ipm_frame_table_t frames;
-	bool reserved;
+	bool reserved, lifetime;
 	int cpu;
 };
 
@@ -49,17 +49,30 @@ static bool reserve_write(struct competition *run, unsigned i) {
 	return ipm_frame_reserve(&run->frames, &policy, &write, 1, &ticket);
 }
 
+static ipm_policy_result_t prepare_lifetime(struct competition *run, ipm_effect_candidate_t *candidate,
+					    bool release) {
+	static const uint8_t hold[] = "::ipm::Ops::use", drop[] = "::ipm::Ops::zap";
+	const uint8_t args[] = {0x82, 0, 0};
+	const ipm_ea01_submit_t request = {
+		.operation = {release ? drop : hold, sizeof(hold) - 1}, .version = 1,
+		.arguments = {args, sizeof(args)}};
+	const uint64_t targets = logical_bit(32) | logical_bit(release ? 33 : 34);
+	return ipm_boot_prepare_effect(run->rules, &run->store, &request, targets, candidate);
+}
+
 static void *compete(void *argument) {
 	struct competition *run = argument;
 	run->cpu = sched_getcpu();
 	for (unsigned i = 0; i < Trials; i++) {
 		ipm_effect_candidate_t candidate;
 		pthread_barrier_wait(&run->barrier);
-		run->prepared = prepare(run, &candidate, i % 2 ? 32 : 33, 8);
+		run->prepared = run->lifetime ? prepare_lifetime(run, &candidate, i % 2 != 0)
+					      : prepare(run, &candidate, i % 2 ? 32 : 33, 8);
 		pthread_barrier_wait(&run->barrier);
 		run->committed = ipm_boot_commit_effect(&run->store, &candidate);
 		pthread_barrier_wait(&run->barrier);
 	}
+	if (run->lifetime) return NULL;
 
 	for (unsigned i = 0; i < ClosingTrials; i++) {
 		pthread_barrier_wait(&run->barrier);
@@ -92,10 +105,27 @@ static void verify(struct competition *run, unsigned i, ipm_policy_result_t loca
 	}
 
 	Assert(result == IpmPolicyPass);
+	Assert(ipm_boot_query_current(store, 1));
 	Assert(ipm_boot_commit_effect(store, &fresh) == IpmPolicyPass);
+	Assert(!ipm_boot_query_current(store, 1));
+	Assert(ipm_boot_query_current(store, 2));
 	Assert(store->version == 2 && store->current.count == 3);
 	Assert(store->current.facts[1].ref.id == 32 && store->current.facts[1].state == 7);
 	Assert(store->current.facts[2].ref.id == 33 && store->current.facts[2].state == 8);
+}
+
+static void verify_lifetime(struct competition *run, bool release, ipm_policy_result_t local) {
+	const ipm_effect_store_t *store = &run->store;
+	Assert(run->prepared == IpmPolicyPass);
+	Assert((local == IpmPolicyPass) != (run->committed == IpmPolicyPass));
+	const bool retired = (local == IpmPolicyPass) == release;
+	Assert(store->version == 1 && store->current.count == (retired ? 1u : 4u));
+	Assert(store->retired == (retired ? logical_bit(32) | logical_bit(33) : 0));
+	if (retired) return;
+
+	Assert(store->current.facts[1].ref.id == 32);
+	Assert(store->current.facts[2].ref.id == 33 && store->current.facts[2].links[0].id == 32);
+	Assert(store->current.facts[3].ref.id == 34 && store->current.facts[3].links[0].id == 32);
 }
 
 static void run_trials(struct competition *run, const ipm_certificates_t *initial) {
@@ -103,11 +133,14 @@ static void run_trials(struct competition *run, const ipm_certificates_t *initia
 		run->store = (ipm_effect_store_t){.current = *initial};
 		ipm_effect_candidate_t candidate;
 		pthread_barrier_wait(&run->barrier);
-		Assert(prepare(run, &candidate, 32, 7) == IpmPolicyPass);
+		const ipm_policy_result_t result = run->lifetime ? prepare_lifetime(run, &candidate, i % 2 == 0)
+								: prepare(run, &candidate, 32, 7);
+		Assert(result == IpmPolicyPass);
 		pthread_barrier_wait(&run->barrier);
 		const ipm_policy_result_t local = ipm_boot_commit_effect(&run->store, &candidate);
 		pthread_barrier_wait(&run->barrier);
-		verify(run, i, local);
+		if (run->lifetime) verify_lifetime(run, i % 2 == 0, local);
+		else verify(run, i, local);
 	}
 }
 
@@ -148,8 +181,8 @@ static void race_frames(struct competition *run) {
 	}
 }
 
-void check_parallel_effects(const ipm_boot_rules_t *rules, const ipm_certificates_t *initial) {
-	struct competition run = {.rules = rules};
+void check_parallel_effects(const ipm_boot_rules_t *rules, const ipm_certificates_t *initial, bool lifetime) {
+	struct competition run = {.rules = rules, .lifetime = lifetime};
 	cpu_set_t original, left, right;
 	Assert(!sched_getaffinity(0, sizeof(original), &original));
 	CPU_ZERO(&left);
@@ -171,14 +204,44 @@ void check_parallel_effects(const ipm_boot_rules_t *rules, const ipm_certificate
 	Assert(!started);
 	if (!started) {
 		run_trials(&run, initial);
-		race_close(&run, initial);
-		race_frames(&run);
+		if (!lifetime) {
+			race_close(&run, initial);
+			race_frames(&run);
+		}
 		Assert(!pthread_join(worker, NULL));
 		Assert(CPU_COUNT(&original) == 1 || sched_getcpu() != run.cpu);
-		printf("Effect commits: %u updates, %u stops, %u frame races, CPUs %d and %d\n",
+		if (lifetime) printf("Retirement races: %u trials, CPUs %d and %d\n", Trials, sched_getcpu(), run.cpu);
+		else printf("Effect commits: %u updates, %u stops, %u frame races, CPUs %d and %d\n",
 		       Trials, ClosingTrials, Trials, sched_getcpu(), run.cpu);
 	}
 	Assert(!sched_setaffinity(0, sizeof(original), &original));
 	Assert(!pthread_barrier_destroy(&run.barrier));
 	Assert(!pthread_attr_destroy(&attr));
+}
+
+struct review_stop {
+	ipm_effect_store_t *store;
+	bool read;
+	ipm_policy_result_t review;
+};
+
+static void *stop_during_review(void *arg) {
+	struct review_stop *stop = arg;
+	ipm_effect_store_t snapshot;
+	stop->read = ipm_boot_snapshot(stop->store, &snapshot) ||
+		     ipm_boot_query_current(stop->store, 1) || ipm_boot_query_current(stop->store, 3);
+	stop->review = ipm_boot_review_repaired(stop->store, 7, 3);
+	ipm_boot_quarantine(stop->store);
+	return NULL;
+}
+
+/* 再検査の最終確認中に別スレッドから遮断する。時間待ちで順序を推測しない。 */
+void interrupt_repair_review(ipm_effect_store_t *store) {
+	struct review_stop stop = {.store = store};
+	pthread_t worker;
+	int result = pthread_create(&worker, NULL, stop_during_review, &stop);
+	Assert(!result);
+	if (result) return;
+	Assert(!pthread_join(worker, NULL));
+	Assert(!stop.read && stop.review == IpmPolicyReject);
 }

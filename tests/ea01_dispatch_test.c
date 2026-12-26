@@ -226,6 +226,37 @@ static void test_invalid_outcomes_stay_unknown(void) {
 	}
 }
 
+static void test_control_requires_current_reply_endpoint(void) {
+	struct test_scope test = {.close_confirmed = true, .observed = IpmEa01ControlDraining};
+	ipm_ea01_control_record_t record = {
+		.target = {5, 2}, .id = {19, 3}, .stopper = {8, 2}, .observer = {9, 2}};
+	const ipm_ea01_scope_config_t config = {
+		.scope = {11, 2}, .owner = owner, .recipient = recipient,
+		.records = test.records, .count = 1, .envelopes = test.envelopes,
+		.envelope_capacity = sizeof(test.envelopes), .issue = issue, .context = &test,
+		.controls = {&record, 1, close_access, observe_access, &test}};
+	Assert(ipm_ea01_bind(&test.scope, &config));
+
+	const uint8_t target[] = {0x81, 0x82, 5, 2};
+	const uint8_t control[] = {0x81, 0x82, 19, 3};
+	uint8_t reply[IpmEa01ReplyCapacity];
+	const ipm_ea01_source_t stale = {record.stopper, {17, 4}};
+	send_from(&test, stale, IpmEa01ControlStop, 1, target, sizeof(target), reply);
+	Assert(reply[25] == 1 && !record.closed && test.closes == 0);
+	send(&test, record.stopper, IpmEa01ControlStop, 2, target, sizeof(target), reply);
+	Assert(reply[26] == 2 && record.closed && test.closes == 1);
+
+	test.observed = IpmEa01ControlStopped;
+	const ipm_ea01_source_t old_observer = {record.observer, {17, 4}};
+	const ipm_ea01_source_t other = {record.observer, {18, 5}};
+	send_from(&test, old_observer, IpmEa01ControlStatus, 3, control, sizeof(control), reply);
+	Assert(reply[25] == 1 && record.phase == IpmEa01ControlDraining);
+	send_from(&test, other, IpmEa01ControlStatus, 4, control, sizeof(control), reply);
+	Assert(reply[25] == 1 && record.phase == IpmEa01ControlDraining);
+	send(&test, record.observer, IpmEa01ControlStatus, 5, control, sizeof(control), reply);
+	Assert(reply[26] == 2 && record.phase == IpmEa01ControlStopped);
+}
+
 static void test_stop_uses_its_reserved_record(void) {
 	struct test_scope test = {
 		.result = {IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable}};
@@ -278,6 +309,7 @@ int main(void) {
 	RunTest(test_reply_requires_the_bound_endpoint);
 	RunTest(test_key_retirement_under_load);
 	RunTest(test_invalid_outcomes_stay_unknown);
+	RunTest(test_control_requires_current_reply_endpoint);
 	RunTest(test_stop_uses_its_reserved_record);
 	return ipm_test_end();
 }

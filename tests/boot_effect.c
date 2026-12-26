@@ -359,3 +359,51 @@ ea_policy_result_t ea_ipm_Ops_watch_invariant(const ea_state_t *state)
 		return Reject;
 	return Pass;
 }
+
+ea_policy_result_t ea_ipm_Ops_pin_authorize(const ea_context_t *ctx, const ea_ipm_Request_t *request)
+{
+	return Pass;
+}
+
+ea_policy_result_t ea_ipm_Ops_pin_transition(
+	const ea_context_t *ctx, const ea_ipm_Request_t *request, ea_transition_t *transition)
+{
+	ea_ipm_LogicalRef_t source;
+	ea_ipm_WatchRef_t target;
+	if (ea_ipm_Logical_ref_at(ea_context_before(ctx), request->index, &source) != Ok)
+		return Error;
+	if (ea_ipm_Watch_ref_at(ea_context_before(ctx), 0u, &target) != Ok)
+		return Error;
+
+	ea_ipm_WatchLinkRef_t edge;
+	const ea_ipm_WatchLink_t attrs = {request->value};
+	if (ea_ipm_WatchLink_link(transition, source, target, &attrs, &edge) != Ok)
+		return Error;
+	return Pass;
+}
+
+ea_policy_result_t ea_ipm_Ops_pop_authorize(const ea_context_t *ctx, const ea_ipm_Request_t *request)
+{
+	return Pass;
+}
+
+ea_policy_result_t ea_ipm_Ops_pop_transition(
+	const ea_context_t *ctx, const ea_ipm_Request_t *request, ea_transition_t *transition)
+{
+	ea_ipm_LogicalRef_t source;
+	ea_ipm_WatchRef_t target;
+	ea_ipm_WatchLinkRef_t edge;
+	ea_ipm_WatchLink_t attrs;
+	if (ea_ipm_WatchLink_ref_at(ea_context_before(ctx), NULL, NULL, 0u,
+				    &edge, &source, &target, &attrs) != Ok)
+		return Error;
+
+	uint64_t count = 0u;
+	if (ea_ipm_WatchLink_count(ea_context_before(ctx), NULL, &target, &count) != Ok)
+		return Error;
+	if (count != 1u || attrs.state != request->value)
+		return Reject;
+	if (ea_ipm_WatchLink_unlink(transition, edge) != Ok)
+		return Error;
+	return Pass;
+}

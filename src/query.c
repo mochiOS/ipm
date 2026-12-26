@@ -131,7 +131,13 @@ bool ipm_query_send(const ipm_ea01_scope_config_t *config, ipm_query_grant_t *gr
 	grant->spent = repeat ? !can_repeat(grant) : grant->end == grant->value.size;
 	grant->uncertain = true;
 	const ipm_cbor_span_t bytes = {frame, end};
-	if (query->deliver(config->context, grant->source, bytes) == IpmQueryDelivered)
-		confirm_unit(grant);
+	const ipm_query_delivery_t delivery = query->deliver(config->context, grant->source, bytes);
+	if (delivery == IpmQueryDelivered) confirm_unit(grant);
+	if (delivery == IpmQueryNotDelivered) {
+		/* 消費済みの枠と確認位置は維持し、未送出の残りを取り消す。 */
+		grant->uncertain = false;
+		ipm_query_cancel(grant);
+		return false;
+	}
 	return true;
 }

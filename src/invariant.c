@@ -105,7 +105,7 @@ static bool insert(ipm_certificates_t *candidate, const ipm_fact_t *fact) {
 }
 
 static bool same_values(const ipm_fact_t *a, const ipm_fact_t *b) {
-	if (a->state != b->state || a->exhausted != b->exhausted) return false;
+	if (a->state != b->state || a->exhausted != b->exhausted || a->retiring != b->retiring) return false;
 	for (size_t i = 0; i < 3; i++) {
 		if (!same_ref(a->links[i], b->links[i])) return false;
 	}
@@ -126,20 +126,67 @@ static uint32_t changed(const ipm_certificates_t *current, const ipm_certificate
 	return mask;
 }
 
-static bool check_unit(ipm_certificates_t *next, size_t index, uint32_t *fuel) {
+bool ipm_same_projection(const ipm_certificates_t *current, const ipm_certificates_t *initial) {
+	if (!current || !initial || !current->rule || current->count > IpmInvariantCapacity)
+		return false;
+
+	return changed(current, initial) == 0;
+}
+
+enum { DefaultFuel = 1000000u };
+
+static bool check_unit(const ipm_certificates_t *state, size_t index, uint32_t *fuel, uint32_t *reads) {
 	if (!*fuel) return false;
-	ipm_observation_t view = {.candidate = next, .remaining = *fuel - 1};
+	ipm_observation_t view = {.candidate = state, .remaining = *fuel - 1};
 	const ipm_fact_t *subject = observe_at(&view, index);
-	if (!next->rule(&view, subject) || view.fault) return false;
-	next->dependencies[index] = view.reads;
-	next->cost[index] = *fuel - view.remaining;
+	if (!state->rule(&view, subject) || view.fault) return false;
+	if (reads) *reads = view.reads;
 	*fuel = view.remaining;
+	return true;
+}
+
+static bool review_units(const ipm_certificates_t *state, ipm_invariant_t rule, ipm_certificates_t *out) {
+	if (!state || !rule || state->rule != rule || state->count > IpmInvariantCapacity)
+		return false;
+
+	/* 規則から他の要素を列挙できるため、先に全体の順序と参照を確かめる。 */
+	for (size_t i = 0; i < state->count; i++) {
+		const ipm_fact_t *fact = &state->facts[i];
+		if (!valid_ref(fact->ref) || !fact->kind || (i && state->facts[i - 1].ref.id >= fact->ref.id))
+			return false;
+	}
+
+	uint32_t fuel = DefaultFuel;
+	for (size_t i = 0; i < state->count; i++) {
+		const uint32_t before = fuel;
+		if (!check_unit(state, i, &fuel, out ? &out->dependencies[i] : NULL)) return false;
+		if (out) out->cost[i] = before - fuel;
+	}
+	return true;
+}
+
+bool ipm_revalidate(const ipm_certificates_t *state, ipm_invariant_t rule) {
+	return review_units(state, rule, NULL);
+}
+
+bool ipm_rebuild_certificates(const ipm_certificates_t *state, ipm_invariant_t rule,
+			      ipm_certificates_t *out) {
+	if (!out || out == state) return false;
+	ipm_invalidate(out);
+	if (!review_units(state, rule, out)) {
+		ipm_invalidate(out);
+		return false;
+	}
+
+	for (size_t i = 0; i < state->count; i++) out->facts[i] = state->facts[i];
+	out->count = state->count;
+	out->rule = rule;
 	return true;
 }
 
 bool ipm_certify(ipm_certificates_t *current, const ipm_fact_t *facts, size_t count,
 		 ipm_invariant_t rule) {
-	return ipm_certify_bounded(current, facts, count, rule, 1000000u);
+	return ipm_certify_bounded(current, facts, count, rule, DefaultFuel);
 }
 
 bool ipm_certify_bounded(ipm_certificates_t *current, const ipm_fact_t *facts, size_t count,
@@ -165,7 +212,9 @@ bool ipm_certify_bounded(ipm_certificates_t *current, const ipm_fact_t *facts, s
 			next.dependencies[i] = reads;
 			continue;
 		}
-		if (!check_unit(&next, i, &fuel)) return false;
+		const uint32_t before = fuel;
+		if (!check_unit(&next, i, &fuel, &next.dependencies[i])) return false;
+		next.cost[i] = before - fuel;
 	}
 
 	*current = next;

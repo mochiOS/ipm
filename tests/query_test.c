@@ -35,6 +35,7 @@ struct fixture {
 	bool hide;
 	bool revoked;
 	bool lost;
+	bool refused;
 	bool drained;
 	ipm_clock_page_t *clock_page;
 	uint64_t disclosure_time;
@@ -95,6 +96,7 @@ static ipm_query_delivery_t deliver(void *context, ipm_ea01_source_t source, ipm
 	Assert(test->grant.end == end);
 	Assert(frame.len == 35 + end - start && memcmp(frame.data + 35, original + start, end - start) == 0);
 	test->sends++;
+	if (test->refused) return IpmQueryNotDelivered;
 	return test->lost ? IpmQueryUncertain : IpmQueryDelivered;
 }
 
@@ -277,6 +279,11 @@ static void stop_cancels_before_confirmation(void) {
 	Assert(!test.scope.query_closed && !test.grant.cancelled);
 	test.source.principal.generation--;
 
+	test.source.reply_endpoint.generation++;
+	Assert(send(&test, IpmEa01ControlStop, stop, sizeof(stop)) && test.reply[25] == 1);
+	Assert(!test.scope.query_closed && !test.grant.cancelled && !test.closes);
+	test.source.reply_endpoint.generation--;
+
 	Assert(send(&test, IpmEa01ControlStop, stop, sizeof(stop)) && test.reply[25] == 1);
 	Assert(!test.control.closed && test.grant.cancelled);
 	Assert(send(&test, IpmEa01Status, status, sizeof(status)) == 36 && test.reply[35] == 0xf6);
@@ -290,6 +297,26 @@ static void stop_cancels_before_confirmation(void) {
 	next[4]++;
 	Assert(send(&test, IpmEa01Submit, next, sizeof(next)) && test.reply[25] == 1);
 	Assert(test.reads == 1 && !test.sends && test.closes == 2);
+}
+
+static void refused_delivery_cancels_without_refund(void) {
+	struct fixture test;
+	setup(&test);
+	test.current.budget = (ipm_query_budget_t){2, 6};
+	test.refused = true;
+	Assert(send(&test, IpmEa01Submit, submit, sizeof(submit)) == 36 && test.reply[35] == 0xf6);
+	Assert(!test.grant.uncertain && test.grant.cancelled && !test.grant.confirmed);
+	Assert(test.grant.issued.deliveries == 1 && test.grant.issued.bytes == 3);
+
+	test.refused = false;
+	Assert(send(&test, IpmEa01Status, status, sizeof(status)) == 36 && test.reply[35] == 0xf6);
+	Assert(test.sends == 1 && test.reads == 1);
+	const uint8_t stop[] = {0x81, 0x82, 8, 1};
+	Assert(send(&test, IpmEa01ControlStop, stop, sizeof(stop)) && !test.control.closed);
+	Assert(send(&test, IpmEa01ControlStop, stop, sizeof(stop)) && test.control.closed);
+	Assert(test.control.phase == IpmEa01ControlStopped);
+	Assert(send(&test, IpmEa01Ack, ack, sizeof(ack)) && test.reply[27] == 0);
+	Assert(!test.record.serial && test.scope.retired_through == 7);
 }
 
 static void uncertain_delivery_requires_stop_evidence(void) {
@@ -482,6 +509,7 @@ int main(void) {
 	RunTest(status_cannot_mint_a_grant);
 	RunTest(cancellation_is_permanent);
 	RunTest(stop_cancels_before_confirmation);
+	RunTest(refused_delivery_cancels_without_refund);
 	RunTest(uncertain_delivery_requires_stop_evidence);
 	RunTest(invalid_snapshot_is_never_disclosed);
 	RunTest(reply_depth_includes_the_envelope);

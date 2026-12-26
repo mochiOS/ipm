@@ -148,7 +148,8 @@ static bool requires_timed_cpu(const ipm_memory_policy_t *policy,
 			       ipm_memory_object_t *const *charges, size_t count) {
 	if (policy->permit && policy->permit->deadline) return true;
 	for (size_t i = 0; i < count; i++) {
-		if (charges[i]->value.capability.deadline) return true;
+		const ipm_memory_capability_t *cap = &charges[i]->value.capability;
+		if (cap->deadline || cap->time_restricted) return true;
 	}
 	return false;
 }
@@ -273,6 +274,22 @@ static ipm_memory_limit_t *remember_limit(ipm_memory_policy_t *policy,
 	return limit;
 }
 
+static bool can_append(const ipm_memory_batch_t *batch, const ipm_memory_mapping_t *mapping) {
+	if (batch->closed || batch->limit > IpmMemoryMaxMappings || batch->count >= batch->limit)
+		return false;
+
+	for (size_t i = 0; i < batch->count; i++) {
+		const ipm_memory_mapping_t *old = &batch->rows[i].mapping;
+		if (!same_ref(old->space, mapping->space) || !same_ref(old->region, mapping->region) ||
+		    !same_ref(old->principal, mapping->principal) || old->count != mapping->count ||
+		    memcmp(old->lineage, mapping->lineage, mapping->count * sizeof(mapping->lineage[0])) ||
+		    (old->gpa < mapping->gpa + mapping->length && mapping->gpa < old->gpa + old->length) ||
+		    (old->offset < mapping->offset + mapping->length && mapping->offset < old->offset + old->length))
+			return false;
+	}
+	return true;
+}
+
 static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 					  const ipm_ea01_submit_t *submit,
 					  const ipm_memory_mapping_t *mapping,
@@ -294,8 +311,20 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 		if (reason != IpmEa01ReasonNone) return refuse(reason);
 	}
 
-	if (policy->plan_size) return refuse(IpmEa01ReasonConflict);
-	const size_t length = ipm_memory_plan(mapping, policy->permit, policy->plan, sizeof(policy->plan));
+	ipm_memory_batch_t *batch = policy->batch;
+	if (!batch && policy->plan_size) return refuse(IpmEa01ReasonConflict);
+	if (!policy->permit) return refuse(IpmEa01ReasonResourceLimit);
+	ipm_memory_permit_t next = *policy->permit;
+	if (batch) {
+		if (!can_append(batch, mapping) || submit->arguments.len > IpmMemoryArgumentCapacity ||
+		    next.operation.id > UINT64_MAX - batch->count) return refuse(IpmEa01ReasonConflict);
+		next.operation.id += batch->count;
+	}
+
+	/* 追加要求の確定までは、最後に発行した計画を照会用に保持する。 */
+	uint8_t pending[sizeof(policy->plan)];
+	uint8_t *destination = policy->plan_size ? pending : policy->plan;
+	const size_t length = ipm_memory_plan(mapping, &next, destination, sizeof(policy->plan));
 	if (!length || !ipm_memory_publication_fits(mapping, policy->permit, submit->arguments.len))
 		return refuse(IpmEa01ReasonResourceLimit);
 
@@ -314,10 +343,21 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 		for (size_t i = 0; i < used; i++) limits[i]->remaining = changes[i].after;
 		ipm_invalidate(&policy->registry);
 	}
+	if (destination == pending) memcpy(policy->plan, pending, length);
 	policy->plan_size = length;
 
+	if (batch) {
+		ipm_memory_row_t *row = &batch->rows[batch->count++];
+		row->mapping = *mapping;
+		row->length = submit->arguments.len;
+		memcpy(row->arguments, submit->arguments.data, row->length);
+	}
+
 	const ipm_cbor_span_t plan = {policy->plan, length};
-	return ipm_accepted_result(policy->publish(policy->context, submit, mapping, plan));
+	const ipm_ea01_result_t result = ipm_accepted_result(policy->publish(policy->context, submit, mapping, plan));
+	if (batch && (result.phase != IpmEa01Completed || result.outcome != IpmEa01OutcomeSuccess))
+		batch->closed = true;
+	return result;
 }
 
 ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submit) {
@@ -372,6 +412,15 @@ static void restrict_grant(ipm_memory_object_t *object, uint64_t mask,
 	cap->end = end;
 }
 
+static bool close_grant(ipm_memory_policy_t *policy, ipm_memory_object_t *object) {
+	ipm_memory_capability_t *cap = &object->value.capability;
+	ipm_invalidate(&policy->registry);
+	cap->closing = true;
+	if (!policy->close(policy->context, object->ref)) return false;
+	cap->closing = false;
+	return true;
+}
+
 static bool cutoff(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uint64_t mask,
 		   const ipm_memory_range_t *range) {
 	if (policy == NULL || policy->objects == NULL || policy->close == NULL) return false;
@@ -385,11 +434,7 @@ static bool cutoff(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uint64_t 
 	restrict_grant(object, mask, range ? range->start : 0,
 		       range ? range->start + range->length : UINT64_MAX);
 	remember_limit(policy, object);
-	ipm_invalidate(&policy->registry);
-	cap->closing = true;
-	if (!policy->close(policy->context, target)) return false;
-	cap->closing = false;
-	return true;
+	return close_grant(policy, object);
 }
 
 bool ipm_memory_restrict(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uint64_t keep) {
@@ -399,6 +444,36 @@ bool ipm_memory_restrict(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uin
 bool ipm_memory_narrow(ipm_memory_policy_t *policy, ipm_ea01_ref_t target,
 		       ipm_memory_range_t keep) {
 	return cutoff(policy, target, UINT64_MAX, &keep);
+}
+
+bool ipm_memory_shorten(ipm_memory_policy_t *policy, ipm_ea01_ref_t target,
+			ipm_eap1_deadline_t keep) {
+	if (!policy || !policy->objects || !policy->close ||
+	    !keep.clock_epoch || keep.not_before >= keep.expires_at) return false;
+	ipm_memory_object_t *object = lookup(policy, target, IpmCapability);
+	if (!object) return false;
+
+	ipm_memory_capability_t *cap = &object->value.capability;
+	ipm_memory_limit_t *limit = remember_limit(policy, object);
+	if (!limit || !cap->mask) return ipm_memory_revoke(policy, target);
+
+	/* 登録時の期限は変更せず、同じ時計世代で重なる期間だけを残す。 */
+	const ipm_eap1_deadline_t *old = limit->window.clock_epoch ? &limit->window : cap->deadline;
+	if (old) {
+		if (old->clock_epoch != keep.clock_epoch) return ipm_memory_revoke(policy, target);
+		if (keep.not_before < old->not_before) keep.not_before = old->not_before;
+		if (keep.expires_at > old->expires_at) keep.expires_at = old->expires_at;
+		if (keep.not_before == old->not_before && keep.expires_at == old->expires_at)
+			return close_grant(policy, object);
+	}
+
+	if (keep.not_before >= keep.expires_at || object->version == UINT64_MAX ||
+	    object->version < limit->version) return ipm_memory_revoke(policy, target);
+
+	limit->window = keep;
+	limit->version = ++object->version;
+	cap->time_restricted = true;
+	return close_grant(policy, object);
 }
 
 bool ipm_memory_revoke(void *context, ipm_ea01_ref_t target) {

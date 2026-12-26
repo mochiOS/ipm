@@ -88,6 +88,13 @@ typedef enum ipm_ea01_control_phase {
 	IpmEa01ControlQuarantined,
 } ipm_ea01_control_phase_t;
 
+/* 受信処理が世代ごとに保持する内部記録。EA01 の通番や ACK とは独立する。 */
+typedef struct ipm_issue_boundary {
+	uint64_t issued;
+	uint64_t cutoff;
+	uint8_t causes;
+} ipm_issue_boundary_t;
+
 typedef struct ipm_ea01_control_record {
 	ipm_ea01_ref_t target;
 	ipm_ea01_ref_t id;
@@ -95,6 +102,7 @@ typedef struct ipm_ea01_control_record {
 	ipm_ea01_ref_t observer;
 	bool closed;
 	ipm_ea01_control_phase_t phase;
+	ipm_issue_boundary_t boundary;
 } ipm_ea01_control_record_t;
 
 typedef struct ipm_ea01_controls {

@@ -26,6 +26,12 @@ enum {
 	Measure = 0x45410108,
 	Seal = 0x45410103,
 	ReadView = 0x45410107,
+	ReadViewPlan = 0x4541012a,
+	LogicalStop = 0x4541012b,
+	CheckLogicalResume = 0x4541012c,
+	SealLogicalResume = 0x4541012d,
+	VerifyLogicalResume = 0x4541012f,
+	LogicalPublish = 0x45410130,
 	MailboxSizeShift = 48,
 	MailboxPrefix = 16,
 	MailboxLimit = 128,
@@ -54,7 +60,8 @@ static uint32_t backend;
 static uint8_t mailbox[4096] __attribute__((section(".ea_mailbox"), used));
 static uint8_t page[4096] __attribute__((section(".ea_control"), used));
 
-void *memcpy(void *dest, const void *src, size_t len) {
+/* 制御ページなどの可変長コピーは各呼出し元に複製しない。 */
+__attribute__((noinline)) void *memcpy(void *dest, const void *src, size_t len) {
 	uint8_t *out = dest;
 	const uint8_t *in = src;
 	for (size_t i = 0; i < len; i++) out[i] = in[i];

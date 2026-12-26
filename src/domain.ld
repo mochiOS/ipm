@@ -18,5 +18,6 @@ SECTIONS {
     ASSERT(. <= 0x35000, "mapping overlaps the clock page")
     .ea_clock 0x35000 : { KEEP(*(.ea_clock)) } :data
     ASSERT(SIZEOF(.ea_clock) == 0 || SIZEOF(.ea_clock) == 4096, "invalid clock page")
+    .ipm_devices ALIGN(4096) (NOLOAD) : { *(.ipm_devices) } :data
     /DISCARD/ : { *(.eh_frame*) *(.note*) *(.comment) }
 }

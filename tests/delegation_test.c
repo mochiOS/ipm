@@ -9,6 +9,9 @@
 #include "../src/wire_write.h"
 
 #include <string.h>
+#ifdef IPM_TEST_CONCURRENCY
+#include <pthread.h>
+#endif
 
 #define Reference(id) 0x82, id, 1
 #define Operation 0x63, ':', ':', 'f', 1
@@ -48,12 +51,24 @@ struct fixture {
 	unsigned issued;
 	unsigned created;
 	unsigned direct;
+#ifdef IPM_TEST_CONCURRENCY
+	pthread_barrier_t *pause;
+	ipm_delegation_boundary_t boundary;
+#endif
 };
 
 static bool authorize(void *context, const ipm_delegation_request_t *request,
 		      ipm_delegation_boundary_t boundary) {
 	struct fixture *test = context;
 	if (boundary == IpmDelegateCreate) test->created++;
+#ifdef IPM_TEST_CONCURRENCY
+	if (test->pause && boundary == test->boundary) {
+		pthread_barrier_t *pause = test->pause;
+		test->pause = NULL;
+		pthread_barrier_wait(pause);
+		pthread_barrier_wait(pause);
+	}
+#endif
 	if (boundary == IpmDelegateDisclose)
 		return !test->deny_reference && request->issuer_serial == 2 &&
 		       request->issuer_endpoint.id == 2 && request->issuer_endpoint.generation == 1;
@@ -388,7 +403,123 @@ static void issuer_status_cannot_return_reference(void) {
 	Assert(test.issuer.reply[25] == 1 && !test.grant.reference_sent && test.created == 1);
 }
 
+static void retired_and_conflicting_creation(void) {
+	struct fixture test;
+	setup(&test);
+	send(&test.issuer, IpmEa01Delegate, create, sizeof(create));
+	Assert(test.created == 1 && test.grant.reference_sent);
+
+	uint8_t modified[sizeof(create)];
+	memcpy(modified, create, sizeof(create));
+	modified[sizeof(create) - 2]--;
+	send(&test.issuer, IpmEa01Delegate, modified, sizeof(modified));
+	Assert(test.issuer.reply[25] == 1 && test.grant.request.expires_at == 20);
+
+	const uint8_t ack[] = {0x82, Reference(11), 2};
+	send(&test.issuer, IpmEa01Ack, ack, sizeof(ack));
+	Assert(test.issuer.scope.retired_through == 2);
+	send(&test.issuer, IpmEa01Delegate, create, sizeof(create));
+	Assert(test.issuer.reply[25] == 1);
+
+	modified[4] = 3;
+	send(&test.issuer, IpmEa01Delegate, modified, sizeof(modified));
+	Assert(test.issuer.reply[26] == 4 && test.issuer.reply[33] == IpmEa01NotIssued);
+	Assert(test.grant.request.issuer_serial == 2 && test.created == 1);
+
+	/* 発行元が同じでも、旧世代の要求や ACK は受け付けない。 */
+	test.grant.issuer_scope.generation++;
+	bind(&test, &test.issuer, test.grant.issuer_scope);
+	send(&test.issuer, IpmEa01Delegate, create, sizeof(create));
+	Assert(test.issuer.reply[25] == 1 && !test.issuer.records[0].serial);
+	send(&test.issuer, IpmEa01Ack, ack, sizeof(ack));
+	Assert(test.issuer.reply[25] == 1 && !test.issuer.scope.retired_through);
+	Assert(test.created == 1 && test.grant.reference_sent);
+}
+
+#ifdef IPM_TEST_CONCURRENCY
+static void *receive_first(void *context) {
+	struct fixture *test = context;
+	if (test->boundary == IpmDelegateCreate)
+		send(&test->issuer, IpmEa01Delegate, create, sizeof(create));
+	else
+		send(&test->agent, IpmEa01Submit, submit, sizeof(submit));
+
+	/* 認可に到達しない退行でも、試験の待機を解除する。 */
+	if (test->pause) {
+		pthread_barrier_t *pause = test->pause;
+		test->pause = NULL;
+		Assert(false);
+		pthread_barrier_wait(pause);
+		pthread_barrier_wait(pause);
+	}
+	return NULL;
+}
+
+/* 先行する処理を認可の途中で止め、実際に同じ委任へ別の要求を重ねる。 */
+static void compete(struct fixture *test, ipm_delegation_boundary_t boundary) {
+	pthread_barrier_t barrier;
+	pthread_t worker;
+	if (pthread_barrier_init(&barrier, NULL, 2)) {
+		Assert(false);
+		return;
+	}
+	test->pause = &barrier;
+	test->boundary = boundary;
+	if (pthread_create(&worker, NULL, receive_first, test)) {
+		test->pause = NULL;
+		pthread_barrier_destroy(&barrier);
+		Assert(false);
+		return;
+	}
+	pthread_barrier_wait(&barrier);
+
+	uint8_t other[sizeof(create)];
+	memcpy(other, create, sizeof(create));
+	other[4]++;
+	send(&test->issuer, IpmEa01Delegate, create, sizeof(create));
+	Assert(test->issuer.reply[25] == 1);
+	send(&test->issuer, IpmEa01Delegate, other, sizeof(other));
+	Assert(test->issuer.reply[25] == 1);
+	send(&test->agent, IpmEa01Submit, submit, sizeof(submit));
+	Assert(test->agent.reply[25] == 1);
+
+	const uint8_t ack[] = {0x82, Reference(11), 2};
+	send(&test->issuer, IpmEa01Ack, ack, sizeof(ack));
+	Assert(test->issuer.reply[25] == 1 && test->issuer.scope.retired_through == 0);
+
+	pthread_barrier_wait(&barrier);
+	Assert(!pthread_join(worker, NULL));
+	Assert(!pthread_barrier_destroy(&barrier));
+}
+
+static void concurrent_creation_and_issue(void) {
+	struct fixture test;
+	setup(&test);
+	compete(&test, IpmDelegateCreate);
+	Assert(test.created == 1 && test.grant.reference_sent && !test.grant.consumed);
+	Assert(test.issuer.reply[37] == 0x82 && !test.issuer.records[1].serial);
+
+	/* 成功応答を失っても参照の返却と実行は一度ずつに限る。 */
+	send(&test.issuer, IpmEa01Delegate, create, sizeof(create));
+	Assert(test.issuer.reply[37] == 0xf6 && test.created == 1);
+	compete(&test, IpmDelegateIssue);
+	Assert(test.grant.consumed && test.issued == 1 && test.checks == 1);
+	send(&test.agent, IpmEa01Submit, submit, sizeof(submit));
+	Assert(test.agent.reply[32] == IpmEa01IssuedUnknown && test.issued == 1);
+
+	const uint8_t ack[] = {0x82, Reference(11), 2};
+	send(&test.issuer, IpmEa01Ack, ack, sizeof(ack));
+	Assert(test.issuer.scope.retired_through == 2);
+	send(&test.issuer, IpmEa01Delegate, create, sizeof(create));
+	Assert(test.issuer.reply[25] == 1 && test.created == 1);
+}
+#endif
+
 int main(void) {
+#ifdef IPM_TEST_CONCURRENCY
+	RunTest(concurrent_creation_and_issue);
+#endif
+	RunTest(retired_and_conflicting_creation);
 	RunTest(independent_status);
 	RunTest(issuer_status_cannot_return_reference);
 	RunTest(one_reference_per_reservation);

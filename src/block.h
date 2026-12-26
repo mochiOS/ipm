@@ -9,6 +9,10 @@
 #include <stdbool.h>
 
 #include "device.h"
+#include "device_review.h"
+#include "data_volume.h"
+#include "display.h"
+#include "input.h"
 #include "code_source.h"
 #include "ipm_endian.h"
 #include "platform.h"
@@ -17,14 +21,61 @@ enum { BlockClient = 14, BlockAdapter = 15 };
 enum { BlockRead = 1, BlockCompleted, BlockDenied, BlockAck };
 enum block_phase { BlockAvailable, BlockIssued, BlockConsumed };
 
-static ipm_device_table_t devices;
+/* 共有ページと時計の後ろに置く。機器数に応じた容量を通信領域から独立させる。 */
+static ipm_device_table_t devices __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *block_lease;
 static ipm_nvme_batch_t isolated;
+static ipm_data_volume_t data_volume;
+static const ipm_device_lease_t *display_lease;
+static const ipm_device_lease_t *input_lease;
+
+enum { DisplayWidth = 1024, DisplayHeight = 768, DisplayBytes = DisplayWidth * DisplayHeight * 4 };
+
+static bool bind_data(size_t size) {
+	const ipm_device_lease_t *lease = ipm_device_bind_data(&devices, page, size);
+	const ipm_data_policy_t policy = {
+		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1},
+		.first = 0, .sectors = 262144, .rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
+	};
+	return ipm_data_open(&data_volume, &policy, lease, 0);
+}
+
+/* 起動処理は 1 回限り。どちらかの検査が失敗したら Ready を返さない。 */
+static bool bind_desktop(size_t size) {
+	if (size == IpmDeviceWindowBytes) return bind_data(size);
+	const size_t display_size = 3 * IpmDeviceWindowBytes + IpmDisplayPlanBytes;
+	if ((size != display_size && size != 6 * IpmDeviceWindowBytes) ||
+	    !bind_data(IpmDeviceWindowBytes))
+		return false;
+
+	const uint8_t *policy = page + IpmDeviceWindowBytes;
+	const uint8_t *observed = policy + IpmDeviceWindowBytes;
+	if (policy[1] != IpmDisplayProfile || ipm_read_le32(policy + 12) != 5) return false;
+
+	display_lease = ipm_device_bind_window(&devices, policy, IpmDeviceWindowBytes,
+					       observed, IpmDeviceWindowBytes);
+	if (!display_lease) return false;
+	if (size == display_size)
+		return ipm_display_check_plan(observed + IpmDeviceWindowBytes, IpmDisplayPlanBytes,
+					      display_lease, DisplayBytes);
+
+	policy = page + 3 * IpmDeviceWindowBytes;
+	observed = policy + IpmDeviceWindowBytes;
+	if (ipm_read_le32(policy + 12) != 6) return false;
+
+	input_lease = ipm_device_bind_input(&devices, policy, IpmDeviceWindowBytes,
+					    observed, IpmDeviceWindowBytes);
+	return input_lease && display_lease->contract.expires == input_lease->contract.expires &&
+	       ipm_input_check_plans(page + 5 * IpmDeviceWindowBytes,
+						     IpmDeviceWindowBytes, display_lease, input_lease,
+						     DisplayBytes);
+}
 
 static bool bind_devices(void) {
 	const uint64_t size = call(DeviceInventory, 0, 0);
 	if (size == 0) return true;
 	if (size < 2 || size > sizeof(page)) return false;
+	if (page[1] == 3) return bind_desktop((size_t)size);
 	if (page[1] == 2)
 		return ipm_device_bind_inventory(&devices, &isolated, page, (size_t)size);
 
@@ -42,6 +93,9 @@ static bool quarantine_device(const ipm_device_lease_t *lease) {
 }
 
 static bool code_owner(uint32_t domain) {
+	/* 機器なしの System は mBoot が起動時に固定した主体だけを許可する。 */
+	if (!isolated.count && !block_lease) return domain == 1;
+
 	for (size_t i = 0; i < isolated.count; i++) {
 		const ipm_device_lease_t *lease = isolated.leases[i];
 		if (lease->phase == IpmDeviceIssued && lease->contract.driver.id == domain &&
@@ -70,7 +124,7 @@ static bool check_code_member(uint32_t index, uint32_t count, uint64_t *previous
 	return ipm_code_matches(&target, rule, size);
 }
 
-static bool check_driver_code(void) {
+static bool check_boot_code(void) {
 	uint8_t rules[4096];
 	uint64_t size = call(CodeFetch, 2, 0);
 	if (size < 166 || size > sizeof(rules) || call(VerifyCodeRule, size, 0) != size - 64)
@@ -99,16 +153,170 @@ static bool check_driver_code(void) {
 	return cursor == size;
 }
 
-static bool accept_devices(void) {
-	if (!bind_devices()) return false;
+enum { DataSubmit = 0x45410120, DataDecide = 0x45410121 };
+enum { ExecSubmit = 0x45410119, ExecRead = 0x4541011a, ExecDecide = 0x4541011b };
 
-	/* 専用 VM の初回コード申請か、DMA 回収後の機器隔離通知だけで再開する。 */
-	uint64_t result = call(Ready, 0, 0);
-	if (!isolated.count) return result == 0;
-	if (result == CodeSubmit) {
-		bool approved = check_driver_code();
-		result = call(CodeDecide, approved ? 1 : 0, 0);
+static bool check_exec_rows(size_t cursor, size_t count, uint64_t *next) {
+	for (size_t i = 0; i < count; i++) {
+		const uint8_t *row = page + 16 + i * 80;
+		uint64_t address = ipm_read_le64(row);
+		uint64_t frame = ipm_read_le64(row + 40);
+		if (!frame || (frame | address) & 4095 || address < 0x400000 ||
+		    address >= (UINT64_C(1) << 47) || ((cursor || i) && address != *next) ||
+		    memcmp(row + 8, row + 48, 32))
+			return false;
+		*next = address + 4096;
 	}
+	return true;
+}
+
+/* mBoot が署名を確認した一覧と、書込みを止めた実ページの測定値を照合する。 */
+static bool check_exec_pages(void) {
+	uint64_t next = 0, total = 0;
+	size_t cursor = 0;
+	do {
+		uint64_t count = call(ExecRead, cursor, 0);
+		if (count == 0 || count > 50 || ipm_read_le64(page + 8) != cursor) return false;
+		if (!cursor) total = ipm_read_le64(page);
+		if (total > 2048 || total != ipm_read_le64(page) || cursor + count > total ||
+		    !check_exec_rows(cursor, count, &next))
+			return false;
+		cursor += count;
+	} while (cursor < total);
+	return true;
+}
+
+/* 予約表が所有者を参照する間、両方の管理情報を受信ループで保持する。 */
+struct shared_region {
+	ipm_memory_backing_t backing;
+	ipm_memory_policy_t policy;
+};
+
+struct desktop_memory {
+	struct shared_region display, input;
+};
+
+static void prepare_region(struct shared_region *region, uint64_t id, uintptr_t address, size_t bytes) {
+	region->backing = (ipm_memory_backing_t){{id, 1}, address, bytes};
+	region->policy = (ipm_memory_policy_t){.backings = &region->backing, .backing_count = 1};
+}
+
+/* 起動用の画面は固定寸法。検査用の読み取り窓は承認時に mBoot が解除する。 */
+static bool approve_display(const struct boot_prefix *info, ipm_frame_table_t *frames,
+			    struct shared_region *region) {
+	enum { Width = DisplayWidth, Height = DisplayHeight, Bytes = DisplayBytes, DisplayApprove = 0x45410124 };
+	static ipm_display_surface_t surface;
+
+	if (info->grant_size < Bytes || info->memory_size < info->grant_size ||
+	    info->grant_start != info->memory_size - info->grant_size || surface.issued)
+		return false;
+
+	const uintptr_t address = info->memory_size - Bytes;
+	prepare_region(region, 7, address, Bytes);
+	const ipm_display_mapping_t mapping = {
+		.producer = {1, 1}, .reader = {5, 1},
+		.writer_rights = IpmMemoryRead | IpmMemoryWrite, .reader_rights = IpmMemoryRead,
+	};
+	surface = (ipm_display_surface_t){
+		.producer = mapping.producer, .sequence = display_lease->sequence,
+		.width = Width, .height = Height, .stride = Width,
+		.pixels = {{7, 1}, 1, IpmMemoryRegion, IpmActive,
+			   {.region = {{{7, 1}, 0, Bytes}, mapping.reader, true}}},
+	};
+	if (!ipm_display_publish(&surface, frames, &region->policy, display_lease, &mapping,
+				 (const volatile void *)address, Bytes, 0))
+		return false;
+
+	return call3(DisplayApprove, Width, Height, surface.sequence) == 0;
+}
+
+static bool approve_input(const struct boot_prefix *info, ipm_frame_table_t *frames,
+			  struct shared_region *region) {
+	enum { InputApprove = 0x45410126, Span = DisplayBytes + IpmInputBytes };
+	static ipm_input_channel_t channel;
+
+	if (!display_lease || info->grant_size < Span || info->memory_size < info->grant_size ||
+	    info->grant_start != info->memory_size - info->grant_size || channel.issued)
+		return false;
+
+	const uintptr_t address = info->memory_size - Span;
+	prepare_region(region, 8, address, IpmInputBytes);
+	const ipm_input_mapping_t mapping = {
+		.driver = {6, 1}, .system = {1, 1},
+		.driver_rights = IpmMemoryRead | IpmMemoryWrite, .system_rights = IpmMemoryRead,
+	};
+	channel = (ipm_input_channel_t){
+		.system = mapping.system, .sequence = input_lease->sequence,
+		.reports = {{8, 1}, 1, IpmMemoryRegion, IpmActive,
+			    {.region = {{{8, 1}, 0, IpmInputBytes}, mapping.system, true}}},
+	};
+	if (!ipm_input_publish(&channel, frames, &region->policy, input_lease, &mapping,
+			       (const volatile void *)address, IpmInputBytes, 0))
+		return false;
+
+	return call3(InputApprove, IpmInputBytes, channel.sequence, 0) == 0;
+}
+
+enum { WindowReview = 0x45410128, WindowDecision = 0x45410129 };
+
+/* 時刻は予約からの経過ミリ秒。通番と期限を別々に検査する。 */
+static uint64_t review_windows(void) {
+	static ipm_device_review_t last;
+	const uint64_t serial = ipm_read_le64(page);
+	const bool valid = ipm_device_review(&last, page, sizeof(page), display_lease, input_lease, DisplayBytes);
+#ifdef IPM_TEST_WINDOW_STALL
+	/* 初回の更新は通常どおり完了させ、次の応答直前で CPU を返さなくする。 */
+	if (valid && serial == 2) {
+		for (;;) __asm__ volatile("pause");
+	}
+#endif
+	return call3(WindowDecision, serial, valid ? 1 : 0, 0);
+}
+
+static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *frames,
+			   struct desktop_memory *desktop_memory) {
+	if (!bind_devices()) return false;
+	if (display_lease && !approve_display(info, frames, &desktop_memory->display)) return false;
+	if (input_lease && !approve_input(info, frames, &desktop_memory->input)) return false;
+
+	/* 起動コードの申請、初期実行ページの照合、機器の隔離通知を順に扱う。 */
+	uint64_t result = call(Ready, 0, 0);
+	/* 専用機器は予約中。実行ページの許可が済むまでドライバーは入場しない。 */
+	if (result == CodeSubmit && !isolated.count && !block_lease)
+		result = call(CodeDecide, check_boot_code() ? 1 : 0, 0);
+	while (!block_lease) {
+		if (result == ExecSubmit)
+			result = call(ExecDecide, check_exec_pages() ? 1 : 0, 0);
+		else if (result == WindowReview && display_lease)
+			result = review_windows();
+		else if (result == DataSubmit && data_volume.lease)
+			result = call(DataDecide, ipm_data_dispatch(&data_volume, page, 40) ? 1 : 0, 0);
+		else
+			break;
+	}
+	/* mBoot が回収した順に、専用 VM ごとの隔離を記録する。 */
+	const ipm_device_lease_t *desktop[] = {display_lease, input_lease};
+	for (size_t i = 0; i < 2 && desktop[i]; i++) {
+		const ipm_device_lease_t *lease = desktop[i];
+		if (result != lease->sequence || !quarantine_device(lease)) return false;
+
+		const ipm_resource_ref_t group = lease->contract.group;
+		result = call3(DeviceQuarantined, group.id, group.generation, result);
+	}
+	/* 未確定の I/O は再発行しない。直接割り当ての後に Data の隔離も確認する。 */
+	if (data_volume.lease) {
+		const ipm_device_lease_t *lease = data_volume.lease;
+		ipm_data_stop(&data_volume);
+		if (result != lease->sequence || !quarantine_device(lease)) return false;
+		const ipm_resource_ref_t group = lease->contract.group;
+		call3(DeviceQuarantined, group.id, group.generation, result);
+		return false;
+	}
+	if (display_lease) return false;
+	if (!isolated.count) return result == 0;
+
+	if (result == CodeSubmit)
+		result = call(CodeDecide, check_boot_code() ? 1 : 0, 0);
 
 	for (size_t i = 0; i < isolated.count; ++i) {
 		const ipm_device_lease_t *lease = isolated.leases[i];

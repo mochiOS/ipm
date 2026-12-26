@@ -12,6 +12,7 @@
 
 #define IpmMemoryMaxLineage 8u
 #define IpmMemoryPublicationCapacity 256u
+#define IpmMemoryResumeCapacity (3u * IpmMemoryPublicationCapacity)
 
 enum {
 	IpmMemoryRead = 1u << 0,
@@ -66,6 +67,7 @@ typedef struct ipm_memory_capability {
 	uint64_t end;
 	bool limited;
 	bool closing;
+	bool time_restricted;
 	uint64_t remaining;
 
 	/* 登録元が保持する不変の期限。NULL の場合だけ無期限。 */
@@ -116,6 +118,13 @@ typedef struct ipm_memory_gate {
 	uint8_t kind;
 } ipm_memory_gate_t;
 
+/* 停止済みの固定メモリ範囲に属する全ゲートで同じ停止記録を参照する。 */
+typedef struct ipm_memory_stop {
+	ipm_ea01_ref_t control;
+	uint64_t epoch;
+	uint8_t digest[32];
+} ipm_memory_stop_t;
+
 typedef struct ipm_memory_permit {
 	ipm_ea01_ref_t operation;
 	uint32_t step;
@@ -124,7 +133,26 @@ typedef struct ipm_memory_permit {
 	const ipm_memory_gate_t *gates;
 	size_t count;
 	const ipm_eap1_deadline_t *deadline;
+	const ipm_memory_stop_t *stop;
 } ipm_memory_permit_t;
+
+/* 起動時に予約した同じ窓の行だけを、発行順に保持する。 */
+enum { IpmMemoryMaxMappings = 3, IpmMemoryArgumentCapacity = 80 };
+typedef struct ipm_memory_row {
+	ipm_memory_mapping_t mapping;
+	uint8_t arguments[IpmMemoryArgumentCapacity];
+	size_t length;
+	uint8_t digest[32];
+} ipm_memory_row_t;
+
+typedef struct ipm_memory_batch {
+	ipm_memory_row_t rows[IpmMemoryMaxMappings];
+	size_t count, limit;
+	bool closed;
+} ipm_memory_batch_t;
+
+size_t ipm_memory_table(const ipm_memory_batch_t *batch, const ipm_memory_permit_t *permit,
+			uint8_t *buffer, size_t capacity);
 
 /* Issue one untimed permit under a common cutoff for all registered gates. */
 bool ipm_memory_publication_fits(const ipm_memory_mapping_t *mapping,
@@ -142,6 +170,7 @@ typedef struct ipm_memory_limit {
 	uint64_t start, end;
 	size_t index;
 	bool limited, narrowed;
+	ipm_eap1_deadline_t window;
 } ipm_memory_limit_t;
 
 /* 起動時に登録した一つの操作に対し、受理と遮断を直列化する。 */
@@ -165,6 +194,7 @@ typedef struct ipm_memory_policy {
 	const ipm_memory_permit_t *permit;
 	uint8_t plan[128];
 	size_t plan_size;
+	ipm_memory_batch_t *batch;
 
 	/* 索引が壊れても、登録時に固定した対象に直接停止を要求する。 */
 	ipm_ea01_ref_t fallback;
@@ -185,6 +215,8 @@ ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submi
 bool ipm_memory_restrict(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uint64_t keep);
 bool ipm_memory_narrow(ipm_memory_policy_t *policy, ipm_ea01_ref_t target,
 		       ipm_memory_range_t keep);
+bool ipm_memory_shorten(ipm_memory_policy_t *policy, ipm_ea01_ref_t target,
+			ipm_eap1_deadline_t keep);
 bool ipm_memory_revoke(void *context, ipm_ea01_ref_t target);
 
 #endif

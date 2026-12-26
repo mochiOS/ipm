@@ -146,6 +146,7 @@ static bool preserves_limits(const ipm_memory_policy_t *policy) {
 
 		const ipm_memory_capability_t *cap = &object->value.capability;
 		if (cap->mask & ~limit->mask) return false;
+		if (limit->window.clock_epoch && !cap->time_restricted) return false;
 		if (limit->limited && (!cap->limited || cap->remaining > limit->remaining)) return false;
 		if (limit->narrowed && (!cap->narrowed || cap->start < limit->start ||
 					cap->end > limit->end)) return false;

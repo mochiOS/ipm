@@ -73,6 +73,8 @@ typedef struct ipm_delegation {
 	bool consumed;
 	bool reference_sent;
 	bool revoked;
+	/* 作成側と代理側で共有する受付枠。初期値は false。 */
+	bool receiving;
 } ipm_delegation_t;
 
 #endif

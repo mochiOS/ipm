@@ -6,6 +6,8 @@
 #ifndef IPM_CLOCK_PAGE_H
 #define IPM_CLOCK_PAGE_H
 
+#include <stddef.h>
+
 #include "delegation.h"
 #include "eap1_status.h"
 
@@ -21,8 +23,14 @@ typedef struct ipm_clock_page {
 	uint64_t earliest;
 	uint64_t latest;
 	uint64_t boundary_delay;
-	uint64_t reserved[504];
+	uint64_t boot_epoch;
+	uint64_t recovery_epoch;
+	uint64_t reserved[502];
 } ipm_clock_page_t;
+
+_Static_assert(offsetof(ipm_clock_page_t, recovery_epoch) == 72, "recovery boot epoch");
+_Static_assert(sizeof(ipm_clock_page_t) == 4096, "clock page size");
+_Static_assert(offsetof(ipm_clock_page_t, boot_epoch) == 64, "control boot epoch");
 
 typedef struct ipm_clock {
 	const volatile ipm_clock_page_t *page;

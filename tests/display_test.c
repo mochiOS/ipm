@@ -1,0 +1,263 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "../src/display.h"
+#include "framework/test.h"
+
+static uint8_t pixels[8192] __attribute__((aligned(4096)));
+static const ipm_memory_backing_t backings[] = {
+	{{1, 1}, (uintptr_t)pixels, sizeof(pixels)},
+	{{2, 1}, (uintptr_t)pixels + 4096, 4096},
+};
+static ipm_frame_table_t frames;
+static ipm_device_table_t devices;
+static ipm_memory_policy_t memory;
+static ipm_display_surface_t surface;
+static ipm_display_mapping_t mapping;
+static const ipm_device_lease_t *lease;
+
+static void setup(void) {
+	frames = (ipm_frame_table_t){0};
+	devices = (ipm_device_table_t){0};
+	memory = (ipm_memory_policy_t){.backings = backings, .backing_count = 2};
+	mapping = (ipm_display_mapping_t){
+		.producer = {1, 1}, .reader = {5, 1},
+		.writer_rights = IpmMemoryRead | IpmMemoryWrite, .reader_rights = IpmMemoryRead,
+	};
+	surface = (ipm_display_surface_t){
+		.producer = {1, 1}, .sequence = 1, .width = 31, .height = 33, .stride = 32,
+		.pixels = {{7, 1}, 1, IpmMemoryRegion, IpmActive,
+			   {.region = {{{1, 1}, 0, sizeof(pixels)}, {5, 1}, true}}},
+	};
+	const ipm_device_contract_t gpu = {
+		.group = {2, 1}, .driver = {5, 1}, .profile = {IpmDisplayProfile, 1},
+		.members = {{2}}, .expires = 100,
+	};
+	lease = ipm_device_issue(&devices, &gpu, &gpu, 0);
+	Assert(lease);
+}
+
+static bool publish(uint64_t now) {
+	return ipm_display_publish(&surface, &frames, &memory, lease, &mapping,
+				   pixels, sizeof(pixels), now);
+}
+
+static void inventory(void) {
+	uint8_t policy[IpmDeviceWindowBytes] = {
+		5, IpmDisplayProfile, 0, 1, 0x38, 0, 5, [8] = 100, [12] = 6, [16] = 1,
+		[27] = 0x10, [33] = 0x80, [40] = 2, 2, 3,
+	};
+	uint8_t frame[sizeof(policy)];
+	for (size_t i = 0; i < sizeof(policy); i++) frame[i] = policy[i];
+	frame[2] = 7;
+	devices = (ipm_device_table_t){0};
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame) - 1));
+	for (size_t i = 0; i < sizeof(frame); i++) {
+		if (i == 2) continue;
+		frame[i] ^= 1;
+		Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame)));
+		frame[i] ^= 1;
+	}
+	const ipm_device_lease_t *bound =
+		ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame));
+	Assert(bound && bound->contract.driver.id == 6 && bound->contract.access.bar == 2);
+	Assert(bound->contract.expires == 100);
+	Assert(ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 99));
+	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 100));
+	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), UINT64_MAX));
+	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame) - 1, 0));
+
+	/* 原本と観測値が同時に差し替わっても、予約当時の条件を動かさない。 */
+	for (size_t i = 0; i < sizeof(frame); ++i) {
+		frame[i] ^= 1;
+		Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 0));
+		policy[i] ^= 1;
+		Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 0));
+		policy[i] ^= 1;
+		frame[i] ^= 1;
+	}
+	Assert(ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 99));
+	Assert(bound->sequence == 1 && bound->phase == IpmDeviceIssued);
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame)));
+}
+
+static void unregistered_profile(void) {
+	uint8_t policy[IpmDeviceWindowBytes] = {
+		5, IpmDisplayProfile, 0, 1, 0x30, 0, 4, [8] = 100, [12] = 5, [16] = 1,
+		[27] = 0x20, [33] = 0x10, [40] = 0, 2, 3,
+	};
+	devices = (ipm_device_table_t){0};
+
+	/* 申請値と観測値が一致しても、未登録の方式に予約を発行しない。 */
+	for (unsigned id = 0; id <= UINT8_MAX; id++) {
+		if (id == IpmDisplayProfile) continue;
+		policy[1] = (uint8_t)id;
+		Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	}
+	Assert(devices.high_water == 0);
+
+	policy[1] = IpmDisplayProfile;
+	Assert(ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+}
+
+static void separate_input(void) {
+	uint8_t display[IpmDeviceWindowBytes] = {
+		5, IpmDisplayProfile, 0, 1, 0x28, 0, 3, [8] = 100, [12] = 5, [16] = 1,
+		[27] = 0x20, [33] = 0x40, [40] = 4, 2, 3,
+	};
+	uint8_t input[IpmDeviceWindowBytes] = {
+		5, IpmInputProfile, 0, 1, 0x30, 0, 4, [8] = 100, [12] = 6, [16] = 1,
+		[27] = 0x10, [33] = 0x40, [40] = 4, 2, 3,
+	};
+	devices = (ipm_device_table_t){0};
+	Assert(!ipm_device_bind_input(&devices, display, sizeof(display), display, sizeof(display)));
+	Assert(!ipm_device_bind_window(&devices, input, sizeof(input), input, sizeof(input)));
+	Assert(!devices.high_water);
+	Assert(ipm_device_bind_window(&devices, display, sizeof(display), display, sizeof(display)));
+
+	/* 同じ列挙位置・同じ VM・同じグループはそれぞれ単独でも拒否する。 */
+	uint8_t frame[sizeof(input)];
+	for (size_t i = 0; i < sizeof(input); i++) frame[i] = input[i];
+	Assert(!ipm_device_bind_input(&devices, input, sizeof(input), frame, sizeof(frame)));
+	frame[2] = 1;
+	input[12] = frame[12] = 5;
+	Assert(!ipm_device_bind_input(&devices, input, sizeof(input), frame, sizeof(frame)));
+	input[12] = frame[12] = 6;
+	input[6] = frame[6] = 3;
+	Assert(!ipm_device_bind_input(&devices, input, sizeof(input), frame, sizeof(frame)));
+	input[6] = frame[6] = 4;
+
+	for (size_t i = 0; i < sizeof(frame); i++) {
+		if (i == 2) continue;
+		frame[i] ^= 1;
+		Assert(!ipm_device_bind_input(&devices, input, sizeof(input), frame, sizeof(frame)));
+		frame[i] ^= 1;
+	}
+	const ipm_device_lease_t *bound =
+		ipm_device_bind_input(&devices, input, sizeof(input), frame, sizeof(frame));
+	Assert(bound && bound->contract.profile.id == IpmInputProfile);
+	Assert(!ipm_device_bind_input(&devices, input, sizeof(input), frame, sizeof(frame)));
+}
+
+static void invalid_contract(void) {
+	uint8_t policy[IpmDeviceWindowBytes] = {
+		5, IpmDisplayProfile, 0, 1, 0x30, 0, 4, [8] = 100, [12] = 5, [16] = 1,
+		[27] = 0x20, [33] = 0x10, [40] = 0, 2, 3,
+	};
+	devices = (ipm_device_table_t){0};
+	const size_t fields[] = {2, 24, 32, 43, 44};
+	for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
+		policy[fields[i]] = 1;
+		Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+		policy[fields[i]] = 0;
+	}
+	/* mBoot の割り込み表に収まらない本数は、署名済みでも受け付けない。 */
+	policy[41] = 0;
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	policy[41] = IpmDeviceMaxInterrupts + 1;
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	Assert(devices.high_water == 0);
+
+	policy[41] = IpmDeviceMaxInterrupts;
+	policy[16] = 2;
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	policy[16] = 1;
+	policy[40] = 6;
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+}
+
+static void layout(void) {
+	setup();
+	surface.width = 33;
+	Assert(!publish(1));
+	surface.width = 31;
+	surface.height = 32;
+	Assert(!publish(1));
+	surface.height = UINT32_MAX;
+	surface.stride = UINT32_MAX;
+	Assert(!publish(1));
+	Assert(!memory.allocation);
+}
+
+static void owner(void) {
+	setup();
+	surface.pixels.value.region.reader.generation++;
+	Assert(!publish(1));
+	surface.pixels.value.region.reader.generation--;
+	surface.sequence++;
+	Assert(!publish(1));
+	surface.sequence--;
+	Assert(!publish(100));
+	Assert(ipm_device_stop(&devices, lease->contract.group, lease->sequence));
+	Assert(!publish(1));
+	Assert(!memory.allocation);
+}
+
+static void input_cannot_read_pixels(void) {
+	setup();
+	ipm_device_lease_t input = *lease;
+	input.contract.profile.id = IpmInputProfile;
+	lease = &input;
+	Assert(!publish(1));
+	Assert(!memory.allocation && !surface.issued);
+	lease = NULL;
+}
+
+static void permissions(void) {
+	setup();
+	mapping.reader_rights |= IpmMemoryWrite;
+	Assert(!publish(1));
+	mapping.reader_rights = IpmMemoryRead | IpmMemoryExecute;
+	Assert(!publish(1));
+	mapping.reader_rights = IpmMemoryRead;
+	mapping.writer_rights |= IpmMemoryExecute;
+	Assert(!publish(1));
+	mapping.writer_rights = IpmMemoryRead | IpmMemoryWrite;
+	mapping.producer.generation++;
+	Assert(!publish(1));
+	mapping.producer.generation--;
+	mapping.reader.id++;
+	Assert(!publish(1));
+	Assert(!memory.allocation);
+}
+
+static void overlapping_dma(void) {
+	setup();
+	ipm_frame_ticket_t ticket;
+	const ipm_frame_plan_t dma = {{3, 1}, 1, IpmDmaWrite, {{2, 1}, 0, 4096}};
+	Assert(ipm_frame_reserve(&frames, &memory, &dma, 1, &ticket));
+	Assert(!publish(1));
+	Assert(!memory.allocation);
+}
+
+static void exclusive(void) {
+	setup();
+	pixels[8191] = 1;
+	Assert(!publish(1));
+	pixels[8191] = 0;
+	Assert(publish(1));
+	Assert(memory.allocation && memory.allocation->reader.id == 5);
+	Assert(!publish(1));
+
+	ipm_frame_ticket_t ticket;
+	ipm_frame_plan_t alias = {{3, 1}, 1, IpmDmaWrite, {{2, 1}, 0, 4096}};
+	Assert(!ipm_frame_reserve(&frames, &memory, &alias, 1, &ticket));
+	alias.mode = IpmCpuExecute;
+	Assert(!ipm_frame_reserve(&frames, &memory, &alias, 1, &ticket));
+}
+
+int main(void) {
+	RunTest(inventory);
+	RunTest(separate_input);
+	RunTest(invalid_contract);
+	RunTest(unregistered_profile);
+	RunTest(layout);
+	RunTest(owner);
+	RunTest(input_cannot_read_pixels);
+	RunTest(permissions);
+	RunTest(overlapping_dma);
+	RunTest(exclusive);
+	return ipm_test_end();
+}

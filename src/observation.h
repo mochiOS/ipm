@@ -18,4 +18,8 @@ struct ipm_observation {
 	bool fault;
 };
 
+/* 再開候補に限り、全件を検査しながら依存索引と評価コストを作り直す。 */
+bool ipm_rebuild_certificates(const ipm_certificates_t *state, ipm_invariant_t rule,
+			      ipm_certificates_t *out);
+
 #endif

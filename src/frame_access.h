@@ -38,6 +38,7 @@ typedef struct ipm_frame_slot {
 	uint64_t first;
 	uint64_t last;
 	bool closing;
+	unsigned verifying;
 	const ipm_memory_policy_t *owner;
 	ipm_ea01_ref_t reader;
 	const volatile uint8_t *window;

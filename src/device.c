@@ -61,6 +61,7 @@ const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 		table->high_water = (unsigned)registered->group.id;
 	lease->contract = *registered;
 	lease->sequence++;
+	lease->window_requester = 0;
 	lease->phase = IpmDeviceIssued;
 	for (unsigned i = 0; i < IpmDeviceWords; ++i)
 		table->occupied.words[i] |= lease->contract.members.words[i];
@@ -98,6 +99,117 @@ const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
 	return bind_function(table, frame, registered, (ipm_device_access_t){0}, UINT64_MAX);
 }
 
+const ipm_device_lease_t *ipm_device_bind_data(ipm_device_table_t *table,
+					      const uint8_t *frame, size_t size) {
+	/* 署名済み構成から mBoot が渡す専用媒体。全 128 MiB が Data のみ。 */
+	if (!table || !frame || size != 48 || frame[0] != 4 || frame[1] != 3 || frame[3] != 1 ||
+	    ipm_read_le16(frame + 4) != 0x18 || ipm_read_le16(frame + 6) != 0x1af4 ||
+	    ipm_read_le16(frame + 8) != 0x1042 || ipm_read_le16(frame + 10) != 0 ||
+	    ipm_read_le64(frame + 24) != 0 || ipm_read_le64(frame + 32) != 262144 ||
+	    ipm_read_le32(frame + 40) != 1 || ipm_read_le32(frame + 44) != 1)
+		return NULL;
+
+	const ipm_device_contract_t registered = {
+		.group = {1, 1}, .driver = {2, 1}, .profile = {3, 1}, .expires = UINT64_MAX,
+	};
+	return bind_function(table, frame, registered, (ipm_device_access_t){0}, UINT64_MAX);
+}
+
+static ipm_device_access_t observed_access(const uint8_t *frame) {
+	return (ipm_device_access_t) {
+		.dma_bytes = ipm_read_le64(frame + 24),
+		.mmio_bytes = ipm_read_le64(frame + 32),
+		.bar = frame[40],
+		.interrupts = frame[41],
+		.dma_permissions = frame[42],
+		.reset = frame[43],
+		.mmio_offset = ipm_read_le32(frame + 44),
+	};
+}
+
+/* 起動中に再割り当てしない、単一機能の PCI 資源窓。 */
+static bool valid_window(const ipm_device_access_t *access) {
+	return access->dma_bytes && access->mmio_bytes && access->bar < 6 &&
+	       !(access->dma_bytes & 4095) && !(access->mmio_bytes & 4095) &&
+	       !(access->mmio_offset & 4095) &&
+	       access->interrupts >= 1 && access->interrupts <= IpmDeviceMaxInterrupts &&
+	       access->mmio_bytes <= UINT64_MAX - access->mmio_offset &&
+	       access->dma_permissions == (IpmMemoryRead | IpmMemoryWrite) && !access->reset;
+}
+
+static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
+			    const uint8_t *policy, const uint8_t *frame, size_t size) {
+	if (!policy || !frame || size != IpmDeviceWindowBytes ||
+	    (profile != IpmDisplayProfile && profile != IpmInputProfile) ||
+	    policy[0] != 5 || policy[1] != profile || policy[2] || policy[3] != 1 ||
+	    !ipm_read_le16(policy + 4) || ipm_read_le64(policy + 16) != 1)
+		return false;
+
+	/* 列挙順だけは機器の実測時に確定する。期限を含む他の全項目は署名に固定。 */
+	for (size_t i = 0; i < size; ++i) {
+		if (i != 2 && frame[i] != policy[i]) return false;
+	}
+
+	const uint32_t expires = ipm_read_le32(policy + 8);
+	if (!expires || expires > 86400000) return false;
+
+	*contract = (ipm_device_contract_t){
+		.group = {ipm_read_le16(policy + 6), 1},
+		.driver = {ipm_read_le32(policy + 12), ipm_read_le64(policy + 16)},
+		.profile = {policy[1], 1},
+		.expires = expires,
+		.access = observed_access(policy),
+	};
+	return valid_window(&contract->access);
+}
+
+static const ipm_device_lease_t *bind_window(ipm_device_table_t *table, uint8_t profile,
+					     const uint8_t *policy, size_t policy_size,
+					     const uint8_t *frame, size_t size) {
+	ipm_device_contract_t contract;
+	if (policy_size != size || !window_contract(&contract, profile, policy, frame, size))
+		return NULL;
+
+	const ipm_device_lease_t *lease = bind_function(table, frame, contract,
+						       observed_access(frame), ipm_read_le32(frame + 8));
+	if (lease) table->leases[contract.group.id - 1].window_requester = ipm_read_le16(policy + 4);
+	return lease;
+}
+
+bool ipm_device_recheck_window(const ipm_device_lease_t *lease, const uint8_t *policy,
+			       const uint8_t *frame, size_t size, uint64_t elapsed_ms) {
+	if (!lease || lease->phase != IpmDeviceIssued || !lease->sequence) return false;
+
+	const ipm_device_contract_t *original = &lease->contract;
+	ipm_device_contract_t current;
+	if (!window_contract(&current, original->profile.id, policy, frame, size) ||
+	    lease->window_requester != ipm_read_le16(policy + 4) ||
+	    !matches(original->group, current.group) || !matches(original->driver, current.driver) ||
+	    !matches(original->profile, current.profile) || !same_access(&original->access, &current.access) ||
+	    original->expires != current.expires || elapsed_ms >= original->expires)
+		return false;
+
+	const unsigned index = frame[2];
+	current.members.words[index / 64] = UINT64_C(1) << (index % 64);
+	for (unsigned i = 0; i < IpmDeviceWords; ++i) {
+		if (original->members.words[i] != current.members.words[i]) return false;
+	}
+	return true;
+}
+
+/* 署名された用途と、起動処理が要求する用途を独立に照合する。 */
+const ipm_device_lease_t *ipm_device_bind_window(ipm_device_table_t *table,
+                                                const uint8_t *policy, size_t policy_size,
+                                                const uint8_t *frame, size_t size) {
+	return bind_window(table, IpmDisplayProfile, policy, policy_size, frame, size);
+}
+
+const ipm_device_lease_t *ipm_device_bind_input(ipm_device_table_t *table,
+                                               const uint8_t *policy, size_t policy_size,
+                                               const uint8_t *frame, size_t size) {
+	return bind_window(table, IpmInputProfile, policy, policy_size, frame, size);
+}
+
 /* Only the disposable controller may access this VM's private RAM.
  * Neither the MSI-X table nor the pending bits belong to the driver. */
 static const ipm_device_lease_t *bind_nvme(ipm_device_table_t *table, uint32_t owner,
@@ -119,16 +231,7 @@ static const ipm_device_lease_t *bind_nvme(ipm_device_table_t *table, uint32_t o
 			.interrupts = 2, .dma_permissions = 3, .reset = 1,
 		},
 	};
-	const ipm_device_access_t observed = {
-		.dma_bytes = ipm_read_le64(frame + 24),
-		.mmio_bytes = ipm_read_le64(frame + 32),
-		.bar = frame[40],
-		.interrupts = frame[41],
-		.dma_permissions = frame[42],
-		.reset = frame[43],
-		.mmio_offset = ipm_read_le32(frame + 44),
-	};
-	return bind_function(table, frame, registered, observed, ipm_read_le16(frame + 10));
+	return bind_function(table, frame, registered, observed_access(frame), ipm_read_le16(frame + 10));
 }
 
 const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,

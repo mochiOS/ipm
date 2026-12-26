@@ -17,6 +17,7 @@ typedef struct ipm_fact {
 	uint64_t state;
 	ipm_ea01_ref_t links[3];
 	bool exhausted;
+	bool retiring;
 } ipm_fact_t;
 
 typedef struct ipm_observation ipm_observation_t;
@@ -50,6 +51,11 @@ bool ipm_certify(ipm_certificates_t *current, const ipm_fact_t *facts, size_t co
 		 ipm_invariant_t rule);
 bool ipm_certify_bounded(ipm_certificates_t *current, const ipm_fact_t *facts, size_t count,
 			 ipm_invariant_t rule, uint32_t fuel);
+/* 規則と規則から見える値を比較する。評価時の課金や依存索引は含めない。 */
+bool ipm_same_projection(const ipm_certificates_t *current, const ipm_certificates_t *initial);
+
+/* 再開前の全件検査。依存索引や既存の証票を読み書きしない。 */
+bool ipm_revalidate(const ipm_certificates_t *state, ipm_invariant_t rule);
 void ipm_invalidate(ipm_certificates_t *current);
 
 #endif

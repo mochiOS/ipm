@@ -10,6 +10,11 @@
 #include "cbor.h"
 #include <stdbool.h>
 
+/* 追加登録できる変更操作を一つに限定する。実行権限は別途検査する。 */
+ipm_boot_result_t ipm_check_boot_operation(const uint8_t *image, size_t size,
+					   const struct ipm_certificates *initial,
+					   struct ipm_boot_rules *rules, const char *operation);
+
 enum { MaxBootModules = 64 };
 
 typedef struct ipm_boot_module {
