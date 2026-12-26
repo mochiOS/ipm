@@ -360,7 +360,14 @@ static ipm_memory_batch_t mappings = {.limit = IPM_MAPPING_LIMIT};
 static const ipm_memory_gate_t gates[] = {
 	{{11, 1}, 0}, {{12, 1}, 1}, {{13, 1}, 2}, {{14, 1}, 2},
 	{{15, 1}, 3}, {{16, 1}, 4}, {{17, 1}, 5}, {{18, 1}, 6}};
+#if defined(IPM_TEST_TIMED_PARENT) || defined(IPM_TEST_TIMED_CHILD) || defined(IPM_TEST_TIMED_PLAN)
+static const ipm_eap1_deadline_t test_deadline = {.clock_epoch = 1, .expires_at = UINT64_MAX};
+#endif
+
 static const ipm_memory_permit_t permit = {
+#ifdef IPM_TEST_TIMED_PLAN
+	.deadline = &test_deadline,
+#endif
 	.operation = {7, 1}, .step = 1, .epoch = 1, .reservation = {9, 1},
 	.gates = gates, .count = sizeof(gates) / sizeof(gates[0])};
 
@@ -464,9 +471,6 @@ static ipm_memory_capability_t serve(
 					  const ipm_memory_mapping_t *, ipm_cbor_span_t),
 	bool (*close_mapping)(void *, ipm_ea01_ref_t),
 	ipm_ea01_control_phase_t (*observe_mapping)(void *, ipm_ea01_ref_t)) {
-#ifdef IPM_TEST_TIMED_CPU
-	static const ipm_eap1_deadline_t parent_deadline = {.clock_epoch = 1, .expires_at = UINT64_MAX};
-#endif
 	static const ipm_memory_object_t registered[] = {
 		{.ref = {1, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
 		{{2, 1}, 1, IpmMemoryRegion, IpmActive,
@@ -476,12 +480,15 @@ static ipm_memory_capability_t serve(
 		{{8, 1}, 1, IpmCapability, IpmActive,
 		 {.capability = {.holder = {1, 1}, .target = {2, 1}, .parent = {10, 1},
 				 .range = {{1, 1}, 0, WindowSize}, .rights = IpmMemoryMap | IpmMemoryRead,
+#ifdef IPM_TEST_TIMED_CHILD
+				 .deadline = &test_deadline,
+#endif
 				 .mask = UINT64_MAX}}},
 		{{10, 1}, 2, IpmCapability, IpmActive,
 		 {.capability = {.holder = {4, 1}, .target = {2, 1}, .range = {{1, 1}, 0, WindowSize},
 				 .rights = IpmMemoryMap | IpmMemoryRead | IpmMemoryDelegate,
-#ifdef IPM_TEST_TIMED_CPU
-				 .deadline = &parent_deadline,
+#ifdef IPM_TEST_TIMED_PARENT
+				 .deadline = &test_deadline,
 #endif
 				 .mask = UINT64_MAX, .limited = true, .remaining = MappingUses}}}};
 	const ipm_memory_backing_t window_backing = {{1, 1}, (uintptr_t)window, WindowSize};
