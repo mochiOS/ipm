@@ -124,7 +124,7 @@ bool ipm_boot_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64
 	/* 絞り込み結果の有無にかかわらず、全件走査の上限を先に差し引く。 */
 	const uint32_t limit = 1 + 5 * IpmInvariantCapacity;
 	if (view->remaining < limit) {
-		view->fault = true;
+		ipm_observation_fail(view, IpmLookupLimitExceeded);
 		return false;
 	}
 	view->remaining -= limit;

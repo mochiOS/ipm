@@ -264,6 +264,59 @@ static void test_read_cost_and_view(void) {
 	Assert(ipm_boot_evaluate(entry, 20, &view) == IpmPolicyReject);
 }
 
+static void test_child_fault(void) {
+	/* 親も子も結果を捨てて成功を返す。列挙の範囲外は上位の評価に残す。 */
+	const uint8_t bytes[] = {
+		ViewArg, 0x80, 7, 0x85, Load(0), Call(1), DropValue, Pass, Return,
+		ViewArg, 0x80, 7, 0x87,
+		Load(0), Const(12, 1), HostRead(11, 15), DropValue, DropValue, Pass, Return,
+		ViewArg, 0x80, 7, 0x82, Pass, Return,
+		0x81, Context, 0x80, 7, 0x86,
+		Load(0), 0x83, 0x18, 0x34, 3, 0x80, Call(1), DropValue, Pass, Return,
+		0x81, Context, 0x80, 7, 0x86,
+		Load(0), 0x83, 0x18, 0x34, 4, 0x80, Call(1), DropValue, Pass, Return,
+	};
+	ipm_boot_function_t functions[5];
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	for (size_t i = 0; i < 5; i++) Assert(ipm_boot_declare(&reader, &functions[i]));
+	Assert(ipm_cbor_finish(&reader) == IpmCborOk);
+	if (!ipm_boot_verify_typed(functions, 5, &pool, &exposed_types)) {
+		Assert(false);
+		return;
+	}
+
+	ipm_certificates_t state = {
+		.count = 1, .facts = {{.ref = {1, 1}, .kind = 1}, {.ref = {2, 1}, .kind = 1}}};
+	ipm_observation_t view = {.candidate = &state, .remaining = 100};
+	Assert(ipm_boot_call(functions[0].entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault);
+	const uint32_t remaining = view.remaining;
+	Assert(ipm_boot_call(functions[2].entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault && view.remaining == remaining);
+
+	const ipm_certificates_t prior = state;
+	state.count = 2;
+	Assert(ipm_boot_evaluate(functions[0].entry, 100, &state) == IpmPolicyPass);
+
+	/* 変更前の範囲外を、変更後の有効な位置で取り消せない。 */
+	view = (ipm_observation_t){.before = &prior, .candidate = &state, .remaining = 100};
+	Assert(ipm_boot_call(functions[3].entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault == IpmLookupOutOfRange);
+	Assert(ipm_boot_call(functions[4].entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault == IpmLookupOutOfRange && !view.reads);
+
+	view = (ipm_observation_t){.before = &prior, .candidate = &state, .remaining = 100};
+	Assert(ipm_boot_call(functions[4].entry, &view, NULL, NULL) == IpmPolicyPass);
+	Assert(!view.fault && view.reads == 2);
+
+	view = (ipm_observation_t){.candidate = &state, .remaining = 7};
+	Assert(ipm_boot_call(functions[0].entry, &view, NULL, NULL) == IpmPolicyLimit);
+	Assert(view.fault);
+	Assert(ipm_boot_call(functions[2].entry, &view, NULL, NULL) == IpmPolicyLimit);
+}
+
 static void test_typed_host_failures(void) {
 	const uint8_t wrong_type[] = {
 		ViewArg, 0x81, 16, 7, 0x8c,
@@ -363,5 +416,6 @@ int main(void) {
 	RunTest(test_depth_of_shared_calls);
 	RunTest(test_read_cost_and_view);
 	RunTest(test_typed_host_failures);
+	RunTest(test_child_fault);
 	return ipm_test_end();
 }

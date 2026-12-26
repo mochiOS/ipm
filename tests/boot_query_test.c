@@ -118,7 +118,12 @@ static void record_call_and_copy_budget(void) {
 	ipm_observation_t view = {.remaining = 15};
 	Assert(ipm_boot_call(functions[0].entry, &view, &args, &value) == IpmPolicyLimit);
 	Assert(!view.remaining && !value.count);
+	/* 残量を補っても失敗は消えない。新しい評価では先頭から実行できる。 */
 	view.remaining = 16;
+	Assert(ipm_boot_call(functions[0].entry, &view, &args, &value) == IpmPolicyLimit);
+	Assert(view.remaining == 16 && !value.count);
+
+	view = (ipm_observation_t){.remaining = 16};
 	Assert(ipm_boot_call(functions[0].entry, &view, &args, &value) == IpmPolicyPass);
 	Assert(!view.remaining && value.count == 3);
 	Assert(value.words[0] == 1 && value.words[1] == 9 && value.words[2] == UINT64_MAX - 1);
@@ -165,8 +170,11 @@ static void indexed_values(void) {
 	}
 	args.words[4] = 2;
 	Assert(ipm_boot_call(function.entry, &view, &args, &value) == IpmPolicyError);
+	Assert(!value.count && view.fault);
+	view = (ipm_observation_t){.remaining = 1000};
 	args.words[4] = UINT64_MAX;
 	Assert(ipm_boot_call(function.entry, &view, &args, &value) == IpmPolicyError);
+	Assert(!value.count && view.fault);
 
 	graph.is_array[List] = false;
 	Assert(!ipm_boot_verify_typed(&function, 1, &pool, &graph));

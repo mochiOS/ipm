@@ -65,11 +65,16 @@ static void rejection_discards_all_candidate_reads(void) {
 static bool ordered(ipm_observation_t *view, const ipm_fact_t *fact) {
 	calls++;
 	if (fact->kind != Observer) return true;
+	uint64_t count;
+	if (ipm_count(view, Target, &count) != IpmLookupOk) return false;
+	if (!count) return true;
+
 	const ipm_fact_t *first = ipm_enumerate(view, Target, 0);
+	if (!first || !first->state) return false;
+	if (count == 1) return true;
+
 	const ipm_fact_t *second = ipm_enumerate(view, Target, 1);
-	if (first == NULL) return second == NULL;
-	if (first->state == 0) return false;
-	return second == NULL || first->ref.id < second->ref.id;
+	return second && first->ref.id < second->ref.id;
 }
 
 static void tracks_membership_and_generation(void) {
@@ -116,8 +121,20 @@ static void distinguishes_absence_from_fault(void) {
 		{.ref = {2, 1}, .kind = Target},
 	};
 	ipm_certificates_t current = {0};
-	Assert(ipm_certify(&current, facts, 1, absent));
+	/* 不在を確かめる走査にも燃料が必要。記録不能なら NULL でも成功にしない。 */
+	Assert(!ipm_certify_bounded(&current, facts, 1, absent, 4));
+	Assert(!current.count && !current.rule);
+	Assert(ipm_certify_bounded(&current, facts, 1, absent, 5));
+	Assert(current.dependencies[0] == 1 && current.cost[0] == 5);
 	Assert(!ipm_certify(&current, facts, 2, absent));
+	Assert(current.count == 1 && current.dependencies[0] == 1 && current.cost[0] == 5);
+
+	/* 同じ ID でも別世代は不在。参照先の世代が一致した時点で再検査する。 */
+	facts[1].ref.generation = 2;
+	Assert(ipm_certify(&current, facts, 2, absent));
+	facts[1].ref.generation = 1;
+	Assert(!ipm_certify(&current, facts, 2, absent));
+	Assert(current.facts[1].ref.generation == 2);
 	facts[0].links[0].id = 0;
 	Assert(!ipm_certify(&current, facts, 1, absent));
 	Assert(current.facts[0].links[0].id == 2);
@@ -182,9 +199,36 @@ static bool enumerate_targets(ipm_observation_t *view, const ipm_fact_t *fact) {
 	    ref.id != 256 || ref.generation != 7) return false;
 	if (ipm_ref_at(view, Target, 1, &ref) != IpmLookupOk ||
 	    ref.id != UINT64_MAX || ref.generation != 1) return false;
-	if (ipm_ref_at(view, Target, count, &ref) != IpmLookupOutOfRange ||
-	    ref.id || ref.generation) return false;
 	return ipm_count(view, Selector, &count) == IpmLookupOk && count == 0;
+}
+
+static bool ignores_bad_position(ipm_observation_t *view, const ipm_fact_t *fact) {
+	if (fact->kind != Observer) return true;
+
+	ipm_ea01_ref_t ref = {1, 1};
+	const ipm_lookup_status_t status = ipm_ref_at(view, Target, fact->state, &ref);
+	if (!fact->state) return status == IpmLookupOk && ref.id == 2;
+
+	Assert(status == IpmLookupOutOfRange && !ref.id && !ref.generation);
+	return true;
+}
+
+static void rejects_ignored_position(void) {
+	ipm_fact_t facts[] = {
+		{.ref = {1, 1}, .kind = Observer},
+		{.ref = {2, 1}, .kind = Target},
+	};
+	ipm_certificates_t current = {0};
+	Assert(ipm_certify(&current, facts, 2, ignores_bad_position));
+	Assert(current.dependencies[0] == 3);
+	const uint32_t cost = current.cost[0];
+
+	facts[0].state = 1;
+	Assert(!ipm_certify(&current, facts, 2, ignores_bad_position));
+	Assert(current.dependencies[0] == 3 && !current.facts[0].state && current.cost[0] == cost);
+	facts[0].state = UINT64_MAX;
+	Assert(!ipm_certify(&current, facts, 2, ignores_bad_position));
+	Assert(current.dependencies[0] == 3 && !current.facts[0].state && current.cost[0] == cost);
 }
 
 static void checks_order_and_fuel(void) {
@@ -196,8 +240,8 @@ static void checks_order_and_fuel(void) {
 	const unsigned order[][3] = {
 		{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0},
 	};
-	/* 評価開始3回と、3件の走査5回。 */
-	const uint32_t budget = 3 + 5 * (1 + 3 * 3);
+	/* 評価開始3回と、3件の走査4回。 */
+	const uint32_t budget = 3 + 4 * (1 + 3 * 3);
 	ipm_certificates_t cached = {0};
 	Assert(ipm_certify_bounded(&cached, facts, 3, enumerate_targets, budget));
 
@@ -322,5 +366,6 @@ int main(void) {
 	RunTest(compares_every_pair_of_selection_states);
 	RunTest(checks_order_and_fuel);
 	RunTest(rejects_ignored_limit);
+	RunTest(rejects_ignored_position);
 	return ipm_test_end();
 }

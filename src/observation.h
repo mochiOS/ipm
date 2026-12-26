@@ -15,9 +15,15 @@ struct ipm_observation {
 	struct ipm_boot_change *change;
 	uint32_t reads;
 	uint32_t remaining;
-	bool fault;
+	/* 最初の失敗だけを残す。別のビューでの判定でも取り消さない。 */
+	ipm_lookup_status_t fault;
 	bool delegated;
 };
+
+static inline ipm_lookup_status_t ipm_observation_fail(ipm_observation_t *view, ipm_lookup_status_t reason) {
+	if (!view->fault) view->fault = reason;
+	return view->fault;
+}
 
 /* 再開候補に限り、全件を検査しながら依存索引と評価コストを作り直す。 */
 bool ipm_rebuild_certificates(const ipm_certificates_t *state, ipm_invariant_t rule,

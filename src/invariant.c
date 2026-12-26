@@ -17,21 +17,23 @@ static const ipm_fact_t *observe_at(ipm_observation_t *view, size_t index) {
 
 /* 参照照合は要素と識別子・世代、列挙は要素と型・位置の比較を課金する。
  * 索引や途中終了の有無によらず、同じ集合を走査したときの上限を使う。 */
-static bool charge_scan(ipm_observation_t *view) {
-	uint32_t cost = 1u + 3u * (uint32_t)view->candidate->count;
-	if (view->fault || view->remaining < cost) {
-		view->fault = true;
-		return false;
-	}
+static ipm_lookup_status_t charge_scan(ipm_observation_t *view) {
+	if (view->fault) return view->fault;
+	if (!view->candidate || view->candidate->count > IpmInvariantCapacity)
+		return ipm_observation_fail(view, IpmLookupInvalid);
+
+	const uint32_t cost = 1u + 3u * (uint32_t)view->candidate->count;
+	if (view->remaining < cost) return ipm_observation_fail(view, IpmLookupLimitExceeded);
 	view->remaining -= cost;
-	return true;
+	return IpmLookupOk;
 }
 
 const ipm_fact_t *ipm_observe(ipm_observation_t *view, ipm_ea01_ref_t ref) {
-	if (!valid_ref(ref) || !charge_scan(view)) {
-		view->fault = true;
+	if (!valid_ref(ref)) {
+		ipm_observation_fail(view, IpmLookupInvalid);
 		return NULL;
 	}
+	if (charge_scan(view) != IpmLookupOk) return NULL;
 	for (size_t i = 0; i < view->candidate->count; i++) {
 		if (same_ref(view->candidate->facts[i].ref, ref)) return observe_at(view, i);
 	}
@@ -39,11 +41,8 @@ const ipm_fact_t *ipm_observe(ipm_observation_t *view, ipm_ea01_ref_t ref) {
 }
 
 static ipm_lookup_status_t begin_scan(ipm_observation_t *view, uint64_t kind, const void *out) {
-	if (!out || !kind) {
-		view->fault = true;
-		return IpmLookupInvalid;
-	}
-	return charge_scan(view) ? IpmLookupOk : IpmLookupLimitExceeded;
+	if (!out || !kind) return ipm_observation_fail(view, IpmLookupInvalid);
+	return charge_scan(view);
 }
 
 ipm_lookup_status_t ipm_count(ipm_observation_t *view, uint64_t kind, uint64_t *count) {
@@ -68,15 +67,13 @@ static ipm_lookup_status_t lookup(ipm_observation_t *view, uint64_t kind, uint64
 		*out = observe_at(view, i);
 		return IpmLookupOk;
 	}
-	return IpmLookupOutOfRange;
+	/* 任意の対象の検索と異なり、指定した列挙位置には要素が必要。 */
+	return ipm_observation_fail(view, IpmLookupOutOfRange);
 }
 
 ipm_lookup_status_t ipm_ref_at(ipm_observation_t *view, uint64_t kind, uint64_t position,
 			      ipm_ea01_ref_t *ref) {
-	if (!ref) {
-		view->fault = true;
-		return IpmLookupInvalid;
-	}
+	if (!ref) return ipm_observation_fail(view, IpmLookupInvalid);
 
 	const ipm_fact_t *fact = NULL;
 	ipm_lookup_status_t status = lookup(view, kind, position, &fact);

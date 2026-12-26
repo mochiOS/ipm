@@ -23,6 +23,7 @@ typedef struct ipm_fact {
 typedef struct ipm_observation ipm_observation_t;
 typedef bool (*ipm_invariant_t)(ipm_observation_t *, const ipm_fact_t *);
 
+/* 有効な参照の検索では不在を許す。列挙は count 未満の位置だけを許す。 */
 const ipm_fact_t *ipm_observe(ipm_observation_t *view, ipm_ea01_ref_t ref);
 const ipm_fact_t *ipm_enumerate(ipm_observation_t *view, uint64_t kind, size_t position);
 

@@ -777,8 +777,12 @@ static void copy_words(uint64_t *to, const uint64_t *from, size_t count) {
 	for (size_t i = 0; i < count; i++) to[i] = from[i];
 }
 
-ipm_policy_result_t ipm_boot_call(const ipm_instruction_t *code, ipm_observation_t *view,
-				  const ipm_boot_value_t *args, ipm_boot_value_t *value) {
+static ipm_policy_result_t observation_error(const ipm_observation_t *view) {
+	return view->fault == IpmLookupLimitExceeded ? IpmPolicyLimit : IpmPolicyError;
+}
+
+static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observation_t *view,
+				   const ipm_boot_value_t *args, ipm_boot_value_t *value) {
 	struct frame frames[MaxBootDepth];
 	size_t level = 0;
 	frames[0].slots[0] = 0;
@@ -836,15 +840,17 @@ ipm_policy_result_t ipm_boot_call(const ipm_instruction_t *code, ipm_observation
 			}
 			if (ipm_edge_kind(ins->source)) {
 				if (ipm_boot_edge(ins, view, stack, &depth)) break;
-				if (view->fault) return IpmPolicyLimit;
+				if (view->fault) return observation_error(view);
+				ipm_observation_fail(view, IpmLookupInvalid);
 				return arg >= BootLink ? IpmPolicyReject : IpmPolicyError;
 			}
 			if (arg >= BootCreate) {
-				if (!host_change(ins, view, stack, &depth)) return IpmPolicyReject;
-				break;
+				if (host_change(ins, view, stack, &depth)) break;
+				ipm_observation_fail(view, IpmLookupInvalid);
+				return IpmPolicyReject;
 			}
 			if (!host_read(ins, view, stack, &depth))
-				return view->fault ? IpmPolicyLimit : IpmPolicyError;
+				return observation_error(view);
 			break;
 		case Constant: stack[depth++] = ins->operand.value; break;
 		case Get:
@@ -915,6 +921,18 @@ ipm_policy_result_t ipm_boot_call(const ipm_instruction_t *code, ipm_observation
 		}
 	}
 	return IpmPolicyLimit;
+}
+
+/* 全フレームで一つの評価記録を使う。失敗した要求では次の判定を開始しない。 */
+ipm_policy_result_t ipm_boot_call(const ipm_instruction_t *code, ipm_observation_t *view,
+				  const ipm_boot_value_t *args, ipm_boot_value_t *value) {
+	const ipm_policy_result_t result = view->fault ? observation_error(view) : execute(code, view, args, value);
+	if (result == IpmPolicyPass && !view->fault) return result;
+
+	if (value) value->count = 0;
+	if (result == IpmPolicyLimit) ipm_observation_fail(view, IpmLookupLimitExceeded);
+	if (result == IpmPolicyError || result == IpmPolicyInvalid) ipm_observation_fail(view, IpmLookupInvalid);
+	return result == IpmPolicyPass ? observation_error(view) : result;
 }
 
 const ipm_instruction_t *ipm_boot_verify(ipm_cbor_reader_t *reader, ipm_boot_code_t *code) {
