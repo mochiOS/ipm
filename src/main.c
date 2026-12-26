@@ -131,7 +131,7 @@ static size_t append_mapping(ipm_eap1_status_session_t *session, ipm_eap1_descri
 		ipm_eap1_status_reply_t reply;
 		if (ipm_eap1_state_begin(session, page, sizeof(page), &size) != IpmEap1StatusOk ||
 		    !exchange_control(session, size, &reply) || reply.status != IpmEap1Ok ||
-		    !reply.state.published || reply.state.gate_closed ||
+		    !ipm_eap1_can_append(session) ||
 		    !measure(candidate, length, descriptor->candidate_digest)) return 0;
 	}
 	descriptor->candidate.id = 2 * count - 1;

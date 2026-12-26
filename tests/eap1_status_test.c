@@ -174,6 +174,19 @@ static void test_operation_confirmation(void) {
 	}
 }
 
+static void reject_changed_publication(const ipm_eap1_status_session_t *pending,
+				       uint8_t *state, size_t length, size_t offset, size_t count) {
+	for (size_t i = offset; i < offset + count; i++) {
+		ipm_eap1_status_session_t session = *pending;
+		ipm_eap1_status_reply_t reply;
+
+		state[i]++;
+		Assert(accept(&session, state, length, &reply) == IpmEap1StatusOk);
+		Assert(!ipm_eap1_can_append(&session));
+		state[i]--;
+	}
+}
+
 static void test_recover_lost_publication(void) {
 	const uint8_t initial[] = {0x82, 0, 0x88, 7, 1, 0xf6, 0xf6, 0xf6, 0xf6, 0xf4, 0xf4};
 	const ipm_eap1_descriptor_t descriptor = {
@@ -229,6 +242,23 @@ static void test_recover_lost_publication(void) {
 	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
 	Assert(reply.publication_confirmed && !session.publication_unknown);
 	Assert(reply.state.generation == 2 && reply.state.descriptor.projection.id == 9);
+	Assert(!ipm_eap1_can_append(&conflict));
+
+	/* 登録・実行後の版で、公開済みの候補と射影の両方を照合する。 */
+	state[4] = 4;
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(!ipm_eap1_can_append(&session));
+	reject_changed_publication(&session, state, sizeof(state), 6, 2);
+	reject_changed_publication(&session, state, sizeof(state), 10, sizeof(descriptor.candidate_digest));
+	reject_changed_publication(&session, state, sizeof(state), 43, 2);
+	reject_changed_publication(&session, state, sizeof(state), 47, sizeof(descriptor.projection_digest));
+
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(!ipm_eap1_publication_matches(&session) && ipm_eap1_can_append(&session));
+	state[79] = 0xf5;
+	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(!ipm_eap1_can_append(&session));
 	Assert(ipm_eap1_publish_begin(&session, 1, &descriptor, NULL, frame, sizeof(frame),
 				     &size) == IpmEap1StatusWrongGeneration);
 	Assert(ipm_eap1_view_acquire(&session, 1, frame, sizeof(frame),

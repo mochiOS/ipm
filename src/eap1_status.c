@@ -244,6 +244,16 @@ bool ipm_eap1_publication_matches(const ipm_eap1_status_session_t *session) {
 	       matches_publication(session, &session->observed);
 }
 
+bool ipm_eap1_can_append(const ipm_eap1_status_session_t *session) {
+	if (!session || session->pending_sequence || publication_blocked(session)) return false;
+
+	const ipm_eap1_state_t *state = &session->observed;
+	return session->boot_epoch && session->boot_epoch == state->boot_epoch &&
+	       session->expected_generation && session->expected_generation < state->generation &&
+	       state->published && !state->gate_closed &&
+	       same_descriptor(&session->pending_descriptor, &state->descriptor);
+}
+
 /* 同じ起動中に観測した公開記録は巻き戻さない。版が尽きても永久閉鎖は有効。 */
 static bool consistent_state(const ipm_eap1_status_session_t *session, const ipm_eap1_state_t *next) {
 	const ipm_eap1_state_t *previous = &session->observed;

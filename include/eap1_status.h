@@ -159,6 +159,9 @@ ipm_eap1_status_error_t ipm_eap1_status_accept(ipm_eap1_status_session_t *sessio
 /* 最後に確定した公開と観測結果の一致を確認する。現在の利用可否は gate_closed で別に判定する。 */
 bool ipm_eap1_publication_matches(const ipm_eap1_status_session_t *session);
 
+/* 登録と実行で版が進んでも、直前に確定した公開にだけ追記できる。 */
+bool ipm_eap1_can_append(const ipm_eap1_status_session_t *session);
+
 /* Losing a PUBLISH reply keeps the candidate pinned until STATE_STATUS matches. */
 void ipm_eap1_status_cancel(ipm_eap1_status_session_t *session);
 
