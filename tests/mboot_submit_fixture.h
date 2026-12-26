@@ -916,6 +916,30 @@ static void test_saved_query(void) {
 	report("EA01 QUERY: separate authority returned only the middle unit once\n");
 }
 #else
+static void test_query_pressure(void) {
+	uint8_t stream[] = {
+		0x8a, 0x82, 11, 1, 3, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 's', 't', 'r', 'e', 'a', 'm',
+		1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1, 0x80};
+	const uint8_t first[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 3, 2, 1, 0, 0x82, 1, 5};
+	const uint8_t none[] = {0x83, 1, 0, 0xf6};
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, 4};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+
+	/* 5 は結果待ち。3 を受理すると空きがなくなる。 */
+	request(IpmEa01Submit, 81, stream, sizeof(stream), first, sizeof(first));
+	stream[4] = 7;
+	memcpy(stream + 7, "::ea::sample", 12);
+	request(IpmEa01Submit, 82, stream, sizeof(stream), none, sizeof(none));
+
+	/* 3 の残りの開示と未使用の 4 をまとめて破棄する。 */
+	request(IpmEa01Ack, 83, ack, sizeof(ack), retired, sizeof(retired));
+	memcpy(stream + 7, "::ea::stream", 12);
+	stream[4] = 3;
+	request(IpmEa01Submit, 84, stream, sizeof(stream), none, sizeof(none));
+	stream[4] = 4;
+	request(IpmEa01Submit, 85, stream, sizeof(stream), none, sizeof(none));
+}
+
 static void test_saved_query(void) {
 	const uint8_t submit[] = {
 		0x8a, 0x82, 11, 1, 5, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 'f', 'u', 't', 'u', 'r', 'e',
@@ -930,6 +954,7 @@ static void test_saved_query(void) {
 
 	request(IpmEa01Submit, 71, submit, sizeof(submit), pending, sizeof(pending));
 	request(IpmEa01Status, 72, status, sizeof(status), pending, sizeof(pending));
+	test_query_pressure();
 	request(IpmEa01Ack, 73, ack, sizeof(ack), busy, sizeof(busy));
 	request(IpmEa01Submit, 74, submit, sizeof(submit), value, sizeof(value));
 	request(IpmEa01Submit, 75, submit, sizeof(submit), spent, sizeof(spent));
@@ -945,6 +970,7 @@ static void test_saved_query(void) {
 	request(IpmEa01Submit, 78, submit, sizeof(submit), spent, sizeof(spent));
 	request(IpmEa01Ack, 79, retire, sizeof(retire), retired, sizeof(retired));
 	report("EA01 QUERY: separate authority returned saved version once\n");
+	report("EA01 QUERY: pending result survived full scope and prefix retirement\n");
 	report("EA01 QUERY: pending result materialized once\n");
 }
 #endif

@@ -78,12 +78,17 @@ static size_t exchange(struct fixture *test, uint16_t kind, const uint8_t *paylo
 				IpmEa01ReplyCapacity);
 }
 
-static ipm_ea01_result_t submit(struct fixture *test, uint8_t serial, uint8_t authority,
-				bool seal, uint64_t offset, uint64_t size) {
+static void submit_request(struct fixture *test, uint64_t serial, uint8_t authority, bool seal,
+			   uint64_t offset, uint64_t size, ipm_ea01_result_t *result) {
 	const char *name = seal ? "::ea::core::file_seal" : "::ea::core::file_write";
-	uint8_t payload[96] = {0x8a, 0x82, 11, (uint8_t)test->scope.config.scope.generation, serial, 0, (uint8_t)(0x60 + strlen(name))};
-	memcpy(payload + 7, name, strlen(name));
-	size_t at = 7 + strlen(name);
+	uint8_t payload[96] = {0x8a, 0x82, 11, (uint8_t)test->scope.config.scope.generation};
+	const size_t width = ipm_write_cbor_uint(payload + 4, serial);
+	size_t at = 4 + width;
+	payload[at++] = 0;
+	payload[at++] = (uint8_t)(0x60 + strlen(name));
+	memcpy(payload + at, name, strlen(name));
+	at += strlen(name);
+
 	const uint8_t tail[] = {
 		1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 17, 1, seal ? 0x81 : 0x84, 0x82, 3, 1};
 	memcpy(payload + at, tail, sizeof(tail));
@@ -96,12 +101,97 @@ static ipm_ea01_result_t submit(struct fixture *test, uint8_t serial, uint8_t au
 	}
 
 	uint8_t reply[IpmEa01ReplyCapacity] = {0};
-	Assert(exchange(test, IpmEa01Submit, payload, at, reply) == 36);
-	return (ipm_ea01_result_t){reply[32], reply[33], reply[34]};
+	const size_t length = exchange(test, IpmEa01Submit, payload, at, reply);
+	const uint8_t *body = reply + IpmFrameHeaderSize;
+	if (!result) {
+		const uint8_t none[] = {0x83, 1, 0, 0xf6};
+		Assert(length == IpmFrameHeaderSize + sizeof(none));
+		Assert(!memcmp(body, none, sizeof(none)));
+		return;
+	}
+
+	Assert(length == IpmFrameHeaderSize + 11 + width);
+	Assert(!memcmp(body, (uint8_t[]){0x83, 0, 1, 0x86, 0x82, 11, payload[3]}, 7));
+	Assert(!memcmp(body + 7, payload + 4, width));
+	const uint8_t *fields = body + 7 + width;
+	*result = (ipm_ea01_result_t){fields[0], fields[1], fields[2]};
+}
+
+static ipm_ea01_result_t submit(struct fixture *test, uint64_t serial, uint8_t authority,
+				bool seal, uint64_t offset, uint64_t size) {
+	ipm_ea01_result_t result = {0};
+	submit_request(test, serial, authority, seal, offset, size, &result);
+	return result;
+}
+
+static void acknowledge(struct fixture *test, uint64_t through, bool accepted) {
+	uint8_t ack[13] = {0x82, 0x82, 11, 1};
+	const size_t length = 4 + ipm_write_cbor_uint(ack + 4, through);
+	uint8_t reply[IpmEa01ReplyCapacity];
+	const uint8_t expected[] = {0x83, 0, 3, accepted ? 0 : 1};
+	Assert(exchange(test, IpmEa01Ack, ack, length, reply) == IpmFrameHeaderSize + sizeof(expected));
+	Assert(!memcmp(reply + IpmFrameHeaderSize, expected, sizeof(expected)));
 }
 
 static bool complete(struct fixture *test, uint64_t written, bool durable) {
 	return ipm_storage_observe(&test->storage, test->storage.adapter, &test->ticket, written, durable);
+}
+
+static void fill_records(struct fixture *test, uint64_t base) {
+	const ipm_write_ticket_t old = test->ticket;
+	Assert(submit(test, base + 1, 8, true, 0, 0).phase == IpmEa01NotIssued);
+	Assert(submit(test, base + 3, 8, false, 512, 512).phase == IpmEa01IssuedUnknown);
+	if (old.serial)
+		Assert(!ipm_storage_observe(&test->storage, test->storage.adapter, &old, 512, true));
+
+	for (uint64_t i = 4; i <= 9; i++)
+		Assert(submit(test, base + i, 9, true, 0, 0).phase == IpmEa01NotIssued);
+
+	/* 満杯の新規要求と同じ番号で内容が異なる要求には結果を返さない。 */
+	submit_request(test, base + 10, 8, false, 512, 512, NULL);
+	submit_request(test, base + 3, 8, false, 0, 512, NULL);
+	acknowledge(test, base + 9, false);
+	Assert(test->scope.retired_through == base);
+	submit_request(test, base + 10, 8, false, 512, 512, NULL);
+}
+
+static void recover_records(struct fixture *test, uint64_t base) {
+	/* 未使用の番号も回収済みになる。結果不明の書き込みは再発行しない。 */
+	acknowledge(test, base + 2, true);
+	submit_request(test, base + 1, 8, true, 0, 0, NULL);
+	submit_request(test, base + 2, 8, false, 512, 512, NULL);
+	Assert(submit(test, base + 3, 8, false, 512, 512).phase == IpmEa01IssuedUnknown);
+	Assert(complete(test, 512, true) && !complete(test, 512, true));
+	acknowledge(test, base + 9, false);
+	Assert(ipm_storage_publish(&test->storage) && !ipm_storage_publish(&test->storage));
+	Assert(submit(test, base + 3, 8, false, 512, 512).outcome == IpmEa01OutcomeSuccess);
+
+	/* 空きができれば、満杯で未受理だった番号は新規に使える。 */
+	Assert(submit(test, base + 10, 8, false, 512, 512).phase == IpmEa01IssuedUnknown);
+	Assert(complete(test, 512, true) && ipm_storage_publish(&test->storage));
+	acknowledge(test, base + 10, true);
+	acknowledge(test, base + 2, true);
+	submit_request(test, base + 3, 8, false, 512, 512, NULL);
+	Assert(test->scope.retired_through == base + 10);
+}
+
+static void lost_writes_survive_repeated_exhaustion(void) {
+	struct fixture test;
+	setup(&test);
+	test.lost = true;
+	for (unsigned round = 0; round < 512; round++) {
+		const uint64_t base = 10 * round;
+		fill_records(&test, base);
+		recover_records(&test, base);
+		Assert(test.calls == 2 * (round + 1) && test.storage.version == test.calls + 1);
+	}
+
+	acknowledge(&test, UINT64_MAX - 10, true);
+	fill_records(&test, UINT64_MAX - 10);
+	recover_records(&test, UINT64_MAX - 10);
+	submit_request(&test, UINT64_MAX, 8, false, 512, 512, NULL);
+	submit_request(&test, 1, 8, false, 512, 512, NULL);
+	Assert(test.calls == 1026 && test.storage.version == 1027);
 }
 
 static void seal_waits_for_publication(void) {
@@ -347,6 +437,7 @@ int main(void) {
 #ifdef IPM_TEST_POSIX
 	RunTest(seal_after_file_sync);
 #endif
+	RunTest(lost_writes_survive_repeated_exhaustion);
 	RunTest(seal_waits_for_publication);
 	RunTest(seal_requires_unchanged_registration);
 	RunTest(deadline_before_publication);
