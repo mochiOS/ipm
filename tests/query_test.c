@@ -533,6 +533,7 @@ int main(void) {
 	RunTest(reservation_cutoff);
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(parallel_materialization);
+	RunTest(parallel_disclosure);
 #endif
 	RunTest(deadline_after_query_authorization);
 	RunTest(expiry_keeps_unconfirmed_disclosure);

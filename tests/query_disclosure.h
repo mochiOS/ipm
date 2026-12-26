@@ -18,6 +18,12 @@ struct disclosure_case {
 static bool allow_saved(void *context, const ipm_query_grant_t *grant, ipm_query_boundary_t boundary) {
 	struct fixture *test = context;
 	Assert(grant->origin == 7 && grant->request.authority.id == 16);
+#ifdef IPM_TEST_CONCURRENCY
+	if (boundary == IpmQueryAccept && test->pause) {
+		pthread_barrier_wait(test->pause);
+		pthread_barrier_wait(test->pause);
+	}
+#endif
 	if (boundary == IpmQueryObserve && test->hide) test->revoked = true;
 	return boundary == IpmQueryObserve || !test->revoked;
 }
@@ -204,3 +210,46 @@ static void disclosure_revoked(void) {
 	Assert(send(&trial.test, IpmEa01Submit, again, sizeof(again)) != 0);
 	Assert(trial.rule.consumed && trial.grants[1].cancelled && trial.test.sends == 1);
 }
+
+#ifdef IPM_TEST_CONCURRENCY
+static void *disclose_first(void *context) {
+	struct fixture *test = context;
+	Assert(!send(test, IpmEa01Submit, again, sizeof(again)));
+	return NULL;
+}
+
+static void parallel_disclosure(void) {
+	struct disclosure_case trial;
+	prepare_saved(&trial, false);
+	struct fixture *test = &trial.test;
+	pthread_barrier_t pause;
+	if (pthread_barrier_init(&pause, NULL, 2)) {
+		Assert(false);
+		return;
+	}
+	test->pause = &pause;
+	pthread_t worker;
+	if (pthread_create(&worker, NULL, disclose_first, test)) {
+		pthread_barrier_destroy(&pause);
+		Assert(false);
+		return;
+	}
+
+	/* 追加枠の確定中は、別通番による消費も元の記録の回収も待たせる。 */
+	pthread_barrier_wait(&pause);
+	uint8_t next[sizeof(again)];
+	memcpy(next, again, sizeof(next));
+	next[4]++;
+	Assert(send(test, IpmEa01Submit, next, sizeof(next)) == 28 && test->reply[25] == 1);
+	Assert(send(test, IpmEa01Ack, ack, sizeof(ack)) == 28 && test->reply[25] == 1);
+	Assert(!trial.rule.consumed && !trial.records[2].serial && trial.records[0].serial == 7);
+	pthread_barrier_wait(&pause);
+	Assert(!pthread_join(worker, NULL));
+	test->pause = NULL;
+	Assert(!pthread_barrier_destroy(&pause));
+
+	Assert(send(test, IpmEa01Submit, next, sizeof(next)) != 0);
+	Assert(trial.rule.consumed && test->sends == 2 && test->reads == 1);
+	Assert(trial.records[2].result.phase == IpmEa01NotIssued);
+}
+#endif
