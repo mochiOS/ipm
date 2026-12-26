@@ -13,6 +13,8 @@
 
 #ifdef IPM_TEST_POSIX
 #include <stdio.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -276,6 +278,37 @@ static void lost_write_needs_exact_evidence(void) {
 	Assert(exchange(&test, IpmEa01Ack, ack, sizeof(ack), reply) && reply[27] == 0);
 }
 
+static bool replace_input(void *context, ipm_storage_boundary_t boundary,
+			  const ipm_ea01_submit_t *submit, const ipm_write_ticket_t *ticket) {
+	struct fixture *test = context;
+	if (!authorize(context, boundary, submit, ticket) || boundary != IpmStorageWrite) return false;
+	if (submit->serial == 1) test->storage.buffer.generation++;
+	if (submit->serial == 2) test->storage.input_version++;
+	return true;
+}
+
+static void input_must_stay_bound_until_handoff(void) {
+	for (unsigned serial = 1; serial <= 2; serial++) {
+		struct fixture test;
+		setup(&test);
+		test.storage.authorize = replace_input;
+
+		Assert(submit(&test, serial, 8, false, 512, 512).phase == IpmEa01NotIssued);
+		Assert(!test.calls && test.storage.phase == IpmStorageReady);
+		Assert(ipm_storage_visible(&test.storage, test.storage.file, 1));
+	}
+
+	/* 引き渡し後の完了は、次の入力ではなく発行済みの写しに対応する。 */
+	struct fixture test;
+	setup(&test);
+	Assert(submit(&test, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	test.storage.buffer.generation++;
+	test.storage.input_version++;
+	test.input[0]++;
+	Assert(complete(&test, 512, true) && ipm_storage_publish(&test.storage));
+	Assert(test.calls == 1 && test.storage.version == 2 && test.storage.snapshot[0] == 7);
+}
+
 static void changed_registration_blocks_publication(void) {
 	struct fixture test;
 	setup(&test);
@@ -396,6 +429,168 @@ static void verify_disk(const struct disk *disk, const uint8_t *expected, size_t
 	Assert(count == (ssize_t)sizeof(actual) && !memcmp(actual, expected, sizeof(actual)));
 }
 
+enum write_stage { Partial, BeforeSync, LostReceipt, ClosedDuringWrite, Confirmed };
+
+struct transfer {
+	struct fixture test;
+	int fd, channel;
+	pid_t worker;
+	enum write_stage stage;
+};
+
+/* 子プロセスが媒体だけを更新する。終了コードは試験の成否であり、完了証拠にはしない。 */
+static int transfer_blocks(const struct transfer *run, int channel, const uint8_t *bytes) {
+	const off_t at = (off_t)(run->test.ticket.first_block * IpmStorageBlock);
+	if (pwrite(run->fd, bytes, IpmStorageBlock, at) != IpmStorageBlock) return 1;
+	if (send(channel, "1", 1, MSG_NOSIGNAL) != 1) return 2;
+
+	char next;
+	if (read(channel, &next, 1) != 1 || next != '2') return 3;
+	if (run->stage == Partial) return 0;
+	if (pwrite(run->fd, bytes + IpmStorageBlock, IpmStorageBlock, at + IpmStorageBlock) != IpmStorageBlock)
+		return 4;
+	if (run->stage == BeforeSync) return 0;
+	if (fsync(run->fd)) return 5;
+	if (run->stage == LostReceipt) return 0;
+	if (send(channel, "D", 1, MSG_NOSIGNAL) != 1) return 6;
+	return 0;
+}
+
+static bool start_transfer(void *context, const ipm_write_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+	struct transfer *run = context;
+	run->test.calls++;
+	run->test.ticket = *ticket;
+	if (run->test.calls != 1 || ticket->first_block != 20 || ticket->blocks != 2 ||
+	    size != 2 * IpmStorageBlock || bytes != run->test.storage.snapshot) return false;
+
+	int pair[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return false;
+	run->worker = fork();
+	if (run->worker == 0) {
+		close(pair[0]);
+		_exit(transfer_blocks(run, pair[1], bytes));
+	}
+
+	close(pair[1]);
+	run->channel = pair[0];
+	/* 引き渡しの応答を失う。後続の完了通知は別に受け取る。 */
+	return false;
+}
+
+static void check_extent(const struct transfer *run, bool second) {
+	uint8_t expected[4 * IpmStorageBlock], actual[sizeof(expected)];
+	memset(expected, 0xa5, sizeof(expected));
+	memcpy(expected + IpmStorageBlock, run->test.input, (second ? 2u : 1u) * IpmStorageBlock);
+	const ssize_t n = pread(run->fd, actual, sizeof(actual), 19 * IpmStorageBlock);
+	Assert(n == (ssize_t)sizeof(actual) && !memcmp(actual, expected, sizeof(expected)));
+}
+
+static void check_unpublished(struct fixture *test, uint64_t serial) {
+	Assert(submit(test, serial, 9, true, 0, 0).phase == IpmEa01NotIssued);
+	Assert(!test->storage.sealed && test->storage.version == 1);
+	Assert(!ipm_storage_visible(&test->storage, test->storage.file, 1));
+	Assert(!ipm_storage_visible(&test->storage, test->storage.file, 2));
+	Assert(submit(test, 1, 8, false, 0, 1024).phase == IpmEa01IssuedUnknown);
+	Assert(test->calls == 1);
+	acknowledge(test, 1, false);
+}
+
+static void expect_stop(struct fixture *test, ipm_ea01_control_phase_t phase) {
+	const uint8_t stop[] = {0x81, 0x82, 3, 1};
+	uint8_t reply[IpmEa01ReplyCapacity];
+	Assert(exchange(test, IpmEa01ControlStop, stop, sizeof(stop), reply));
+	Assert(test->control.closed && test->control.phase == phase);
+}
+
+static void after_sync(struct transfer *run) {
+	struct fixture *test = &run->test;
+	Assert(run->stage == Confirmed || run->stage == ClosedDuringWrite);
+	Assert(complete(test, 1024, true));
+	check_unpublished(test, 4);
+
+	/* 発行済みの書込みは完了しても、閉鎖後に内容版や封印を確定しない。 */
+	if (run->stage == ClosedDuringWrite) {
+		Assert(!ipm_storage_publish(&test->storage));
+		expect_stop(test, IpmEa01ControlQuarantined);
+		Assert(test->storage.version == 1 && !test->storage.sealed);
+		Assert(!ipm_storage_visible(&test->storage, test->storage.file, 2));
+		Assert(submit(test, 5, 9, true, 0, 0).phase == IpmEa01NotIssued);
+		return;
+	}
+
+	Assert(ipm_storage_publish(&test->storage));
+	Assert(submit(test, 5, 9, true, 0, 0).outcome == IpmEa01OutcomeSuccess);
+	Assert(test->storage.sealed && ipm_storage_visible(&test->storage, test->storage.file, 2));
+	Assert(submit(test, 6, 8, false, 0, 1024).phase == IpmEa01NotIssued);
+	Assert(test->calls == 1);
+	check_extent(run, true);
+}
+
+static void check_transfer(struct transfer *run) {
+	struct fixture *test = &run->test;
+	char message;
+	Assert(read(run->channel, &message, 1) == 1 && message == '1');
+	check_extent(run, false);
+	check_unpublished(test, 2);
+	Assert(!ipm_storage_publish(&test->storage));
+	if (run->stage == ClosedDuringWrite) expect_stop(test, IpmEa01ControlDraining);
+
+	Assert(send(run->channel, "2", 1, MSG_NOSIGNAL) == 1);
+	const ssize_t received = read(run->channel, &message, 1);
+	int status;
+	Assert(waitpid(run->worker, &status, 0) == run->worker && WIFEXITED(status) && !WEXITSTATUS(status));
+	check_extent(run, run->stage != Partial);
+	check_unpublished(test, 3);
+	Assert(!ipm_storage_publish(&test->storage));
+
+	/* 全量を読み戻せても、同期の通知がなければ版を確定しない。 */
+	if (received != 1 || message != 'D') {
+		Assert(received == 0 && run->stage != Confirmed && run->stage != ClosedDuringWrite);
+		Assert(submit(test, 4, 8, false, 0, 1024).phase == IpmEa01NotIssued);
+		Assert(test->calls == 1 && test->storage.phase == IpmStorageWriting);
+		return;
+	}
+
+	after_sync(run);
+}
+
+static void seal_during_transfer(enum write_stage stage) {
+	FILE *file = tmpfile();
+	Assert(file != NULL);
+	if (!file) return;
+
+	struct transfer run = {.fd = fileno(file), .channel = -1, .stage = stage};
+	setup(&run.test);
+	run.test.storage.context = &run;
+	run.test.storage.handoff = start_transfer;
+	memset(run.test.input, 0x37, IpmStorageBlock);
+	memset(run.test.input + IpmStorageBlock, 0x49, IpmStorageBlock);
+
+	uint8_t original[4 * IpmStorageBlock];
+	memset(original, 0xa5, sizeof(original));
+	Assert(pwrite(run.fd, original, sizeof(original), 19 * IpmStorageBlock) == (ssize_t)sizeof(original));
+	Assert(fsync(run.fd) == 0);
+	Assert(submit(&run.test, 1, 8, false, 0, 1024).phase == IpmEa01IssuedUnknown);
+	Assert(run.worker > 0);
+	if (run.worker > 0) check_transfer(&run);
+	if (run.channel >= 0) Assert(close(run.channel) == 0);
+	Assert(fclose(file) == 0);
+}
+
+static void interrupted_media_write(void) {
+	seal_during_transfer(Partial);
+	seal_during_transfer(BeforeSync);
+	seal_during_transfer(LostReceipt);
+}
+
+static void closed_media_write(void) {
+	seal_during_transfer(ClosedDuringWrite);
+}
+
+static void confirmed_media_write(void) {
+	seal_during_transfer(Confirmed);
+}
+
 static void seal_after_file_sync(void) {
 	FILE *file = tmpfile();
 	Assert(file != NULL);
@@ -435,6 +630,9 @@ static void seal_after_file_sync(void) {
 
 int main(void) {
 #ifdef IPM_TEST_POSIX
+	RunTest(interrupted_media_write);
+	RunTest(closed_media_write);
+	RunTest(confirmed_media_write);
 	RunTest(seal_after_file_sync);
 #endif
 	RunTest(lost_writes_survive_repeated_exhaustion);
@@ -442,6 +640,7 @@ int main(void) {
 	RunTest(seal_requires_unchanged_registration);
 	RunTest(deadline_before_publication);
 	RunTest(lost_write_needs_exact_evidence);
+	RunTest(input_must_stay_bound_until_handoff);
 	RunTest(changed_registration_blocks_publication);
 	RunTest(incomplete_write_is_quarantined);
 	RunTest(another_scope_cannot_borrow_the_record);

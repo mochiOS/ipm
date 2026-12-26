@@ -102,7 +102,11 @@ static ipm_ea01_result_t write_extent(ipm_storage_t *storage, const ipm_ea01_sub
 	ticket.first_block = storage->first_block + offset / IpmStorageBlock;
 	ticket.blocks = size / IpmStorageBlock;
 	memcpy(storage->snapshot, storage->input.data, (size_t)size);
-	if (!permitted(storage, IpmStorageWrite, submit, &ticket)) return denied;
+
+	/* 認可が終わるまで、写しの元の世代と内容版を固定する。発行後は ticket で照合する。 */
+	if (!permitted(storage, IpmStorageWrite, submit, &ticket) || storage->phase != IpmStorageReady ||
+	    !same_ref(storage->buffer, ticket.buffer) || storage->input_version != ticket.input_version)
+		return denied;
 
 	storage->request = *submit;
 	storage->ticket = ticket;
