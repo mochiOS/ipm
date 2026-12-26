@@ -96,14 +96,23 @@ static bool read_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uin
 		if (count++ == position) match = edge;
 	}
 
-	stack[*depth - 1] = IpmLookupOk;
+	/* 一致しない辺も走査済み。空集合と範囲外でも依存と課金を残す。 */
+	selected.reads |= (UINT32_C(1) << state->count) - 1;
+	if (action == BootEdgeAt && !match) {
+		ipm_observation_fail(&selected, IpmLookupOutOfRange);
+		goto fail;
+	}
+
 	if (action == BootEdgeCount) {
+		stack[*depth - 1] = IpmLookupOk;
 		stack[(*depth)++] = count;
 	} else {
-		if (!match) goto fail;
 		const uint64_t a = resolve_endpoint(&selected, match->links[0], pair.source);
+		if (!a) goto fail;
 		const uint64_t b = resolve_endpoint(&selected, match->links[1], pair.target);
-		if (!a || !b) goto fail;
+		if (!b) goto fail;
+
+		stack[*depth - 1] = IpmLookupOk;
 		const uint64_t base = prior * IpmInvariantCapacity;
 		stack[(*depth)++] = base + (uint64_t)(match - state->facts) + 1;
 		stack[(*depth)++] = base + a;
@@ -112,15 +121,19 @@ static bool read_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uin
 	}
 
 	view->remaining = selected.remaining;
-	view->reads = selected.reads | ((UINT32_C(1) << state->count) - 1);
+	view->reads = selected.reads;
 	return true;
 
 fail:
-	view->fault = selected.fault;
+	view->remaining = selected.remaining;
+	view->reads = selected.reads;
+	ipm_observation_fail(view, selected.fault ? selected.fault : IpmLookupInvalid);
 	return false;
 }
 
 bool ipm_boot_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
+	if (view->fault) return false;
+
 	/* 絞り込み結果の有無にかかわらず、全件走査の上限を先に差し引く。 */
 	const uint32_t limit = 1 + 5 * IpmInvariantCapacity;
 	if (view->remaining < limit) {

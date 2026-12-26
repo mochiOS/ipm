@@ -770,7 +770,7 @@ static ipm_boot_result_t stage_boot_modules(const uint8_t *image, size_t size,
 	rules->resource_count = 0;
 	rules->count = 0;
 	rules->code.count = 0;
-	if (!initial || !initial->rule || initial->count > IpmInvariantCapacity) return IpmBootPolicy;
+	if (!ipm_projection_ordered(initial)) return IpmBootPolicy;
 
 	ipm_boot_set_t set;
 	const ipm_boot_result_t result = ipm_link_boot_modules(image, size, &set);
@@ -841,12 +841,26 @@ static uint32_t changed_types(const ipm_certificates_t *initial, const ipm_certi
 	return changed;
 }
 
+/* 遷移検査で順序を確認済みの候補は、依存する型の照合に直接進める。 */
+static ipm_policy_result_t recheck_ordered(const ipm_boot_rules_t *rules, const ipm_certificates_t *candidate) {
+	if (!rules || !rules->count || rules->count > MaxBootRules) return IpmPolicyInvalid;
+
+	const uint32_t changed = changed_types(&rules->initial, candidate);
+	if (!changed) return IpmPolicyPass;
+	for (size_t i = 0; i < rules->count; i++) {
+		if (!(rules->reads[i] & changed)) continue;
+		const ipm_policy_result_t result = ipm_boot_evaluate(rules->rules[i], InitialFuel, candidate);
+		if (result != IpmPolicyPass) return result;
+	}
+	return IpmPolicyPass;
+}
+
 /* 証明済みの識別子順で照合する。追加と削除で位置が変わっても同じ世代の型は固定する。 */
 static bool compatible_instances(const ipm_certificates_t *before, const ipm_certificates_t *candidate) {
 	size_t old = 0;
 	for (size_t i = 0; i < candidate->count; i++) {
 		const ipm_fact_t *next = &candidate->facts[i];
-		if (!next->ref.id || !next->ref.generation ||
+		if (!next->ref.id || !next->ref.generation || !next->kind ||
 		    (i && candidate->facts[i - 1].ref.id >= next->ref.id)) return false;
 
 		while (old < before->count && before->facts[old].ref.id < next->ref.id) old++;
@@ -866,8 +880,8 @@ static bool compatible_instances(const ipm_certificates_t *before, const ipm_cer
 static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 					    const ipm_certificates_t *before,
 					    const ipm_certificates_t *candidate, bool delegated) {
-	if (!rules || !before || !candidate || !before->rule || !candidate->rule ||
-	    before->count > IpmInvariantCapacity || candidate->count > IpmInvariantCapacity ||
+	if (!rules || !ipm_projection_ordered(before) || !candidate || !candidate->rule ||
+	    candidate->count > IpmInvariantCapacity ||
 	    rules->resource_count > MaxBootRules) return IpmPolicyInvalid;
 	if (before != candidate && !compatible_instances(before, candidate))
 		return IpmPolicyInvalid;
@@ -894,7 +908,7 @@ ipm_policy_result_t ipm_boot_check_request(const ipm_boot_rules_t *rules,
 					   const ipm_certificates_t *before,
 					   const ipm_certificates_t *candidate, bool delegated) {
 	const ipm_policy_result_t result = check_transition(rules, before, candidate, delegated);
-	return result == IpmPolicyPass ? ipm_boot_recheck(rules, candidate) : result;
+	return result == IpmPolicyPass ? recheck_ordered(rules, candidate) : result;
 }
 
 /* 全利用範囲が停止済みの修復専用。偽の規則も証票化せず、後続の評価障害を見落とさない。 */
@@ -961,15 +975,7 @@ ipm_policy_result_t ipm_boot_check_resume(const ipm_boot_rules_t *rules,
 
 ipm_policy_result_t ipm_boot_recheck(const ipm_boot_rules_t *rules,
 				     const ipm_certificates_t *candidate) {
-	if (!rules || !rules->count || rules->count > MaxBootRules ||
-	    !candidate || candidate->count > IpmInvariantCapacity) return IpmPolicyInvalid;
+	if (!ipm_projection_ordered(candidate)) return IpmPolicyInvalid;
 
-	const uint32_t changed = changed_types(&rules->initial, candidate);
-	if (!changed) return IpmPolicyPass;
-	for (size_t i = 0; i < rules->count; i++) {
-		if (!(rules->reads[i] & changed)) continue;
-		const ipm_policy_result_t result = ipm_boot_evaluate(rules->rules[i], InitialFuel, candidate);
-		if (result != IpmPolicyPass) return result;
-	}
-	return IpmPolicyPass;
+	return recheck_ordered(rules, candidate);
 }

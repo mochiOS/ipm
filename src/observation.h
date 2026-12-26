@@ -25,6 +25,9 @@ static inline ipm_lookup_status_t ipm_observation_fail(ipm_observation_t *view, 
 	return view->fault;
 }
 
+/* 依存ビットの前提となる識別子の昇順と参照の有効性を確認する。 */
+bool ipm_projection_ordered(const ipm_certificates_t *state);
+
 /* 再開候補に限り、全件を検査しながら依存索引と評価コストを作り直す。 */
 bool ipm_rebuild_certificates(const ipm_certificates_t *state, ipm_invariant_t rule,
 			      ipm_certificates_t *out);

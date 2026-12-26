@@ -142,9 +142,8 @@ static bool check_unit(const ipm_certificates_t *state, size_t index, uint32_t *
 	return true;
 }
 
-static bool review_units(const ipm_certificates_t *state, ipm_invariant_t rule, ipm_certificates_t *out) {
-	if (!state || !rule || state->rule != rule || state->count > IpmInvariantCapacity)
-		return false;
+bool ipm_projection_ordered(const ipm_certificates_t *state) {
+	if (!state || !state->rule || state->count > IpmInvariantCapacity) return false;
 
 	/* 規則から他の要素を列挙できるため、先に全体の順序と参照を確かめる。 */
 	for (size_t i = 0; i < state->count; i++) {
@@ -152,6 +151,12 @@ static bool review_units(const ipm_certificates_t *state, ipm_invariant_t rule, 
 		if (!valid_ref(fact->ref) || !fact->kind || (i && state->facts[i - 1].ref.id >= fact->ref.id))
 			return false;
 	}
+
+	return true;
+}
+
+static bool review_units(const ipm_certificates_t *state, ipm_invariant_t rule, ipm_certificates_t *out) {
+	if (!ipm_projection_ordered(state) || state->rule != rule) return false;
 
 	uint32_t fuel = DefaultFuel;
 	for (size_t i = 0; i < state->count; i++) {

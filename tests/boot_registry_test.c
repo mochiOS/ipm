@@ -757,7 +757,70 @@ static void reference_fields(void) {
 	Assert(store.version == 5 && store.current.count == 2 && store.retired == (watch | next));
 }
 
+/* 旧状態と候補の一方だけに辺を置き、参照の出所も検査する。 */
+static ipm_observation_t edge_view(const ipm_certificates_t *state, bool prior, uint32_t fuel) {
+	static const ipm_certificates_t empty = {0};
+	return (ipm_observation_t){
+		.before = prior ? state : &empty,
+		.candidate = prior ? &empty : state,
+		.remaining = fuel};
+}
+
+static void filtered_position(const ipm_certificates_t *state, bool prior, uint32_t filter, uint32_t scan) {
+	const uint64_t base = prior ? IpmInvariantCapacity : 0;
+	const ipm_instruction_t at = {
+		.arg = BootEdgeAt, .source = IpmEdge, .operand.endpoints = {IpmLogical, IpmLogical}};
+	for (uint64_t i = 0; i < 2; i++) {
+		ipm_observation_t view = edge_view(state, prior, filter + 2 * scan);
+		uint64_t stack[5] = {prior, base + 1, base + 2, i};
+		size_t depth = 4;
+		Assert(ipm_boot_edge(&at, &view, stack, &depth));
+		Assert(!view.remaining && !view.fault && view.reads == 31);
+		Assert(depth == 5 && stack[0] == IpmLookupOk && stack[1] == base + 3 + 2 * i);
+		Assert(stack[2] == base + 1 && stack[3] == base + 2 && stack[4] == 7 + 4 * i);
+	}
+
+	/* 最後の端点の照合に1単位足りない場合、途中までの結果は返さない。 */
+	ipm_observation_t view = edge_view(state, prior, filter + 2 * scan - 1);
+	uint64_t stack[5] = {prior, base + 1, base + 2, 1};
+	size_t depth = 4;
+	Assert(!ipm_boot_edge(&at, &view, stack, &depth));
+	Assert(view.fault == IpmLookupLimitExceeded && view.remaining == scan - 1 && view.reads == 31);
+	Assert(depth == 1 && stack[0] == prior);
+}
+
+/* 端点の組で絞った集合でも、件数と列挙位置は同じ状態を参照する。 */
+static void filtered_edges(const ipm_certificates_t *state, bool prior, bool reversed) {
+	const uint64_t base = prior ? IpmInvariantCapacity : 0;
+	const uint64_t left = base + (reversed ? 2 : 1), right = base + (reversed ? 1 : 2);
+	const uint32_t scan = 1 + 3 * (uint32_t)state->count;
+	const uint32_t filter = 1 + 5 * IpmInvariantCapacity + 2 * scan;
+	ipm_instruction_t ins = {
+		.arg = BootEdgeCount, .source = IpmEdge, .operand.endpoints = {IpmLogical, IpmLogical}};
+	ipm_observation_t view = edge_view(state, prior, filter);
+	uint64_t stack[5] = {prior, left, right};
+	size_t depth = 3;
+	Assert(ipm_boot_edge(&ins, &view, stack, &depth));
+	Assert(depth == 2 && stack[0] == IpmLookupOk && stack[1] == (reversed ? 0u : 2u));
+	Assert(!view.remaining && !view.fault && view.reads == 31);
+
+	ins.arg = BootEdgeAt;
+	uint64_t missing[5] = {prior, left, right, stack[1]};
+	view = edge_view(state, prior, filter);
+	depth = 4;
+	Assert(!ipm_boot_edge(&ins, &view, missing, &depth));
+	Assert(view.fault == IpmLookupOutOfRange && !view.remaining && view.reads == 31);
+	Assert(depth == 1 && missing[0] == prior);
+
+	if (!reversed) filtered_position(state, prior, filter, scan);
+}
+
 static void check_relation_order(const ipm_certificates_t *sorted, uint32_t *cost) {
+	filtered_edges(sorted, false, false);
+	filtered_edges(sorted, false, true);
+	filtered_edges(sorted, true, false);
+	filtered_edges(sorted, true, true);
+
 	ipm_observation_t order = {.candidate = sorted, .remaining = InitialFuel};
 	const ipm_fact_t *first = ipm_enumerate(&order, IpmEdge, 0);
 	const ipm_fact_t *second = ipm_enumerate(&order, IpmEdge, 1);
@@ -783,6 +846,22 @@ static void check_relation_cache(const ipm_fact_t *facts, ipm_certificates_t *ca
 	}
 	check_relation_order(&full, cost);
 	check_relation_order(cached, cost);
+	Assert(ipm_boot_recheck(&rules, cached) == IpmPolicyPass);
+
+	/* 先頭の辺だけを拒否値にし、直前の許可を再利用しないことを確かめる。 */
+	ipm_fact_t changed[5];
+	memcpy(changed, facts, sizeof(changed));
+	for (size_t i = 0; i < 5; i++) {
+		if (changed[i].ref.id == 96) changed[i].state = 11;
+	}
+
+	ipm_certificates_t rejected = {0};
+	Assert(ipm_certify(&rejected, changed, 5, active));
+	Assert(ipm_certify(cached, changed, 5, active));
+	Assert(ipm_boot_evaluate(rules.rules[1], *cost, &rejected) == IpmPolicyReject);
+	Assert(ipm_boot_evaluate(rules.rules[1], *cost, cached) == IpmPolicyReject);
+	Assert(ipm_boot_recheck(&rules, cached) == IpmPolicyReject);
+	Assert(ipm_same_projection(&rejected, cached));
 }
 
 /* オブジェクトと辺を混在させ、前の並びで作った証票を再利用する。 */
@@ -810,12 +889,26 @@ static void relation_order(void) {
 		{.ref = {96, 1}, .kind = IpmEdge, .state = 7, .links = {{32, 1}, {95, 1}}},
 		{.ref = {97, 1}, .kind = IpmEdge + 1, .state = 12, .links = {{95, 1}, {32, 1}}},
 		{.ref = {98, 1}, .kind = IpmEdge, .state = 11, .links = {{32, 1}, {95, 1}}}};
-	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+
+	ipm_certificates_t graph = {0};
+	Assert(ipm_certify(&graph, facts, 5, active));
+	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootOk);
 	Assert(rules.count == 3 && rules.reads[1] == (1u << IpmEdge));
 
 	ipm_certificates_t cached = {0};
 	uint32_t cost = 0;
 	Assert(permute_relations(facts, 0, &cached, &cost) == 120);
+
+	/* 証票作成後に並びが変わると、依存ビットが別の要素を指してしまう。 */
+	const ipm_fact_t first = graph.facts[0];
+	graph.facts[0] = graph.facts[1];
+	graph.facts[1] = first;
+	Assert(ipm_boot_check_candidate(&rules, &graph, &graph) == IpmPolicyInvalid);
+	Assert(ipm_boot_check_candidate(&rules, &graph, &rules.initial) == IpmPolicyInvalid);
+	Assert(ipm_boot_check_candidate(&rules, &rules.initial, &graph) == IpmPolicyInvalid);
+	Assert(ipm_boot_recheck(&rules, &graph) == IpmPolicyInvalid);
+	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootPolicy);
+	Assert(!rules.count && !rules.query_count);
 }
 
 /* 最後の型と最上位の権限ビットを、発行・不変条件・照会で通して検査する。 */
