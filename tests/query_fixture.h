@@ -5,15 +5,26 @@
 
 #include "query.h"
 
-
 /* 試験用の保護対象。公開版を固定した直後に非公開版へ置き換える。 */
 static ipm_query_value_t sample = {{2, 1}, 1, 3, {0x82, 1, 2}, {0}};
 static ipm_query_grant_t reservation;
 static bool closed;
+static unsigned samples;
+
+static ipm_query_resolution_t resolve_sample(void *context, const ipm_query_grant_t *slot,
+					      ipm_query_value_t *out) {
+	(void)context;
+	if (slot->value.target.id != 5 || slot->request.serial != 6 || ++samples > 2) finish(53);
+	if (samples == 1) return IpmQueryWaiting;
+	*out = (ipm_query_value_t){{5, 1}, 1, 1, {7}, {1, 1}};
+	return IpmQueryReady;
+}
+
 
 static ipm_ea01_reason_t read_sample(void *context, const ipm_ea01_submit_t *request, ipm_query_value_t *out) {
 	(void)context;
 	static const char name[] = "::ea::sample";
+	static const char future[] = "::ea::future";
 	static const char stream[] = "::ea::stream";
 	if (request->version != 1 || request->arguments.len != 1 || request->arguments.data[0] != 0x80)
 		return IpmEa01ReasonInvalid;
@@ -21,6 +32,9 @@ static ipm_ea01_reason_t read_sample(void *context, const ipm_ea01_submit_t *req
 	if (request->operation.len == sizeof(name) - 1 &&
 	    !memcmp(request->operation.data, name, sizeof(name) - 1))
 		*out = sample;
+	else if (request->operation.len == sizeof(future) - 1 &&
+		 !memcmp(request->operation.data, future, sizeof(future) - 1))
+		*out = (ipm_query_value_t){{5, 1}, 1, 0, {0}, {1, 1}};
 	else if (request->operation.len == sizeof(stream) - 1 &&
 		 !memcmp(request->operation.data, stream, sizeof(stream) - 1))
 		*out = (ipm_query_value_t){{3, 1}, 1, 9, {0x82, 1, 5, 0x82, 2, 6, 0x82, 3, 7}, {0}};
@@ -68,7 +82,7 @@ static ipm_ea01_control_phase_t observe_sample(void *context, ipm_ea01_ref_t tar
 }
 
 static void configure_sample(ipm_ea01_scope_config_t *config) {
-	static const ipm_query_t query = {&reservation, 1, 9, 3, read_sample, allow_sample, send_sample, NULL};
+	static const ipm_query_t query = {&reservation, 1, 9, 3, read_sample, allow_sample, send_sample, NULL, resolve_sample};
 	config->query = &query;
 	config->issue = NULL;
 	config->controls.records[0].target = (ipm_ea01_ref_t){8, 1};

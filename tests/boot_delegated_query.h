@@ -1,0 +1,173 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_BOOT_DELEGATED_QUERY_H
+#define IPM_BOOT_DELEGATED_QUERY_H
+
+struct document_read {
+	struct delegated_document doc;
+	ipm_clock_page_t clock;
+	ipm_query_grant_t response;
+	ipm_query_t query;
+	ipm_ea01_control_record_t control;
+	ipm_query_delivery_t delivery;
+	size_t sends;
+	bool deny_payload;
+	bool deny_accept;
+};
+
+static bool read_authority(void *context, const ipm_delegation_request_t *request,
+			   ipm_delegation_boundary_t boundary) {
+	struct document_read *test = context;
+	if (boundary == IpmDelegatePayload && test->deny_payload) return false;
+	return next_document_sample(&test->clock, request, boundary);
+}
+
+static bool allow_read(void *context, const ipm_query_grant_t *grant, ipm_query_boundary_t boundary) {
+	const struct document_read *test = context;
+	return grant->request.delegated && !(boundary == IpmQueryAccept && test->deny_accept);
+}
+
+static ipm_query_delivery_t receive_value(void *context, ipm_ea01_source_t source, ipm_cbor_span_t frame) {
+	struct document_read *test = context;
+	Assert(source.principal.id == 1 && source.reply_endpoint.id == 1);
+	Assert(frame.len == IpmFrameHeaderSize + 12 && frame.data[frame.len - 1] == 7);
+	test->sends++;
+	return test->delivery;
+}
+
+static bool close_read(void *context, ipm_ea01_ref_t target) {
+	(void)context;
+	return target.id == 16;
+}
+
+static ipm_ea01_control_phase_t observe_read(void *context, ipm_ea01_ref_t target) {
+	const struct document_read *test = context;
+	(void)target;
+	return test->response.uncertain ? IpmEa01ControlDraining : IpmEa01ControlStopped;
+}
+
+static bool bind_read(struct document_read *test) {
+	struct delegated_document *doc = &test->doc;
+	if (ipm_check_boot_modules(image, size, &initial, &rules) != IpmBootOk ||
+	    !bind_test_document(doc, &initial, &test->clock)) return false;
+
+	const ipm_fact_t item = {.ref = {32, 1}, .kind = IpmLogical, .state = 7};
+	if (!ipm_certify(&doc->store.current, &item, 1, active)) return false;
+	doc->store.version = 1;
+
+	test->query = (ipm_query_t){
+		.grants = &test->response, .count = 1, .byte_limit = 2, .chunk_limit = 1,
+		.authorize = allow_read, .deliver = receive_value};
+	test->control = (ipm_ea01_control_record_t){
+		.target = {16, 1}, .id = {17, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+	doc->grant.authorize = read_authority;
+	doc->grant.context = test;
+	doc->binding.operation = &rules.queries[2];
+	doc->binding.targets = 0;
+	doc->binding.query = &test->query;
+
+	ipm_ea01_scope_config_t config = doc->system.scope.config;
+	config.issue = NULL;
+	config.query = &test->query;
+	config.context = test;
+	config.controls = (ipm_ea01_controls_t){&test->control, 1, close_read, observe_read, test};
+	if (!ipm_ea01_bind(&doc->system.scope, &config)) return false;
+	return deliver_document(&doc->app, IpmEa01Delegate, delegate_read, sizeof(delegate_read)) == 4 &&
+	       doc->grant.reference_sent;
+}
+
+static uint8_t read_document(struct document_read *test) {
+	return deliver_document(&test->doc.system, IpmEa01Submit, delegated_read, sizeof(delegated_read));
+}
+
+static void delegated_query_binding(void) {
+	struct document_read test = {0};
+	if (!bind_read(&test)) {
+		Assert(false);
+		return;
+	}
+
+	ipm_ea01_scope_t other;
+	ipm_ea01_scope_config_t config = test.doc.system.scope.config;
+	config.query = NULL;
+	config.issue = no_direct_change;
+	Assert(!ipm_ea01_bind(&other, &config));
+	config = test.doc.system.scope.config;
+	config.scope = test.doc.grant.issuer_scope;
+	Assert(!ipm_ea01_bind(&other, &config));
+	config = test.doc.system.scope.config;
+	test.doc.binding.targets = logical_bit(32);
+	Assert(!ipm_ea01_bind(&other, &config));
+	test.doc.binding.targets = 0;
+	test.doc.binding.operation = &rules.queries[1];
+	Assert(!ipm_ea01_bind(&other, &config));
+	Assert(!test.doc.grant.consumed && !test.sends);
+}
+
+static void delegated_query_budget(void) {
+	struct document_read test = {0};
+	if (!bind_read(&test)) {
+		Assert(false);
+		return;
+	}
+
+	Assert(read_document(&test) == UINT8_MAX);
+	Assert(test.doc.grant.consumed && test.sends == 1 && !test.response.spent);
+	Assert(test.response.value.version == 1 && test.response.value.bytes[0] == 7);
+
+	const uint8_t status[] = {0x83, 0x82, 15, 1, 7, 0xf4};
+	Assert(deliver_document(&test.doc.system, IpmEa01Status, status, sizeof(status)) == 1);
+	Assert(test.sends == 1 && test.response.issued.bytes == 1);
+	Assert(read_document(&test) == UINT8_MAX);
+	Assert(read_document(&test) == 1);
+	Assert(test.sends == 2 && test.response.issued.bytes == 2 && test.response.spent);
+}
+
+static void delegated_query_cutoff(void) {
+	for (size_t i = 0; i < 7; i++) {
+		struct document_read test = {0};
+		if (!bind_read(&test)) {
+			Assert(false);
+			return;
+		}
+
+		test.deny_accept = i == 0;
+		test.deny_payload = i == 1;
+		read_document(&test);
+		Assert(test.doc.grant.consumed == (i != 0));
+		if (i == 2) test.doc.store.version++;
+		if (i == 3) test.clock.latest = 19;
+		if (i == 4) {
+			const uint8_t stop[] = {0x81, 0x82, 16, 1};
+			Assert(deliver_document(&test.doc.system, IpmEa01ControlStop, stop, sizeof(stop)) == 2);
+		}
+
+		if (i == 5) test.doc.grant.revoked = true;
+		if (i == 6) test.doc.system.scope.config.recipient.generation++;
+		test.deny_accept = test.deny_payload = false;
+		read_document(&test);
+		Assert(test.sends == (i < 2 ? 0u : 1u));
+		Assert(test.response.issued.deliveries == test.sends);
+		Assert(test.doc.grant.consumed == (i != 0));
+	}
+}
+
+static void delegated_query_lost_reply(void) {
+	struct document_read test = {.delivery = IpmQueryUncertain};
+	if (!bind_read(&test)) {
+		Assert(false);
+		return;
+	}
+
+	Assert(read_document(&test) == UINT8_MAX);
+	Assert(test.doc.grant.consumed && test.response.uncertain);
+	const uint8_t ack[] = {0x82, 0x82, 15, 1, 7};
+	Assert(deliver_document(&test.doc.system, IpmEa01Ack, ack, sizeof(ack)) == 3);
+	Assert(!test.doc.system.scope.retired_through && test.doc.system.record.serial == 7);
+	Assert(read_document(&test) == 1 && test.sends == 1 && test.response.issued.bytes == 1);
+}
+
+#endif

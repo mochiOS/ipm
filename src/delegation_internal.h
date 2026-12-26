@@ -8,7 +8,7 @@
 
 #include "delegation.h"
 
-bool ipm_delegation_bound(const ipm_delegation_t *grant, ipm_ea01_ref_t scope);
+bool ipm_delegation_bound(const ipm_ea01_scope_config_t *config);
 bool ipm_delegation_create(ipm_delegation_t *grant, ipm_ea01_source_t source,
 			    uint64_t serial, ipm_cbor_reader_t reader);
 bool ipm_delegation_matches(const ipm_delegation_t *grant, ipm_ea01_source_t source,

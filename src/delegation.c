@@ -11,8 +11,14 @@
 
 #include <string.h>
 
-bool ipm_delegation_bound(const ipm_delegation_t *grant, ipm_ea01_ref_t scope) {
-	return grant != NULL && valid_ref(grant->ref) && valid_ref(grant->issuer_scope) &&
+bool ipm_delegation_bound(const ipm_ea01_scope_config_t *config) {
+	const ipm_delegation_t *grant = config->delegation;
+	if (!grant) return false;
+	const ipm_ea01_ref_t scope = config->scope;
+	if (grant->logical && same_ref(scope, grant->agent_scope) &&
+	    grant->logical->query != config->query) return false;
+
+	return valid_ref(grant->ref) && valid_ref(grant->issuer_scope) &&
 	       valid_ref(grant->agent_scope) && !same_ref(grant->issuer_scope, grant->agent_scope) &&
 	       (same_ref(scope, grant->issuer_scope) || same_ref(scope, grant->agent_scope)) &&
 	       grant->epoch != 0 && grant->authorize && grant->storage && grant->capacity &&

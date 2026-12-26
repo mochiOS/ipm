@@ -19,6 +19,13 @@ static const uint8_t delegate_submit[] = {0x8a, DelegateBody, DelegateRef(18), D
 static const uint8_t delegate_self[] = {
 	0x8a, DelegateRef(15), 7, 0, DelegateOperation, DelegateRef(1), DelegateRef(16), 0xf6, DelegateArgs};
 
+#define QueryBody DelegateRef(15), 7, 1, 0x6f, ':', ':', 'i', 'p', 'm', ':', ':', 'O', 'p', 's', ':', ':', 's', 'e', 'e', 1, DelegateRef(3), DelegateRef(16)
+static const uint8_t delegate_read[] = {
+	0x89, DelegateRef(14), 2, DelegateRef(16), DelegateRef(1), DelegateRef(1),
+	0x89, QueryBody, DelegateArgs, 10, 20, 1};
+static const uint8_t delegated_read[] = {0x8a, QueryBody, DelegateRef(18), DelegateArgs};
+
+#undef QueryBody
 #undef DelegateArgs
 #undef DelegateBody
 #undef DelegateOperation

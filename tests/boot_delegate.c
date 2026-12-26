@@ -71,3 +71,24 @@ ea_policy_result_t ea_ipm_Ops_mode_query(
 		*value = 1u;
 	return Pass;
 }
+
+ea_policy_result_t ea_ipm_Ops_see_authorize(
+	const ea_context_t *ctx, const ea_ipm_Request_t *request)
+{
+	if (ea_context_mode(ctx) != EA_AUTH_DELEGATED || request->value != 5u)
+		return Reject;
+	return Pass;
+}
+
+ea_policy_result_t ea_ipm_Ops_see_query(
+	const ea_context_t *ctx, const ea_ipm_Request_t *request, uint64_t *value)
+{
+	ea_ipm_LogicalRef_t ref;
+	ea_ipm_Logical_t item = {0u};
+	if (ea_ipm_Logical_ref_at(ea_context_before(ctx), 0u, &ref) != Ok)
+		return Error;
+	if (ea_ipm_Logical_read(ea_context_before(ctx), ref, &item) != Ok)
+		return Error;
+	*value = item.state;
+	return Pass;
+}

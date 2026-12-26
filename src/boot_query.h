@@ -85,6 +85,7 @@ typedef struct ipm_logical_delegation {
 	struct ipm_clock *clock;
 	const ipm_boot_rules_t *rules;
 	const ipm_boot_query_t *operation;
+	const ipm_query_t *query;
 	const ipm_certificates_t *registry;
 	ipm_effect_store_t *store;
 	uint64_t targets;

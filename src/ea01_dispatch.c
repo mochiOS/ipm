@@ -132,7 +132,7 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 	    config->records == NULL || config->count == 0 ||
 	    config->envelopes == NULL || config->envelope_capacity < config->count ||
 	    (config->query ? !ipm_query_bound(config) : !config->issue) || !valid_controls(&config->controls) ||
-	    (config->delegation && !ipm_delegation_bound(config->delegation, config->scope)))
+	    (config->delegation && !ipm_delegation_bound(config)))
 		return false;
 
 	*scope = (ipm_ea01_scope_t){
@@ -363,7 +363,12 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 		if (!ipm_query_current(&scope->config, value, serial, source))
 			return no_result(reply, header.sequence);
 
-		const size_t length = operation_reply(reply, header.sequence, requested_scope, record, NULL);
+		if (want_payload && record->result.phase == IpmEa01InProgress)
+			ipm_query_materialize(&scope->config, index);
+
+		const size_t length = want_payload
+			? operation_reply(reply, header.sequence, requested_scope, record, NULL)
+			: minimal_status(reply, header.sequence, requested_scope, record);
 		if (want_payload && record->result.outcome == IpmEa01OutcomeSuccess &&
 		    ipm_query_send(&scope->config, value, reply, length)) return 0;
 
@@ -403,13 +408,15 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 	    header.kind != IpmEa01Ack && header.kind != IpmEa01Delegate)
 		return no_result(reply, header.sequence);
 
-	/* 本人と代理人は同じ委任を更新する。競合時は受付記録に触れず再照会に委ねる。 */
+	/* 委任は二つの受付先で、遅延結果は同一スコープ内で直列化する。停止は待たせない。 */
 	ipm_delegation_t *grant = scope->config.delegation;
-	if (!grant) return receive_operation(scope, source, header, reader, reply, capacity);
-	if (__atomic_test_and_set(&grant->receiving, __ATOMIC_ACQUIRE))
+	bool *busy = grant ? &grant->receiving : NULL;
+	if (scope->config.query && scope->config.query->resolve) busy = &scope->resolving;
+	if (!busy) return receive_operation(scope, source, header, reader, reply, capacity);
+	if (__atomic_test_and_set(busy, __ATOMIC_ACQUIRE))
 		return no_result(reply, header.sequence);
 
 	const size_t length = receive_operation(scope, source, header, reader, reply, capacity);
-	__atomic_clear(&grant->receiving, __ATOMIC_RELEASE);
+	__atomic_clear(busy, __ATOMIC_RELEASE);
 	return length;
 }

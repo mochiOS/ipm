@@ -35,6 +35,8 @@ typedef enum ipm_delegation_boundary {
 	IpmDelegateObserve,
 	IpmDelegateDisclose,
 	IpmDelegateIssue,
+	/* 委任参照の返却とは別に、代理人への照会本文の開示を許可する。 */
+	IpmDelegatePayload,
 } ipm_delegation_boundary_t;
 
 /* IPM が本人の記録に限定して設定する。委任自体の行使や参照の返却には使わない。 */

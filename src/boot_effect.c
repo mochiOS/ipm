@@ -1086,24 +1086,11 @@ ipm_policy_result_t ipm_boot_commit_effect(ipm_effect_store_t *store, ipm_effect
 	return commit_effect(store, candidate, NULL, NULL);
 }
 
-bool ipm_boot_delegable(const ipm_logical_delegation_t *binding, const ipm_ea01_submit_t *request) {
-	if (!binding || !binding->store || !binding->targets || !request || !request->delegated)
-		return false;
-
-	const ipm_boot_query_t *entry = ipm_boot_lookup(binding->rules, request);
-	if (!entry || entry != binding->operation || entry->modes != BootDelegated ||
-	    !entry->effect || entry->writes != (1u << IpmLogical) ||
-	    !ipm_same_projection(binding->registry, &binding->rules->initial)) return false;
-
-	ipm_boot_value_t args = {0};
-	return ipm_boot_arguments(binding->rules, entry, request, &args);
-}
-
 void ipm_boot_delegate_effect(ipm_delegation_t *grant, const ipm_ea01_submit_t *request,
 			      ipm_ea01_record_t *record) {
 	const ipm_logical_delegation_t *binding = grant->logical;
 	record->result = (ipm_ea01_result_t){IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
-	if (!__atomic_load_n(&grant->receiving, __ATOMIC_RELAXED) || grant->consumed ||
+	if (binding->query || !__atomic_load_n(&grant->receiving, __ATOMIC_RELAXED) || grant->consumed ||
 	    grant->revoked || grant->clock_failed || !record->delegated ||
 	    record->serial != request->serial || !ipm_boot_delegable(binding, request)) return;
 

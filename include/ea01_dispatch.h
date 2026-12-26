@@ -138,6 +138,7 @@ typedef struct ipm_ea01_scope {
 	size_t envelope_stride;
 	uint64_t retired_through;
 	bool query_closed;
+	bool resolving;
 } ipm_ea01_scope_t;
 
 /* One serialized receiver owns the protected record and envelope buffers. */

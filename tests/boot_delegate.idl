@@ -8,7 +8,6 @@ module ipm {
     @ea::reference("::ipm::Logical")
     struct LogicalRef { ea::ObjectRef value; };
 
-
     struct Request { uint64 value; };
 
     interface Ops {
@@ -32,5 +31,11 @@ module ipm {
         @ea::modes(mask = 3)
         @ea::return_budget(deliveries = 1, bytes = 1)
         uint64 mode(in Request request);
+
+        @ea::query
+        @ea::modes(mask = 2)
+        @ea::reads("::ipm::Logical")
+        @ea::return_budget(deliveries = 2, bytes = 2)
+        uint64 see(in Request request);
     };
 };

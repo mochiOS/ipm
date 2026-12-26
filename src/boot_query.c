@@ -21,6 +21,23 @@ const ipm_boot_query_t *ipm_boot_lookup(const ipm_boot_rules_t *rules, const ipm
 	return NULL;
 }
 
+/* 委任対象は操作表の一項目に固定する。照会には状態変更の対象を割り当てない。 */
+bool ipm_boot_delegable(const ipm_logical_delegation_t *binding, const ipm_ea01_submit_t *request) {
+	if (!binding || !binding->store || !request || !request->delegated) return false;
+
+	const ipm_boot_query_t *entry = ipm_boot_lookup(binding->rules, request);
+	if (!entry || entry != binding->operation || entry->modes != BootDelegated ||
+	    !ipm_same_projection(binding->registry, &binding->rules->initial)) return false;
+
+	if (binding->query) {
+		if (entry->effect || binding->targets) return false;
+	} else if (!entry->effect || !binding->targets || entry->writes != (1u << IpmLogical))
+		return false;
+
+	ipm_boot_value_t args = {0};
+	return ipm_boot_arguments(binding->rules, entry, request, &args);
+}
+
 /* レコードの境界は CBOR の配列で検査し、VM には宣言順の値だけを渡す。 */
 static bool read_value(const ipm_boot_rules_t *rules, uint8_t type, ipm_cbor_reader_t *reader,
 		       ipm_boot_value_t *args, unsigned depth) {

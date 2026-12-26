@@ -892,6 +892,29 @@ static void test_submit(void) {
 #endif
 }
 #elif defined(IPM_TEST_QUERY)
+#if IPM_MBOOT_DOMAIN == 1
+static void test_pending_query(void) {
+	const uint8_t submit[] = {
+		0x8a, 0x82, 11, 1, 6, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 'f', 'u', 't', 'u', 'r', 'e',
+		1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1, 0x80};
+	const uint8_t pending[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 1, 0, 0, 0xf6};
+	const uint8_t value[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 2, 1, 0, 7};
+	const uint8_t spent[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 2, 1, 0, 0xf6};
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 6, 0xf4};
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, 6};
+	const uint8_t busy[] = {0x83, 0, 3, 1};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+
+	request(IpmEa01Submit, 71, submit, sizeof(submit), pending, sizeof(pending));
+	request(IpmEa01Status, 72, status, sizeof(status), pending, sizeof(pending));
+	request(IpmEa01Ack, 73, ack, sizeof(ack), busy, sizeof(busy));
+	request(IpmEa01Submit, 74, submit, sizeof(submit), value, sizeof(value));
+	request(IpmEa01Submit, 75, submit, sizeof(submit), spent, sizeof(spent));
+	request(IpmEa01Ack, 76, ack, sizeof(ack), retired, sizeof(retired));
+	report("EA01 QUERY: pending result materialized once\n");
+}
+#endif
+
 static void test_submit(void) {
 	uint8_t submit[] = {
 		0x8a, 0x82, 11, 1, 7, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 's', 'a', 'm', 'p', 'l', 'e',
@@ -907,6 +930,7 @@ static void test_submit(void) {
 	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
 
 	mark_window(PrivateWitness);
+	test_pending_query();
 	request(IpmEa01Submit, 1, submit, sizeof(submit), first, sizeof(first));
 	request(IpmEa01Submit, 2, submit, sizeof(submit), empty, sizeof(empty));
 	request(IpmEa01Status, 3, status, sizeof(status), empty, sizeof(empty));

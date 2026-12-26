@@ -5,6 +5,8 @@
 
 #include "query_internal.h"
 #include "clock_page.h"
+#include "boot_query.h"
+#include "delegation_internal.h"
 #include "ea01.h"
 #include "ipm_endian.h"
 #include "ea01_ref.h"
@@ -14,13 +16,21 @@
 
 bool ipm_query_bound(const ipm_ea01_scope_config_t *config) {
 	const ipm_query_t *query = config->query;
+	const ipm_delegation_t *delegation = config->delegation;
+	if (delegation) {
+		const ipm_logical_delegation_t *binding = delegation->logical;
+		if (query->resolve || !binding || binding->query != query || !binding->operation || binding->operation->effect ||
+		    binding->operation->modes != BootDelegated || binding->targets || query->snapshot ||
+		    !same_ref(config->scope, delegation->agent_scope)) return false;
+	} else if (!query->snapshot) return false;
+
 	/* この構成では一つの停止対象がスコープ内の全開示を管理する。 */
-	return !config->issue && !config->delegation && config->controls.count == 1 &&
+	return !config->issue && config->controls.count == 1 &&
 	       query->grants &&
 	       query->count == config->count && query->byte_limit &&
 	       query->byte_limit <= IpmQueryMaxBytes &&
 	       query->chunk_limit && query->chunk_limit <= query->byte_limit &&
-	       query->snapshot && query->authorize && query->deliver;
+	       query->authorize && query->deliver;
 }
 
 void ipm_query_cancel(ipm_query_grant_t *grant) {
@@ -59,6 +69,53 @@ static void confirm_unit(ipm_query_grant_t *grant) {
 	grant->end = reader.offset;
 }
 
+static ipm_ea01_reason_t snapshot_value(const ipm_ea01_scope_config_t *config,
+					const ipm_ea01_submit_t *request, ipm_query_value_t *value) {
+	const ipm_delegation_t *delegation = config->delegation;
+	if (!delegation) return config->query->snapshot(config->context, request, value);
+
+	const ipm_logical_delegation_t *binding = delegation->logical;
+	const ipm_ea01_control_record_t *control = config->controls.records;
+	if (delegation->consumed || delegation->revoked || delegation->clock_failed || control->closed ||
+	    !same_ref(control->target, request->authority) || !ipm_boot_delegable(binding, request))
+		return IpmEa01ReasonDenied;
+
+	ipm_effect_store_t snapshot;
+	if (!ipm_boot_snapshot(binding->store, &snapshot)) return IpmEa01ReasonEvaluationLimit;
+	value->target = control->target;
+	value->version = snapshot.version;
+	return ipm_boot_query_read(binding->rules, &snapshot.current, request, value);
+}
+
+/* 受理後は固定済みの値だけを返す。権限の再検査で本文を再生成しない。 */
+static bool delegated_value(const ipm_ea01_scope_config_t *config, const ipm_query_grant_t *grant,
+			    ipm_delegation_boundary_t boundary) {
+	ipm_delegation_t *delegation = config->delegation;
+	if (!delegation) return true;
+
+	const ipm_logical_delegation_t *binding = delegation->logical;
+	const ipm_ea01_control_record_t *control = config->controls.records;
+	if (delegation->consumed != (boundary == IpmDelegatePayload) ||
+	    !same_ref(control->target, grant->value.target) ||
+	    !same_ref(grant->source.principal, delegation->request.agent) ||
+	    !same_ref(grant->source.reply_endpoint, delegation->request.recipient)) return false;
+
+	if (boundary == IpmDelegatePayload) {
+		ipm_effect_store_t snapshot;
+		if (!ipm_boot_snapshot(binding->store, &snapshot) || snapshot.version != grant->value.version ||
+		    !ipm_boot_query_permits(binding->rules, &snapshot.current, &grant->request)) return false;
+	}
+
+	return ipm_delegation_permits(delegation, boundary) && !control->closed && !grant->cancelled &&
+	       ipm_same_projection(binding->registry, &binding->rules->initial) &&
+	       ipm_boot_query_current(binding->store, grant->value.version);
+}
+
+static bool valid_reservation(const ipm_query_value_t *value) {
+	return valid_ref(value->target) && value->version && !value->size &&
+	       value->budget.deliveries && value->budget.bytes;
+}
+
 ipm_ea01_result_t ipm_query_accept(const ipm_ea01_scope_config_t *config, size_t index,
 				  const ipm_ea01_submit_t *submit) {
 	const ipm_query_t *query = config->query;
@@ -66,11 +123,14 @@ ipm_ea01_result_t ipm_query_accept(const ipm_ea01_scope_config_t *config, size_t
 	*grant = (ipm_query_grant_t){
 		.scope = config->scope, .source = {config->owner, config->recipient}, .request = *submit};
 
-	ipm_ea01_reason_t reason = query->snapshot(config->context, submit, &grant->value);
+	ipm_ea01_reason_t reason = snapshot_value(config, submit, &grant->value);
 	if ((unsigned)reason > IpmEa01ReasonUnsupported) reason = IpmEa01ReasonEvaluationError;
-	if (!reason && !validate_units(grant, query)) reason = IpmEa01ReasonEvaluationError;
+	const bool pending = query->resolve && !grant->value.size;
+	if (!reason && !(pending ? valid_reservation(&grant->value) : validate_units(grant, query)))
+		reason = IpmEa01ReasonEvaluationError;
 	if (!reason && (!query->authorize(config->context, grant, IpmQueryAccept) ||
-	                grant->cancelled || !ipm_time_permits(query->limit)))
+	                grant->cancelled || !ipm_time_permits(query->limit) ||
+	                !delegated_value(config, grant, IpmDelegateUse)))
 		reason = IpmEa01ReasonDenied;
 
 	if (reason) {
@@ -79,7 +139,43 @@ ipm_ea01_result_t ipm_query_accept(const ipm_ea01_scope_config_t *config, size_t
 		ipm_query_cancel(grant);
 		return (ipm_ea01_result_t){IpmEa01NotIssued, IpmEa01OutcomeFailure, reason};
 	}
+	if (pending)
+		return (ipm_ea01_result_t){IpmEa01InProgress, IpmEa01OutcomeNone, IpmEa01ReasonNone};
+
+	/* 委任の受付枠を保持したまま、返却枠と受理記録を同時に確定する。 */
+	if (config->delegation) config->delegation->consumed = true;
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
+/* 返却枠はスコープの世代と通番で一意。結果の到着で宛先や予算を変更しない。 */
+static bool matches_reservation(const ipm_query_value_t *slot, const ipm_query_value_t *value) {
+	return same_ref(slot->target, value->target) && slot->version == value->version &&
+	       slot->budget.deliveries == value->budget.deliveries && slot->budget.bytes == value->budget.bytes;
+}
+
+void ipm_query_materialize(const ipm_ea01_scope_config_t *config, size_t index) {
+	const ipm_query_t *query = config->query;
+	ipm_ea01_record_t *record = &config->records[index];
+	ipm_query_grant_t *slot = &query->grants[index];
+	if (!query->resolve || record->result.phase != IpmEa01InProgress) return;
+
+	ipm_query_grant_t candidate = *slot;
+	candidate.value = (ipm_query_value_t){0};
+	ipm_query_resolution_t result = IpmQueryFailed;
+	if (!slot->cancelled && !config->controls.records[0].closed)
+		result = query->resolve(config->context, slot, &candidate.value);
+	if (result == IpmQueryWaiting && !slot->cancelled) return;
+
+	if (result == IpmQueryReady && matches_reservation(&slot->value, &candidate.value) &&
+	    validate_units(&candidate, query) && query->authorize(config->context, &candidate, IpmQueryMaterialize) &&
+	    !slot->cancelled && !config->controls.records[0].closed && ipm_time_permits(query->limit)) {
+		*slot = candidate;
+		record->result = (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+		return;
+	}
+
+	ipm_query_cancel(slot);
+	record->result = (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
 }
 
 bool ipm_query_current(const ipm_ea01_scope_config_t *config, const ipm_query_grant_t *grant,
@@ -120,7 +216,7 @@ bool ipm_query_send(const ipm_ea01_scope_config_t *config, ipm_query_grant_t *gr
 
 	const ipm_query_t *query = config->query;
 	if (!query->authorize(config->context, grant, IpmQueryDisclose) || grant->cancelled ||
-	    !ipm_time_permits(query->limit)) {
+	    !ipm_time_permits(query->limit) || !delegated_value(config, grant, IpmDelegatePayload)) {
 		ipm_query_cancel(grant);
 		return false;
 	}

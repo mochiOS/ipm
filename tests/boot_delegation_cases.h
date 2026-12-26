@@ -10,7 +10,7 @@
 #include "boot_delegation_wire.h"
 
 static void authenticated_mode(void) {
-	if (ipm_check_boot_modules(image, size, &initial, &rules) != IpmBootOk || rules.query_count != 2) {
+	if (ipm_check_boot_modules(image, size, &initial, &rules) != IpmBootOk || rules.query_count != 3) {
 		Assert(false);
 		return;
 	}
@@ -62,6 +62,7 @@ static uint8_t deliver_document(struct delegation_peer *peer, uint16_t kind,
 	const ipm_ea01_source_t source = {peer->scope.config.owner, peer->scope.config.recipient};
 	const size_t n = ipm_ea01_receive(&peer->scope, source, frame, IpmFrameHeaderSize + length,
 					  reply, sizeof(reply));
+	if (!n) return UINT8_MAX;
 	ipm_frame_header_t header;
 	Assert(ipm_decode_frame(IpmFrameEa01Reply, reply, n, &header) == IpmFrameOk);
 	return reply[IpmFrameHeaderSize + 2];

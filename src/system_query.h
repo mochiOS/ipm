@@ -156,7 +156,7 @@ static bool bind_system_queries(struct system_queries *queries, const ipm_memory
 	queries->control = (ipm_ea01_control_record_t){
 		.target = {BootQueryAuthority, BootOperationGeneration}, .id = {BootQueryControl, BootOperationGeneration}, .stopper = system_peer, .observer = system_peer};
 	queries->contract = (ipm_query_t){
-		&queries->grant, 1, IpmQueryMaxBytes, 1, read_system_query, allow_system_query, deliver_system_query, NULL};
+		&queries->grant, 1, IpmQueryMaxBytes, 1, read_system_query, allow_system_query, deliver_system_query, NULL, NULL};
 
 	const ipm_ea01_scope_config_t config = {
 		.scope = {BootQueryScope, BootOperationGeneration}, .owner = system_peer, .recipient = system_peer,

@@ -10,6 +10,9 @@
 #include "../src/wire_write.h"
 
 #include <string.h>
+#ifdef IPM_TEST_CONCURRENCY
+#include <pthread.h>
+#endif
 
 static const uint8_t submit[] = {
 	0x8a, 0x82, 11, 2, 7, 0, 0x67, ':', ':', 'e', 'a', ':', ':', 'f',
@@ -39,6 +42,13 @@ struct fixture {
 	bool drained;
 	ipm_clock_page_t *clock_page;
 	uint64_t disclosure_time;
+	ipm_query_value_t result;
+	unsigned polls;
+	unsigned materializations;
+	bool waiting;
+#ifdef IPM_TEST_CONCURRENCY
+	pthread_barrier_t *pause;
+#endif
 };
 
 static ipm_ea01_reason_t snapshot(void *context, const ipm_ea01_submit_t *request, ipm_query_value_t *out) {
@@ -63,6 +73,11 @@ static bool authorize(void *context, const ipm_query_grant_t *grant, ipm_query_b
 		test->current = (ipm_query_value_t){{9, 1}, 2, 3, {0x82, 3, 4}, {0}};
 		return true;
 	}
+	if (boundary == IpmQueryMaterialize) {
+		test->materializations++;
+		return !test->revoked;
+	}
+
 	Assert(grant->end <= grant->value.size);
 	if (!grant->value.budget.deliveries) Assert(grant->confirmed < grant->end);
 	if (test->clock_page) {
@@ -118,7 +133,7 @@ static void setup(struct fixture *test) {
 		.current = {{9, 1}, 1, 3, {0x82, 1, 2}, {0}},
 		.source = {{1, 2}, {17, 5}},
 		.control = {.target = {8, 1}, .id = {12, 1}, .stopper = {1, 2}, .observer = {1, 2}},
-		.query = {&test->grant, 1, 3, 1, snapshot, authorize, deliver, NULL}};
+		.query = {&test->grant, 1, 3, 1, snapshot, authorize, deliver, NULL, NULL}};
 	const ipm_ea01_scope_config_t config = {
 		.scope = {11, 2}, .owner = test->source.principal, .recipient = test->source.reply_endpoint,
 		.controls = {&test->control, 1, close_query, observe_query, test},
@@ -499,7 +514,15 @@ static void cut_off_at_every_byte(void) {
 	}
 }
 
+#include "query_reservation.h"
+
 int main(void) {
+	RunTest(materialize_once);
+	RunTest(reservation_mismatch);
+	RunTest(reservation_cutoff);
+#ifdef IPM_TEST_CONCURRENCY
+	RunTest(parallel_materialization);
+#endif
 	RunTest(deadline_after_query_authorization);
 	RunTest(expiry_keeps_unconfirmed_disclosure);
 	RunTest(returns_only_the_bound_version);

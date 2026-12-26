@@ -29,7 +29,14 @@ typedef enum ipm_query_boundary {
 	IpmQueryAccept,
 	IpmQueryObserve,
 	IpmQueryDisclose,
+	IpmQueryMaterialize,
 } ipm_query_boundary_t;
+
+typedef enum ipm_query_resolution {
+	IpmQueryWaiting,
+	IpmQueryReady,
+	IpmQueryFailed,
+} ipm_query_resolution_t;
 
 typedef enum ipm_query_delivery {
 	IpmQueryDelivered,
@@ -67,6 +74,9 @@ typedef struct ipm_query {
 	ipm_query_delivery_t (*deliver)(void *, ipm_ea01_source_t, ipm_cbor_span_t);
 	/* 登録元がスコープの寿命中固定する。無期限の場合だけ NULL。 */
 	struct ipm_time_limit *limit;
+	/* 遅延結果だけに設定する。snapshot は対象・版・予算を予約し、本文を返さない。
+	 * resolve は同じ受付記録の結果だけを参照し、元の操作を発行しない。 */
+	ipm_query_resolution_t (*resolve)(void *, const ipm_query_grant_t *, ipm_query_value_t *);
 } ipm_query_t;
 
 void ipm_query_cancel(ipm_query_grant_t *grant);
