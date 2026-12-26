@@ -31,7 +31,10 @@ ea_policy_result_t ea_ipm_Queries_count_query(
 		return Error;
 	if (count < request->minimum)
 		return Reject;
-	*value = count;
+	uint64_t result = 0u;
+	uint64_t *const output = &result;
+	*output = count;
+	*value = *output;
 	return Pass;
 }
 
