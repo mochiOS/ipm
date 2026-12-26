@@ -978,6 +978,27 @@ static void enum_query(void) {
 	Assert(!out.size);
 }
 
+static void nested_array_query(void) {
+	static const uint8_t name[] = "::ipm::Options::reverse";
+	uint8_t args[] = {0x81, 0x81, 0x82, 0x82, 1, 0xf5, 0x82, 2, 0xf4};
+	const uint8_t expected[] = {0x81, 0x81, 0x82, 0x82, 2, 0xf4, 0x82, 1, 0xf5};
+	ipm_ea01_submit_t request = {
+		.operation = {name, sizeof(name) - 1}, .arguments = {args, sizeof(args)}, .version = 1};
+	ipm_query_value_t out = {0};
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonNone);
+	Assert(out.size == sizeof(expected) && !memcmp(out.bytes, expected, sizeof(expected)));
+
+	/* 内側の要素数と列挙値も照合する。 */
+	args[2] = 0x81;
+	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonInvalid);
+	Assert(!out.size);
+	args[2] = 0x82;
+	args[7] = 3;
+	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonInvalid);
+	Assert(!out.size);
+}
+
 static void malformed_enum(void) {
 	const uint8_t stop[] = {0x82, 0x64, 'S', 't', 'o', 'p', 2};
 	for (size_t i = 0; i + sizeof(stop) <= size; i++) {
@@ -2611,6 +2632,7 @@ int main(int argc, char **argv) {
 	RunTest(relation_limit);
 	if (!load(argv[5])) return 1;
 	RunTest(enum_query);
+	RunTest(nested_array_query);
 	RunTest(malformed_enum);
 	if (!load(argv[6])) return 1;
 	RunTest(drain_both_scopes);

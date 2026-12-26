@@ -7,7 +7,23 @@ module ipm {
         Choice choice;
     };
 
+    struct Cell {
+        Choice choice;
+        boolean enabled;
+    };
+
+    typedef Cell Row[2];
+    typedef Row Grid[1];
+
+    struct Report {
+        Grid grid;
+    };
+
     interface Options {
+        @ea::query
+        @ea::return_budget(deliveries = 1, bytes = 32)
+        Report reverse(in Report request);
+
         @ea::query
         @ea::return_budget(deliveries = 1, bytes = 5)
         Choice select(in Request request);
