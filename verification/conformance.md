@@ -80,7 +80,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T14 | 遮断と遅延完了 | 部分（revoke） |
 | T15 | 復旧による権限拡大の防止 | 部分（storage_test、delegation_test、memory_test、mBoot の resumed_mapping_rejects_old_permits_and_control_ids）。不正な停止引数、消費の巻戻し、保有者変更、旧世代を拒否。停止後の書込み完了は記録して公開を拒否。一般機器での一貫した検証は未実施 |
 | T16 | 時限条件 | 部分（clock_test、delegation_test、mBoot の発行・公開試験）。照合後に採時し、時刻の誤差、遅延上界、世代不一致、後退、時計の喪失を検査。実発行と休止を含む時刻保証は未確認 |
-| T17 | 一回の開示 | 部分（delegation_test、boot_registry_test、query_test、query）。遅延結果からの一回限りの具体化、競合、部分送出、応答喪失、再送、最小状態照会を検査。既存枠を超える追加 Grant の発行は未接続 |
+| T17 | 一回の開示 | 部分（delegation_test、boot_registry_test、query_test、query）。遅延結果からの一回限りの具体化、競合、部分送出、応答喪失、再送、最小状態照会を検査。同一スコープの同一宛先に限り、別権限・別通番による保存版の追加開示を VM で確認。通常起動への権限登録、別宛先・別範囲の開示は未対応 |
 | T18 | 祖先の制限 | 部分（memory_test、shorten）。親の範囲・権限・期限の縮小と応答喪失時の拒否を確認。VM試験では認証済みの停止経路で親に期限を設定し、共有ページの遮断、旧要求の再送後も非公開ページを維持、残り1回でも新規発行を拒否。通常起動での期限変更と実機での回収は未確認 |
 | T19 | 制約の合成 | 部分（transition_test、boot_registry_test）。資源制約と操作制約を別々に違反させて照会の受理・返却を拒否。二値の一致と合計100を同時に要求し、片方に違反する更新を拒否。任意の機能合成は未確認 |
 | T20 | 排他的割当 | 部分（memory_test、boot_registry_test）。固定領域全体と別名の DMA・仲介書込み、停止待ち、未解決の登録を検査。実機の異種資源と動的な再割当は未確認 |

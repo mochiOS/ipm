@@ -143,7 +143,8 @@ static void setup(struct fixture *test) {
 }
 
 static size_t send(struct fixture *test, uint16_t kind, const uint8_t *payload, size_t size) {
-	uint8_t frame[IpmFrameHeaderSize + sizeof(submit)];
+	uint8_t frame[IpmFrameHeaderSize + 64];
+	if (size > 64) return 0;
 	ipm_write_frame_header(frame, '0', kind, (uint32_t)size, ++test->sequence);
 	memcpy(frame + IpmFrameHeaderSize, payload, size);
 	return ipm_ea01_receive(&test->scope, test->source, frame, IpmFrameHeaderSize + size,
@@ -516,7 +517,14 @@ static void cut_off_at_every_byte(void) {
 
 #include "query_reservation.h"
 
+#include "query_disclosure.h"
+
 int main(void) {
+	RunTest(disclose_saved_version);
+	RunTest(disclosure_binding);
+	RunTest(disclosure_loss);
+	RunTest(disclosure_retirement);
+	RunTest(disclosure_revoked);
 	RunTest(materialize_once);
 	RunTest(reservation_mismatch);
 	RunTest(reservation_cutoff);

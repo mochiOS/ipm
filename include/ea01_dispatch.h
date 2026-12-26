@@ -131,6 +131,7 @@ typedef struct ipm_ea01_scope_config {
 	ipm_ea01_controls_t controls;
 	struct ipm_delegation *delegation;
 	const struct ipm_query *query;
+	struct ipm_query_disclosure *disclosure;
 } ipm_ea01_scope_config_t;
 
 typedef struct ipm_ea01_scope {

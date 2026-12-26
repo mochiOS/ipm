@@ -895,13 +895,13 @@ static void test_submit(void) {
 #if IPM_MBOOT_DOMAIN == 1
 static void test_pending_query(void) {
 	const uint8_t submit[] = {
-		0x8a, 0x82, 11, 1, 6, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 'f', 'u', 't', 'u', 'r', 'e',
+		0x8a, 0x82, 11, 1, 5, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 'f', 'u', 't', 'u', 'r', 'e',
 		1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1, 0x80};
-	const uint8_t pending[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 1, 0, 0, 0xf6};
-	const uint8_t value[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 2, 1, 0, 7};
-	const uint8_t spent[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 2, 1, 0, 0xf6};
-	const uint8_t status[] = {0x83, 0x82, 11, 1, 6, 0xf4};
-	const uint8_t ack[] = {0x82, 0x82, 11, 1, 6};
+	const uint8_t pending[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 5, 1, 0, 0, 0xf6};
+	const uint8_t value[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 5, 2, 1, 0, 7};
+	const uint8_t spent[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 5, 2, 1, 0, 0xf6};
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 5, 0xf4};
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, 5};
 	const uint8_t busy[] = {0x83, 0, 3, 1};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 
@@ -910,7 +910,18 @@ static void test_pending_query(void) {
 	request(IpmEa01Ack, 73, ack, sizeof(ack), busy, sizeof(busy));
 	request(IpmEa01Submit, 74, submit, sizeof(submit), value, sizeof(value));
 	request(IpmEa01Submit, 75, submit, sizeof(submit), spent, sizeof(spent));
-	request(IpmEa01Ack, 76, ack, sizeof(ack), retired, sizeof(retired));
+	const uint8_t again[] = {
+		0x8a, 0x82, 11, 1, 6, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 'r', 'e', 't', 'u', 'r', 'n',
+		1, 0x82, 1, 1, 0x82, 16, 1, 0xf6, 0x82, 1, 1, 0x84, 0x82, 11, 1, 5, 0x82, 5, 1, 1};
+	const uint8_t saved[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 2, 1, 0, 7};
+	const uint8_t empty[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 2, 1, 0, 0xf6};
+	const uint8_t retire[] = {0x82, 0x82, 11, 1, 6};
+
+	request(IpmEa01Submit, 76, again, sizeof(again), saved, sizeof(saved));
+	request(IpmEa01Submit, 77, again, sizeof(again), empty, sizeof(empty));
+	request(IpmEa01Submit, 78, submit, sizeof(submit), spent, sizeof(spent));
+	request(IpmEa01Ack, 79, retire, sizeof(retire), retired, sizeof(retired));
+	report("EA01 QUERY: separate authority returned saved version once\n");
 	report("EA01 QUERY: pending result materialized once\n");
 }
 #endif

@@ -4,6 +4,7 @@
  */
 
 #include "query_internal.h"
+#include "query_disclosure.h"
 #include "clock_page.h"
 #include "boot_query.h"
 #include "delegation_internal.h"
@@ -17,6 +18,7 @@
 bool ipm_query_bound(const ipm_ea01_scope_config_t *config) {
 	const ipm_query_t *query = config->query;
 	const ipm_delegation_t *delegation = config->delegation;
+	if (config->disclosure && !disclosure_bound(config)) return false;
 	if (delegation) {
 		const ipm_logical_delegation_t *binding = delegation->logical;
 		if (query->resolve || !binding || binding->query != query || !binding->operation || binding->operation->effect ||
@@ -123,12 +125,13 @@ ipm_ea01_result_t ipm_query_accept(const ipm_ea01_scope_config_t *config, size_t
 	*grant = (ipm_query_grant_t){
 		.scope = config->scope, .source = {config->owner, config->recipient}, .request = *submit};
 
-	ipm_ea01_reason_t reason = snapshot_value(config, submit, &grant->value);
+	ipm_ea01_reason_t reason = config->disclosure && disclosure_operation(submit)
+		? saved_value(config, grant) : snapshot_value(config, submit, &grant->value);
 	if ((unsigned)reason > IpmEa01ReasonUnsupported) reason = IpmEa01ReasonEvaluationError;
 	const bool pending = query->resolve && !grant->value.size;
 	if (!reason && !(pending ? valid_reservation(&grant->value) : validate_units(grant, query)))
 		reason = IpmEa01ReasonEvaluationError;
-	if (!reason && (!query->authorize(config->context, grant, IpmQueryAccept) ||
+	if (!reason && (!permitted(config, grant, IpmQueryAccept) ||
 	                grant->cancelled || !ipm_time_permits(query->limit) ||
 	                !delegated_value(config, grant, IpmDelegateUse)))
 		reason = IpmEa01ReasonDenied;
@@ -144,6 +147,7 @@ ipm_ea01_result_t ipm_query_accept(const ipm_ea01_scope_config_t *config, size_t
 
 	/* 委任の受付枠を保持したまま、返却枠と受理記録を同時に確定する。 */
 	if (config->delegation) config->delegation->consumed = true;
+	if (grant->origin) config->disclosure->consumed = true;
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
@@ -183,7 +187,7 @@ bool ipm_query_current(const ipm_ea01_scope_config_t *config, const ipm_query_gr
 	return grant->request.serial == serial && same_ref(grant->scope, config->scope) &&
 	       same_ref(grant->source.principal, source.principal) &&
 	       same_ref(grant->source.reply_endpoint, source.reply_endpoint) &&
-	       config->query->authorize(config->context, grant, IpmQueryObserve);
+	       permitted(config, grant, IpmQueryObserve);
 }
 
 static bool can_repeat(const ipm_query_grant_t *grant) {
@@ -215,7 +219,7 @@ bool ipm_query_send(const ipm_ea01_scope_config_t *config, ipm_query_grant_t *gr
 			       ipm_read_le64(reply + 16));
 
 	const ipm_query_t *query = config->query;
-	if (!query->authorize(config->context, grant, IpmQueryDisclose) || grant->cancelled ||
+	if (!permitted(config, grant, IpmQueryDisclose) || grant->cancelled ||
 	    !ipm_time_permits(query->limit) || !delegated_value(config, grant, IpmDelegatePayload)) {
 		ipm_query_cancel(grant);
 		return false;

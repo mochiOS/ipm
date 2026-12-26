@@ -51,6 +51,8 @@ typedef struct ipm_query_grant {
 	ipm_ea01_source_t source;
 	ipm_ea01_submit_t request;
 	ipm_query_value_t value;
+	/* 追加開示だけが同じスコープ内の元の通番を持つ。 */
+	uint64_t origin;
 	/* 送出回数と総量には確認を失った分も含める。再送でも確認済み位置は戻さない。 */
 	ipm_query_budget_t issued;
 	size_t confirmed;
@@ -59,6 +61,18 @@ typedef struct ipm_query_grant {
 	bool spent;
 	bool uncertain;
 } ipm_query_grant_t;
+
+/* 同じ宛先への追加開示を一件だけ登録する。ACK 後も消費済みの枠は戻さない。
+ * 登録元は元の要求番号・対象・版・新しい権限を固定し、各境界で再検査する。 */
+typedef struct ipm_query_disclosure {
+	uint64_t origin;
+	ipm_ea01_ref_t target;
+	uint64_t version;
+	ipm_ea01_ref_t authority;
+	ipm_query_budget_t budget;
+	bool (*authorize)(void *, const ipm_query_grant_t *, ipm_query_boundary_t);
+	bool consumed;
+} ipm_query_disclosure_t;
 
 /* 単一の受信処理が更新・失効・送出を直列化する。各関数から再入しない。
  * snapshot は型と引数を検査し、保護された同一版から応答を構築する。

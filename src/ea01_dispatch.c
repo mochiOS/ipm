@@ -131,6 +131,7 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 	    !valid_ref(config->owner) || !valid_ref(config->recipient) ||
 	    config->records == NULL || config->count == 0 ||
 	    config->envelopes == NULL || config->envelope_capacity < config->count ||
+	    (config->disclosure && !config->query) ||
 	    (config->query ? !ipm_query_bound(config) : !config->issue) || !valid_controls(&config->controls) ||
 	    (config->delegation && !ipm_delegation_bound(config)))
 		return false;
@@ -408,10 +409,10 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 	    header.kind != IpmEa01Ack && header.kind != IpmEa01Delegate)
 		return no_result(reply, header.sequence);
 
-	/* 委任は二つの受付先で、遅延結果は同一スコープ内で直列化する。停止は待たせない。 */
+	/* 委任は二つの受付先で、遅延結果と追加開示は同一スコープ内で直列化する。停止は待たせない。 */
 	ipm_delegation_t *grant = scope->config.delegation;
 	bool *busy = grant ? &grant->receiving : NULL;
-	if (scope->config.query && scope->config.query->resolve) busy = &scope->resolving;
+	if (scope->config.disclosure || (scope->config.query && scope->config.query->resolve)) busy = &scope->resolving;
 	if (!busy) return receive_operation(scope, source, header, reader, reply, capacity);
 	if (__atomic_test_and_set(busy, __ATOMIC_ACQUIRE))
 		return no_result(reply, header.sequence);
