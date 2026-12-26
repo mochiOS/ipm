@@ -331,8 +331,11 @@ static ipm_ea01_result_t issue_mapping(void *context, const ipm_ea01_submit_t *s
 	const uint8_t execute[] = {0x86, 0x82, mapping_operation(), mapping_epoch, 1, mapping_epoch, 0xf6, 0xf6, 0xf6};
 #ifdef IPM_TEST_PARENT_CUTOFF
 	if (!registered) finish(56);
-	check_parent_cutoff(context, mapping, execute, sizeof(execute));
-	return resolve_mapping(context, submit, mapping, registered);
+	/* 複数枠の試験では先頭を通常どおり引き渡し、次の予約で親を制限する。 */
+	if (cutoff_policy->objects[5].value.capability.remaining == 1) {
+		check_parent_cutoff(context, mapping, execute, sizeof(execute));
+		return resolve_mapping(context, submit, mapping, registered);
+	}
 #endif
 	if (registered && command(context, IpmEap1Execute, execute, sizeof(execute), 2)) {
 #ifdef IPM_TEST_HANDOFF_FAULT

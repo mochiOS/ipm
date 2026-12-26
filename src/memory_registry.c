@@ -176,6 +176,7 @@ bool ipm_memory_certify(ipm_memory_policy_t *policy) {
 	if (!valid_ref(policy->fallback)) return false;
 
 	policy->quarantined = true;
+	if (policy->batch) policy->batch->closed = true;
 	if (!policy->gate_closed && policy->close)
 		policy->gate_closed = policy->close(policy->context, policy->fallback);
 	return false;

@@ -1132,7 +1132,7 @@ static void test_submit(void) {
 	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
 #endif
 	mark_window(PrivateWitness);
-#ifdef IPM_TEST_BATCH_RECOVERY
+#if defined(IPM_TEST_BATCH_RECOVERY) || defined(IPM_TEST_BATCH_CUTOFF)
 	const uint8_t first[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 2, 1, 0, 0xf6};
 #ifdef IPM_MBOOT_EXECUTE_LOSS
 	const uint8_t original_second[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 3, 0, 7, 0xf6};
@@ -1145,7 +1145,7 @@ static void test_submit(void) {
 	request(IpmEa01Submit, 1, submit, sizeof(submit), first, sizeof(first));
 	if (window[0][0] || window[1][0] != PrivateWitness + 1) finish(61);
 
-	/* 二件目の登録または実行結果の照会で障害。最初の割り当ても停止し、再送で復活させない。 */
+	/* 二件目で遮断し、どちらを再送しても最初の割り当てを復活させない。 */
 	uint8_t second[sizeof(submit) + 2];
 	memcpy(second, submit, sizeof(submit) - 5);
 	second[4] = 8;
@@ -1159,7 +1159,16 @@ static void test_submit(void) {
 	request(IpmEa01Submit, 3, submit, sizeof(submit), first, sizeof(first));
 	request(IpmEa01Submit, 4, second, sizeof(second), original_second, sizeof(original_second));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(63);
-#ifdef IPM_MBOOT_EXECUTE_LOSS
+#ifdef IPM_TEST_BATCH_CUTOFF
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	request(IpmEa01Ack, 5, ack, sizeof(ack), retired, sizeof(retired));
+	second[4] = 9;
+	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 9, 0, 2, 1, 0xf6};
+	request(IpmEa01Submit, 6, second, sizeof(second), refused, sizeof(refused));
+	request(IpmEa01ControlStop, 7, stop, sizeof(stop), stopped, sizeof(stopped));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(68);
+	report("EA MAP: first mapping restored; reserved and fresh children denied\n");
+#elif defined(IPM_MBOOT_EXECUTE_LOSS)
 	/* 停止しても結果が不明なら、確認応答で二件目の記録を破棄できない。 */
 	const uint8_t retained[] = {0x83, 0, 3, 1};
 	const uint8_t status[] = {0x83, 0x82, 11, 1, 8, 0xf4};

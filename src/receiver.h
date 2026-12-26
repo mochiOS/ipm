@@ -344,7 +344,7 @@ _Static_assert(StatusFrameLimit == IpmMemoryPublicationCapacity, "memory publica
 #ifdef IPM_TEST_PARENT_CUTOFF
 static ipm_memory_policy_t *cutoff_policy;
 #endif
-#if defined(IPM_TEST_SECOND_USE) || defined(IPM_TEST_SHORTEN) || defined(IPM_TEST_PARENT_CUTOFF)
+#if defined(IPM_TEST_SECOND_USE) || defined(IPM_TEST_SHORTEN) || (defined(IPM_TEST_PARENT_CUTOFF) && IPM_MAPPING_LIMIT == 1)
 enum { MappingUses = 2 };
 #else
 enum { MappingUses = IPM_MAPPING_LIMIT };

@@ -415,6 +415,8 @@ static void restrict_grant(ipm_memory_object_t *object, uint64_t mask,
 static bool close_grant(ipm_memory_policy_t *policy, ipm_memory_object_t *object) {
 	ipm_memory_capability_t *cap = &object->value.capability;
 	ipm_invalidate(&policy->registry);
+	/* 停止応答を待つ間も発行済みの行を残し、旧許可表の再出力を止める。 */
+	if (policy->batch) policy->batch->closed = true;
 	cap->closing = true;
 	if (!policy->close(policy->context, object->ref)) return false;
 	cap->closing = false;

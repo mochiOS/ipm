@@ -59,6 +59,7 @@ static ipm_ea01_result_t publish(void *context, const ipm_ea01_submit_t *submit,
 static bool close_gate(void *context, ipm_ea01_ref_t target) {
 	struct fixture *test = context;
 	Assert(target.id == 5 && target.generation == 1);
+	if (test->policy.batch) Assert(test->policy.batch->closed);
 	return ++test->closes > 1;
 }
 
@@ -1124,6 +1125,61 @@ static void rejected_append_preserves_the_committed_plan(void) {
 	Assert(test.policy.plan_size == length && memcmp(saved, test.policy.plan, length) == 0);
 }
 
+static void issue_first_row(struct fixture *test, ipm_memory_batch_t *batch) {
+	setup(test);
+	test->policy.batch = batch;
+	test->objects[4].value.capability.remaining = 3;
+	test->expected_remaining = 2;
+	Assert(ipm_memory_issue(&test->policy, &request).phase == IpmEa01Completed);
+
+	uint8_t table[256];
+	Assert(ipm_memory_table(batch, &permit, table, sizeof(table)));
+}
+
+static void check_sealed_row(struct fixture *test, const ipm_memory_row_t *issued) {
+	const ipm_memory_batch_t *batch = test->policy.batch;
+	uint8_t table[256];
+	Assert(batch->closed && batch->count == 1 && test->issued == 1);
+	Assert(!ipm_memory_table(batch, &permit, table, sizeof(table)));
+	Assert(!memcmp(&batch->rows[0], issued, sizeof(*issued)));
+}
+
+static void parent_cutoff_seals_before_close(void) {
+	struct fixture test;
+	ipm_memory_batch_t batch = {.limit = 3};
+	issue_first_row(&test, &batch);
+	ipm_memory_row_t issued;
+	memcpy(&issued, batch.rows, sizeof(issued));
+
+	const ipm_ea01_ref_t parent = test.objects[4].ref;
+	const uint64_t keep = ~(uint64_t)IpmMemoryDelegate;
+	Assert(!ipm_memory_restrict(&test.policy, parent, keep));
+	check_sealed_row(&test, &issued);
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+
+	Assert(ipm_memory_restrict(&test.policy, parent, keep));
+	check_sealed_row(&test, &issued);
+	Assert(test.closes == 2 && test.objects[4].value.capability.remaining == 2);
+}
+
+static void quarantine_seals_before_close(void) {
+	struct fixture test;
+	ipm_memory_batch_t batch = {.limit = 3};
+	issue_first_row(&test, &batch);
+	ipm_memory_row_t issued;
+	memcpy(&issued, batch.rows, sizeof(issued));
+
+	test.policy.fallback = test.objects[4].ref;
+	test.objects[4].value.capability.remaining++;
+	Assert(!ipm_memory_certify(&test.policy));
+	Assert(test.policy.quarantined && !test.policy.gate_closed);
+	check_sealed_row(&test, &issued);
+
+	Assert(!ipm_memory_certify(&test.policy));
+	Assert(test.policy.gate_closed && test.closes == 2);
+	check_sealed_row(&test, &issued);
+}
+
 static void uncertain_mapping_seals_the_batch(void) {
 	struct fixture test;
 	setup(&test);
@@ -1141,6 +1197,8 @@ static void uncertain_mapping_seals_the_batch(void) {
 int main(void) {
 	RunTest(mapping_batch_refuses_overlap_before_debit);
 	RunTest(rejected_append_preserves_the_committed_plan);
+	RunTest(parent_cutoff_seals_before_close);
+	RunTest(quarantine_seals_before_close);
 	RunTest(uncertain_mapping_seals_the_batch);
 	RunTest(shortening_survives_lost_close_and_wider_retry);
 	RunTest(shortening_invalidates_existing_mapping);
