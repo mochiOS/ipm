@@ -151,10 +151,40 @@ static void *submit_document(void *context) {
 	return NULL;
 }
 
-static void compete_for_document(bool close) {
+enum document_order { OriginalFirst, CloseFirst, ExpireFirst, RegistryFirst, OtherFirst, OtherTargetFirst };
+
+/* 操作の対象表だけを共有し、委任と受付記録と時計の観測は別に持つ。 */
+static bool bind_competing_document(struct delegated_document *other, struct document_race *race,
+				    ipm_clock_page_t *clock, uint64_t target) {
+	*clock = race->clock;
+	other->clock.page = clock;
+	if (!ipm_clock_read(&other->clock, NULL)) return false;
+	other->binding = race->doc.binding;
+	other->binding.clock = &other->clock;
+	other->binding.targets = logical_bit(target);
+	other->grant = (ipm_delegation_t){
+		.ref = {21, 1}, .issuer_scope = {19, 1}, .agent_scope = {20, 1},
+		.epoch = other->clock.epoch, .storage = other->storage, .capacity = sizeof(other->storage),
+		.authorize = next_document_sample, .context = clock, .logical = &other->binding};
+	return bind_document_peer(&other->app, &other->grant, other->grant.issuer_scope, 3) &&
+	       bind_document_peer(&other->system, &other->grant, other->grant.agent_scope, 1);
+}
+
+static void compete_for_document(enum document_order order) {
 	struct document_race race = {0};
 	struct delegated_document *doc = &race.doc;
-	Assert(bind_test_document(doc, &initial, &race.clock));
+	ipm_certificates_t registry = initial;
+	Assert(bind_test_document(doc, &registry, &race.clock));
+
+	const bool competing = order == OtherFirst || order == OtherTargetFirst;
+	const uint64_t target = order == OtherTargetFirst ? 33 : 32;
+	struct delegated_document winner = {0};
+	ipm_clock_page_t clock;
+	if (competing) {
+		Assert(bind_competing_document(&winner, &race, &clock, target));
+		Assert(deliver_document(&winner.app, IpmEa01Delegate, other_create, sizeof(other_create)) == 4);
+	}
+
 	Assert(deliver_document(&doc->app, IpmEa01Delegate, delegate_create, sizeof(delegate_create)) == 4);
 	if (!doc->grant.reference_sent || pthread_barrier_init(&race.ready, NULL, 2)) {
 		Assert(false);
@@ -177,21 +207,44 @@ static void compete_for_document(bool close) {
 	memcpy(other, delegate_submit, sizeof(other));
 	other[4] = 8;
 	Assert(deliver_document(&doc->system, IpmEa01Submit, other, sizeof(other)) == 0);
-	if (close) ipm_boot_close_effect(&doc->store);
+	if (order == CloseFirst) ipm_boot_close_effect(&doc->store);
+	if (order == ExpireFirst) race.clock.latest = 20;
+	if (order == RegistryFirst) registry.facts[0].exhausted = true;
+	if (competing) {
+		Assert(deliver_document(&winner.system, IpmEa01Submit, other_submit, sizeof(other_submit)) == 1);
+		Assert(winner.grant.consumed && winner.system.record.result.phase == IpmEa01Completed);
+		Assert(winner.system.record.result.outcome == IpmEa01OutcomeSuccess);
+	}
 	pthread_barrier_wait(&race.ready);
 	Assert(!pthread_join(worker, NULL));
 	Assert(!pthread_barrier_destroy(&race.ready));
 
-	Assert(race.response == 1 && doc->grant.consumed == !close);
-	Assert(doc->store.version == (close ? 0u : 1u));
-	Assert(doc->store.current.count == (close ? 1u : 2u));
-	Assert(doc->system.record.result.phase == (close ? IpmEa01NotIssued : IpmEa01Completed));
+	const bool original = order == OriginalFirst;
+	/* 期限後は拒否結果を観測する権限もない。内部の未発行記録は別に照合する。 */
+	Assert(race.response == (order == ExpireFirst ? 0 : 1));
+	Assert(doc->grant.consumed == original);
+	Assert(doc->system.record.result.phase == (original ? IpmEa01Completed : IpmEa01NotIssued));
+	Assert(doc->store.version == (original || competing ? 1u : 0u));
+	Assert(doc->store.current.count == 1 + doc->store.version);
+	if (!competing) return;
+
+	/* 対象番号が異なっても、集合が空という観測は競合する。再送は記録を返すだけ。 */
+	Assert(deliver_document(&doc->system, IpmEa01Submit, delegate_submit, sizeof(delegate_submit)) == 1);
+	Assert(deliver_document(&winner.system, IpmEa01Submit, other_submit, sizeof(other_submit)) == 1);
+	Assert(!doc->grant.consumed && doc->system.record.result.phase == IpmEa01NotIssued);
+	Assert(winner.grant.consumed && winner.system.record.result.phase == IpmEa01Completed);
+	Assert(doc->store.version == 1 && doc->store.current.count == 2);
+	Assert(doc->store.current.facts[1].ref.id == target && doc->store.current.facts[1].state == 4);
 }
 
 static void concurrent_delegated_creation(void) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
-	compete_for_document(false);
-	compete_for_document(true);
+	compete_for_document(OriginalFirst);
+	compete_for_document(CloseFirst);
+	compete_for_document(ExpireFirst);
+	compete_for_document(RegistryFirst);
+	compete_for_document(OtherFirst);
+	compete_for_document(OtherTargetFirst);
 }
 #endif
 

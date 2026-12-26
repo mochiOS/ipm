@@ -351,6 +351,10 @@ static void check_parent_cutoff(ipm_eap1_status_session_t *session, const ipm_me
 }
 #endif
 
+#ifdef IPM_TEST_RETIRED_MAPPING
+#include "../tests/retired_mapping_fixture.h"
+#endif
+
 static ipm_ea01_result_t issue_mapping(void *context, const ipm_ea01_submit_t *submit,
 				       const ipm_memory_mapping_t *mapping, ipm_cbor_span_t plan) {
 	const bool registered = publish(context, submit->arguments, mapping) &&
@@ -364,7 +368,13 @@ static ipm_ea01_result_t issue_mapping(void *context, const ipm_ea01_submit_t *s
 		return resolve_mapping(context, submit, mapping, registered);
 	}
 #endif
+#ifdef IPM_TEST_RETIRED_MAPPING
+	if (registered) check_retired_mapping(context, IpmEap1PlanRegister);
+#endif
 	if (registered && command(context, IpmEap1Execute, execute, sizeof(execute), 2)) {
+#ifdef IPM_TEST_RETIRED_MAPPING
+		check_retired_mapping(context, IpmEap1Execute);
+#endif
 #ifdef IPM_TEST_HANDOFF_FAULT
 		/* 発行済みかつ応答前の障害。読取り専用の時計ページで停止を確認する。 */
 		static const char message[] = "EA MAP: IPM fault after handoff\n";

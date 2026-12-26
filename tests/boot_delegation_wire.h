@@ -25,6 +25,16 @@ static const uint8_t delegate_read[] = {
 	0x89, QueryBody, DelegateArgs, 10, 20, 1};
 static const uint8_t delegated_read[] = {0x8a, QueryBody, DelegateRef(18), DelegateArgs};
 
+#ifdef IPM_TEST_CONCURRENCY
+/* 同じ主体の別スコープが、同じ表に値 4 の作成を要求する。 */
+#define OtherBody DelegateRef(20), 7, 1, DelegateOperation, DelegateRef(3), DelegateRef(16)
+static const uint8_t other_create[] = {
+	0x89, DelegateRef(19), 2, DelegateRef(16), DelegateRef(1), DelegateRef(1),
+	0x89, OtherBody, DelegateRef(1), 0x81, 4, 10, 20, 1};
+static const uint8_t other_submit[] = {0x8a, OtherBody, DelegateRef(21), DelegateRef(1), 0x81, 4};
+#undef OtherBody
+#endif
+
 #undef QueryBody
 #undef DelegateArgs
 #undef DelegateBody
