@@ -6,6 +6,7 @@
 #include "delegation.h"
 #include "ea01.h"
 #include "framework/test.h"
+#include "framework/invalid_cbor.h"
 #include "../src/wire_write.h"
 
 #include <string.h>
@@ -140,6 +141,25 @@ static void send(struct peer *peer, uint16_t kind, const uint8_t *payload, size_
 					  IpmFrameHeaderSize + length, peer->reply, sizeof(peer->reply));
 	ipm_frame_header_t header;
 	Assert(ipm_decode_frame(IpmFrameEa01Reply, peer->reply, n, &header) == IpmFrameOk);
+}
+
+static void malformed_delegation_preserves_authority(void) {
+	struct fixture test;
+	setup(&test);
+	uint8_t before[sizeof(test)];
+	memcpy(before, &test, sizeof(test));
+	struct peer *issuer = &test.issuer;
+	for (unsigned form = 0; form < InvalidForms; form++) {
+		uint8_t frame[IpmFrameHeaderSize + sizeof(create) + 1];
+		const size_t size = invalid_array(frame + IpmFrameHeaderSize, sizeof(create) + 1, create, sizeof(create), form);
+		ipm_write_frame_header(frame, '0', IpmEa01Delegate, (uint32_t)size, 10 + form);
+		Assert(!ipm_ea01_receive(&issuer->scope, issuer->source, frame, IpmFrameHeaderSize + size,
+					 issuer->reply, sizeof(issuer->reply)));
+		Assert(!memcmp(before, &test, sizeof(test)));
+	}
+	send(issuer, IpmEa01Delegate, create, sizeof(create));
+	send(&test.agent, IpmEa01Submit, submit, sizeof(submit));
+	Assert(test.created == 1 && test.issued == 1);
 }
 
 static void binds_every_byte_and_never_falls_back(void) {
@@ -519,6 +539,7 @@ int main(void) {
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(concurrent_creation_and_issue);
 #endif
+	RunTest(malformed_delegation_preserves_authority);
 	RunTest(retired_and_conflicting_creation);
 	RunTest(independent_status);
 	RunTest(issuer_status_cannot_return_reference);

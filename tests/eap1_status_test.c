@@ -6,6 +6,7 @@
 #include "abi/frame.h"
 #include "eap1_status.h"
 #include "framework/test.h"
+#include "framework/invalid_cbor.h"
 #include "../src/mapping_delivery.h"
 #include "../src/mapping_view.h"
 #include "../src/wire_write.h"
@@ -90,6 +91,19 @@ static ipm_eap1_status_error_t accept(ipm_eap1_status_session_t *session,
 	ipm_write_frame_header(reply, 'P', IpmEap1Reply, (uint32_t)size, session->pending_sequence);
 	memcpy(reply + IpmFrameHeaderSize, payload, size);
 	return ipm_eap1_status_accept(session, server, reply, IpmFrameHeaderSize + size, out);
+}
+
+static void reject_invalid_state(ipm_eap1_status_session_t *session, const uint8_t *state, size_t size) {
+	uint8_t before[sizeof(*session)];
+	memcpy(before, session, sizeof(before));
+	ipm_eap1_status_reply_t reply = {.status = IpmEap1Unknown};
+	for (unsigned form = 0; form < InvalidForms; form++) {
+		uint8_t payload[IpmEap1PublishFrameCapacity - IpmFrameHeaderSize];
+		const size_t n = invalid_array(payload, sizeof(payload), state, size, form);
+		Assert(accept(session, payload, n, &reply) == IpmEap1StatusInvalidReply);
+		Assert(reply.status == IpmEap1Unknown && !reply.value.data);
+		Assert(!memcmp(before, session, sizeof(before)));
+	}
 }
 
 static void test_operation_status_matches_query(void) {
@@ -186,6 +200,7 @@ static void test_recover_lost_publication(void) {
 	uint8_t state[81] = {0x82, 0, 0x88, 7, 2, 0x82, 8, 1, 0x58, 32, 0x47,
 			     [42] = 0x82, 9, 1, 0x58, 32, 0x54, [79] = 0xf4, 0xf4};
 	Assert(memcmp(frame + IpmFrameHeaderSize + 2, state + 5, 74) == 0);
+	reject_invalid_state(&session, state, sizeof(state));
 	ipm_eap1_status_cancel(&session);
 	Assert(ipm_eap1_publish_begin(&session, 1, &descriptor, NULL, frame, sizeof(frame),
 				     &size) == IpmEap1StatusBusy);
@@ -195,6 +210,7 @@ static void test_recover_lost_publication(void) {
 	Assert(!reply.publication_confirmed && session.publication_unknown);
 
 	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	reject_invalid_state(&session, state, sizeof(state));
 	state[3]++;
 	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
 	state[3]--;

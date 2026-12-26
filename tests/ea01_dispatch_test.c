@@ -6,6 +6,7 @@
 #include "ea01.h"
 #include "ea01_dispatch.h"
 #include "framework/test.h"
+#include "framework/invalid_cbor.h"
 #include "../src/wire_write.h"
 
 #include <string.h>
@@ -257,6 +258,22 @@ static void test_control_requires_current_reply_endpoint(void) {
 	Assert(reply[26] == 2 && record.phase == IpmEa01ControlStopped);
 }
 
+static void reject_invalid(struct test_scope *test, ipm_ea01_ref_t principal, uint16_t kind,
+			   const uint8_t *payload, size_t size) {
+	uint8_t before[sizeof(*test)], control[sizeof(ipm_ea01_control_record_t)];
+	memcpy(before, test, sizeof(before));
+	memcpy(control, test->scope.config.controls.records, sizeof(control));
+	const ipm_ea01_source_t source = {principal, recipient};
+	for (unsigned form = 0; form < InvalidForms; form++) {
+		uint8_t frame[IpmFrameHeaderSize + 64], reply[IpmEa01ReplyCapacity];
+		const size_t n = invalid_array(frame + IpmFrameHeaderSize, 64, payload, size, form);
+		ipm_write_frame_header(frame, '0', kind, (uint32_t)n, 11 + form);
+		Assert(!ipm_ea01_receive(&test->scope, source, frame, IpmFrameHeaderSize + n, reply, sizeof(reply)));
+		Assert(!memcmp(before, test, sizeof(before)));
+		Assert(!memcmp(control, test->scope.config.controls.records, sizeof(control)));
+	}
+}
+
 static void test_stop_uses_its_reserved_record(void) {
 	struct test_scope test = {
 		.result = {IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable}};
@@ -274,6 +291,14 @@ static void test_stop_uses_its_reserved_record(void) {
 	const uint8_t stale[] = {0x81, 0x82, 19, 2};
 	uint8_t reply[IpmEa01ReplyCapacity];
 	send(&test, owner, IpmEa01Submit, 1, submitted, sizeof(submitted), reply);
+	const uint8_t status[] = {0x83, 0x82, 11, 2, 7, 0xf4};
+	const uint8_t ack[] = {0x82, 0x82, 11, 2, 6};
+	reject_invalid(&test, owner, IpmEa01Submit, submitted, sizeof(submitted));
+	reject_invalid(&test, owner, IpmEa01Status, status, sizeof(status));
+	reject_invalid(&test, owner, IpmEa01Ack, ack, sizeof(ack));
+	reject_invalid(&test, record.stopper, IpmEa01ControlStop, target, sizeof(target));
+	reject_invalid(&test, record.observer, IpmEa01ControlStatus, control, sizeof(control));
+
 	send(&test, owner, IpmEa01ControlStop, 2, target, sizeof(target), reply);
 	Assert(reply[25] == 1 && test.closes == 0);
 	send(&test, record.stopper, IpmEa01ControlStop, 3, target, sizeof(target), reply);
