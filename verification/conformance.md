@@ -55,7 +55,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | EA Toolchain 1.0 | 署名済み EAM の依存順、初期不変条件の型検査と評価 | 一般の複合型、モジュール間呼び出し、残る HOST 命令と権限・容量検査 |
 | EA Transport 1.0 | 要求の受信、公開と状態照会 | 全操作の再送、応答喪失、競合の検証 |
 | EA Platform Profile | QEMU/KVM、AMD SVM、各VMに1 vCPU | Intel VMX・VT-d 実機、単一 VM の複数 vCPU での停止・無効化 |
-| EA Resource Profile | 固定範囲のメモリ共有、先頭セクタの読み取り | 媒体・ネットワーク・機器の仲介と回収 |
+| EA Resource Profile | 固定範囲のメモリ共有、専用 Data VM の範囲付き読み書き、表示・入力 VM の期限更新と停止 | 一般の媒体・ネットワーク・機器の仲介と回収 |
 
 ## 必須試験の対応表（第20.4節、第32節、第34節）
 
@@ -101,7 +101,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
 | T39–T40 | 変換の無効化、他主体からのアクセス | 部分（range、revoke、service）。Intel EPT は未確認 |
 | T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。実機での遅延 DMA は未確認 |
-| T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限での停止を確認（system-window-timeout-test）。実時刻の上界は未証明 |
+| T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限および IPM 応答途絶での停止を確認（system-window-timeout-test、system-window-stall-test）。AMD-Vi の設定やコード除外の不一致による更新拒否はホスト試験。実時刻の上界は未証明 |
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。実機の電源断と通常起動でのファイル操作は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
 | T45 | 旧別名の停止 | 部分（frame_access_test）。CPU 停止後も DMA と仲介書込みを別々に追跡。停止証拠が不足する7通りで再割当を拒否。固定枠の確保前と権限発行前に別名を照合。range で CPU 停止後の DMA・仲介予約、DMA 停止後の仲介予約、全停止後の残存1バイトを順に拒否。停止報告は試験用で実機未確認 |
@@ -1187,6 +1187,16 @@ IPM が公開先・権限・長さを固定の規則と照合する。画面だ�
 
 mBoot は更新を依頼する前に、各共有領域の両端について二段階ページ表を再検査する。
 物理アドレス・読み書き・実行禁止のいずれかが公開時と違えば更新しない。
+表示・入力の直接割り当てでは、IPM への依頼前と応答の採用前に AMD-Vi も照合する。
+対象はセグメント 0 の単一ユニット構成で、変換とコマンド処理が有効であること、
+機器表・コマンドバッファの設定、機器ごとの所有者・変換表・割り込み設定を確認する。
+予約中の機器には割り当てを認めない。割り当て後は当該 VM の RAM とコード除外範囲から
+DMA 変換を再検査し、稼働中は割り込み表の未使用部分も含めて転送先を照合する。
+検査では mBoot が記録した表を使い、機器表から取得したアドレスを直接参照しない。
+ホスト試験の `renewal_checks_live_registers_dma_exclusions_and_interrupt_routes` は
+模擬レジスタと変換表の不一致を検査する。KVM の期限試験は正常な構成での更新と停止を扱う。
+機器内部のキャッシュの実測や実機での停止時間の保証は含まない。
+
 `external_shared_pages_keep_permissions_across_leaf_sizes` では NPT と EPT の両方で
 2 MiB と 4 KiB の混在領域の変更を拒否し、CPU による参照・変更ビットの更新を許す。
 `shared_review_requires_the_original_table_links` では上位表の参照先・権限・ページ種別と
