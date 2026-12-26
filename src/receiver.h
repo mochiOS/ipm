@@ -334,6 +334,11 @@ static const volatile ipm_clock_page_t clock_page __attribute__((section(".ea_cl
 	.version = IpmClockRequest};
 static ipm_clock_t boot_clock = {.page = &clock_page};
 
+#ifdef IPM_TEST_DELEGATE
+#include "../tests/boot_delegation_fixture.h"
+#include "ea01_ref.h"
+#endif
+
 enum { WindowSize = 3 * 4096 };
 _Static_assert(StatusFrameLimit == IpmMemoryPublicationCapacity, "memory publication capacity");
 #ifdef IPM_TEST_PARENT_CUTOFF
@@ -619,6 +624,10 @@ static ipm_memory_capability_t serve(
 #else
 	const uint64_t initial_revision = 1;
 #endif
+#ifdef IPM_TEST_DELEGATE
+	struct delegated_document document = {0};
+	if (!policy.rules || !bind_document(&document, &rules, &policy.registry, &clock_page)) finish(47);
+#endif
 	if (!state.gate_closed || state.permanent_closed || state.published ||
 	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop))
 		finish(42);
@@ -722,6 +731,15 @@ static ipm_memory_capability_t serve(
 				continue;
 			}
 			ipm_ea01_scope_t *selected = &scope;
+#ifdef IPM_TEST_DELEGATE
+			/* 振り分け後に送信元と要求全体を各スコープで検査する。 */
+			if (port == 12) selected = &document.app.scope;
+			ipm_frame_header_t header;
+			ipm_ea01_ref_t ref;
+			if (port == 11 && request_reference(frame, size, &header, &ref) &&
+			    same_ref(ref, document.grant.agent_scope))
+				selected = &document.system.scope;
+#endif
 #ifdef IPM_SYSTEM_QUERY
 			if (port == SystemQueryPort) selected = system_scope(&queries, frame, (size_t)size);
 #endif
@@ -793,6 +811,13 @@ static ipm_memory_capability_t serve(
 			}
 		}
 	}
+#ifdef IPM_TEST_DELEGATE
+	if (!document.clock.failed || document.app.record.serial != 2 ||
+	    document.app.record.result.phase != IpmEa01NotIssued || document.grant.request.intended.len ||
+	    document.grant.consumed || document.store.version || document.system.record.serial) finish(83);
+	static const char rejected[] = "IPM: delegation refused without time guarantee\n";
+	call(Console, (uintptr_t)rejected, sizeof(rejected) - 1);
+#endif
 #ifdef IPM_TEST_QUERY_BUSY
 	if (!refused || queries.record.serial || queries.scope.retired_through != 7 ||
 	    query_control(&queries)->phase != IpmEa01ControlStopped) finish(82);

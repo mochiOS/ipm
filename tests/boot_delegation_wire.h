@@ -1,0 +1,27 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_BOOT_DELEGATION_WIRE_H
+#define IPM_BOOT_DELEGATION_WIRE_H
+
+/* アプリ 3 が System 1 に通番 7 の作成を一回だけ委任する。 */
+#define DelegateRef(id) 0x82, id, 1
+#define DelegateOperation 0x6f, ':', ':', 'i', 'p', 'm', ':', ':', 'O', 'p', 's', ':', ':', 'a', 'd', 'd', 1
+#define DelegateBody DelegateRef(15), 7, 1, DelegateOperation, DelegateRef(3), DelegateRef(16)
+#define DelegateArgs DelegateRef(1), 0x81, 5
+
+static const uint8_t delegate_create[] = {
+	0x89, DelegateRef(14), 2, DelegateRef(16), DelegateRef(1), DelegateRef(1),
+	0x89, DelegateBody, DelegateArgs, 10, 20, 1};
+static const uint8_t delegate_submit[] = {0x8a, DelegateBody, DelegateRef(18), DelegateArgs};
+static const uint8_t delegate_self[] = {
+	0x8a, DelegateRef(15), 7, 0, DelegateOperation, DelegateRef(1), DelegateRef(16), 0xf6, DelegateArgs};
+
+#undef DelegateArgs
+#undef DelegateBody
+#undef DelegateOperation
+#undef DelegateRef
+
+#endif

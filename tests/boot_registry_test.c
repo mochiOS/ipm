@@ -3,11 +3,17 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+#ifdef IPM_TEST_CONCURRENCY
+#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#endif
+
 #include "boot_seal_fixture.h"
 #include "../src/boot_query.h"
 #include "../src/clock_page.h"
 #include "../src/wire_write.h"
 #include "abi/frame.h"
+#include "ea01.h"
 #include "boot_modules.h"
 #include "memory.h"
 #include "framework/test.h"
@@ -67,6 +73,8 @@ static void registration(void) {
 	check_change(fields + 1, 2);
 	check_change(fields + 2, 15);
 	check_change(fields + 3, Bool);
+	check_change(fields + 4, 0);
+	check_change(fields + 4, 4);
 	check_change(fields + 5, 1);
 	check_change(fields + 6, 3);
 	check_change(fields + 12, 0);
@@ -449,7 +457,8 @@ static void malformed_effects(void) {
 	Assert(!memcmp(fields, layout, sizeof(layout)));
 	check_change(fields + 1, 1);
 	check_change(fields + 4, U64);
-	check_change(fields + 5, 3);
+	check_change(fields + 5, 0);
+	check_change(fields + 5, 4);
 	check_change(fields + 6, 1);
 	check_change(fields + 7, 0);
 	check_change(fields + 10, 15);
@@ -2388,8 +2397,10 @@ static void cross_module_seal(void) {
 	Assert(seal_preserved(&rules, maintenance_operation));
 }
 
+#include "boot_delegation_cases.h"
+
 int main(int argc, char **argv) {
-	if (argc != 10 || !load(argv[1])) return 1;
+	if (argc != 11 || !load(argv[1])) return 1;
 	RunTest(registration);
 	RunTest(malformed_constraints);
 	RunTest(operation_constraints);
@@ -2442,5 +2453,12 @@ int main(int argc, char **argv) {
 	RunTest(lifecycle_modes);
 	if (!load_pair(argv[8], argv[9])) return 1;
 	RunTest(cross_module_seal);
+	if (!load(argv[10])) return 1;
+	RunTest(authenticated_mode);
+	RunTest(delegated_creation);
+	RunTest(denied_delegated_creation);
+#ifdef IPM_TEST_CONCURRENCY
+	RunTest(concurrent_delegated_creation);
+#endif
 	return ipm_test_end();
 }

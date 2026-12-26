@@ -5,6 +5,7 @@
 
 #include "boot_query.h"
 #include "clock_page.h"
+#include "delegation_internal.h"
 #include "projection_writer.h"
 
 static const ipm_edge_change_t *edge_change(const ipm_boot_change_t *change, uint64_t id) {
@@ -231,7 +232,7 @@ static ipm_policy_result_t evaluate_change(const ipm_boot_rules_t *rules, const 
 					   const ipm_ea01_submit_t *request, uint64_t targets,
 					   ipm_effect_candidate_t *candidate, bool repair) {
 	const ipm_boot_query_t *operation = ipm_boot_lookup(rules, request);
-	if (!operation || !operation->effect || !before->current.rule ||
+	if ((repair && request && request->delegated) || !operation || !operation->effect || !before->current.rule ||
 	    before->current.count > IpmInvariantCapacity || !targets) return IpmPolicyInvalid;
 
 	candidate->version = before->version;
@@ -241,7 +242,8 @@ static ipm_policy_result_t evaluate_change(const ipm_boot_rules_t *rules, const 
 
 	ipm_boot_value_t args = {0};
 	if (!ipm_boot_arguments(rules, operation, request, &args)) return IpmPolicyInvalid;
-	ipm_observation_t view = {.candidate = &before->current, .remaining = InitialFuel};
+	ipm_observation_t view = {
+		.candidate = &before->current, .remaining = InitialFuel, .delegated = request->delegated};
 	ipm_policy_result_t result = ipm_boot_call(operation->authorize, &view, &args, NULL);
 	if (result != IpmPolicyPass) return result;
 
@@ -262,7 +264,7 @@ static ipm_policy_result_t evaluate_change(const ipm_boot_rules_t *rules, const 
 	if (result != IpmPolicyPass) return result;
 	if (repair && change.removed) return IpmPolicyReject;
 	result = repair ? ipm_boot_check_repair(rules, &before->current, &candidate->state)
-			: ipm_boot_check_candidate(rules, &before->current, &candidate->state);
+			: ipm_boot_check_request(rules, &before->current, &candidate->state, request->delegated);
 	if (result != IpmPolicyPass) return result;
 
 	view.change = NULL;
@@ -276,7 +278,7 @@ static ipm_policy_result_t evaluate_change(const ipm_boot_rules_t *rules, const 
 	return IpmPolicyPass;
 }
 
-ipm_policy_result_t ipm_boot_prepare_effect(const ipm_boot_rules_t *rules, ipm_effect_store_t *store,
+static ipm_policy_result_t prepare_effect(const ipm_boot_rules_t *rules, ipm_effect_store_t *store,
 					   const ipm_ea01_submit_t *request, uint64_t targets,
 					   ipm_effect_candidate_t *candidate) {
 	if (!candidate) return IpmPolicyInvalid;
@@ -299,6 +301,16 @@ ipm_policy_result_t ipm_boot_prepare_effect(const ipm_boot_rules_t *rules, ipm_e
 	const ipm_policy_result_t result = evaluate_change(rules, &snapshot, request, targets, candidate, false);
 	if (result == IpmPolicyPass) candidate->owner = store;
 	return result;
+}
+
+ipm_policy_result_t ipm_boot_prepare_effect(const ipm_boot_rules_t *rules, ipm_effect_store_t *store,
+					   const ipm_ea01_submit_t *request, uint64_t targets,
+					   ipm_effect_candidate_t *candidate) {
+	if (request && request->delegated) {
+		if (candidate) candidate->owner = NULL;
+		return IpmPolicyReject;
+	}
+	return prepare_effect(rules, store, request, targets, candidate);
 }
 
 /* 通常の照会と同様に、実資源の証明が起動時から変わっていないことを確認する。 */
@@ -1033,7 +1045,8 @@ bool ipm_boot_issue_resume(ipm_effect_store_t *store, const ipm_resume_candidate
 }
 
 /* 版と期限を最終区間で照合する。期限の判定に外部呼び出しは使わない。 */
-ipm_policy_result_t ipm_boot_commit_effect(ipm_effect_store_t *store, ipm_effect_candidate_t *candidate) {
+static ipm_policy_result_t commit_effect(ipm_effect_store_t *store, ipm_effect_candidate_t *candidate,
+					 ipm_delegation_t *grant, ipm_ea01_record_t *record) {
 	if (!store || !candidate || candidate->owner != store) return IpmPolicyInvalid;
 	candidate->owner = NULL;
 	if (!enter(store, Committing))
@@ -1049,12 +1062,59 @@ ipm_policy_result_t ipm_boot_commit_effect(ipm_effect_store_t *store, ipm_effect
 		return IpmPolicyReject;
 	}
 
+	/* 委任の受付枠と変更の確定枠を保持し、失敗し得る検査を消費より先に終える。 */
+	if (grant) {
+		const ipm_logical_delegation_t *binding = grant->logical;
+		if (!ipm_same_projection(binding->registry, &binding->rules->initial) ||
+		    !ipm_delegation_commit_ready(grant)) {
+			__atomic_fetch_sub(&store->access, Committing, __ATOMIC_RELEASE);
+			return IpmPolicyReject;
+		}
+		grant->consumed = true;
+		record->result = (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+	}
+
 	store->current = candidate->state;
 	store->issued = candidate->issued;
 	store->retired = candidate->retired;
 	store->version++;
 	__atomic_fetch_sub(&store->access, Committing, __ATOMIC_RELEASE);
 	return IpmPolicyPass;
+}
+
+ipm_policy_result_t ipm_boot_commit_effect(ipm_effect_store_t *store, ipm_effect_candidate_t *candidate) {
+	return commit_effect(store, candidate, NULL, NULL);
+}
+
+bool ipm_boot_delegable(const ipm_logical_delegation_t *binding, const ipm_ea01_submit_t *request) {
+	if (!binding || !binding->store || !binding->targets || !request || !request->delegated)
+		return false;
+
+	const ipm_boot_query_t *entry = ipm_boot_lookup(binding->rules, request);
+	if (!entry || entry != binding->operation || entry->modes != BootDelegated ||
+	    !entry->effect || entry->writes != (1u << IpmLogical) ||
+	    !ipm_same_projection(binding->registry, &binding->rules->initial)) return false;
+
+	ipm_boot_value_t args = {0};
+	return ipm_boot_arguments(binding->rules, entry, request, &args);
+}
+
+void ipm_boot_delegate_effect(ipm_delegation_t *grant, const ipm_ea01_submit_t *request,
+			      ipm_ea01_record_t *record) {
+	const ipm_logical_delegation_t *binding = grant->logical;
+	record->result = (ipm_ea01_result_t){IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+	if (!__atomic_load_n(&grant->receiving, __ATOMIC_RELAXED) || grant->consumed ||
+	    grant->revoked || grant->clock_failed || !record->delegated ||
+	    record->serial != request->serial || !ipm_boot_delegable(binding, request)) return;
+
+	ipm_effect_candidate_t candidate;
+	ipm_policy_result_t result = prepare_effect(binding->rules, binding->store, request,
+						    binding->targets, &candidate);
+	if (result == IpmPolicyPass && grant->authorize(grant->context, &grant->request, IpmDelegateUse))
+		result = commit_effect(binding->store, &candidate, grant, record);
+	if (result == IpmPolicyLimit) record->result.reason = IpmEa01ReasonEvaluationLimit;
+	if (result == IpmPolicyError) record->result.reason = IpmEa01ReasonEvaluationError;
+	if (result == IpmPolicyInvalid) record->result.reason = IpmEa01ReasonInvalid;
 }
 
 ipm_policy_result_t ipm_boot_apply(const ipm_boot_rules_t *rules, ipm_effect_store_t *store,

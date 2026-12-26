@@ -14,6 +14,7 @@ const ipm_boot_query_t *ipm_boot_lookup(const ipm_boot_rules_t *rules, const ipm
 
 	for (size_t i = 0; i < rules->query_count; i++) {
 		const ipm_boot_query_t *query = &rules->queries[i];
+		if (!(query->modes & (request->delegated ? BootDelegated : BootSelf))) continue;
 		if (query->name.len == request->operation.len &&
 		    !memcmp(query->name.data, request->operation.data, query->name.len)) return query;
 	}
@@ -116,8 +117,8 @@ static ipm_policy_result_t evaluate(const ipm_boot_rules_t *rules, const ipm_cer
 	if (!ipm_boot_arguments(rules, query, request, &args)) return IpmPolicyInvalid;
 
 	/* 認可と全操作制約を毎回同じ状態で検査し、初回だけ本体も同じ燃料で実行する。 */
-	ipm_observation_t view = {.candidate = state, .remaining = InitialFuel};
-	ipm_policy_result_t result = ipm_boot_check_candidate(rules, state, state);
+	ipm_observation_t view = {.candidate = state, .remaining = InitialFuel, .delegated = request->delegated};
+	ipm_policy_result_t result = ipm_boot_check_request(rules, state, state, request->delegated);
 	if (result != IpmPolicyPass) return result;
 	result = ipm_boot_call(query->authorize, &view, &args, NULL);
 	if (result != IpmPolicyPass) return result;

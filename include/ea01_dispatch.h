@@ -33,6 +33,8 @@ typedef struct ipm_ea01_submit {
 	uint32_t version;
 	ipm_cbor_span_t operation;
 	ipm_cbor_span_t arguments;
+	/* 受信時に端点と委任内容を照合した後だけ設定する。 */
+	bool delegated;
 } ipm_ea01_submit_t;
 
 typedef enum ipm_ea01_phase {

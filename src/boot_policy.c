@@ -831,7 +831,7 @@ ipm_policy_result_t ipm_boot_call(const ipm_instruction_t *code, ipm_observation
 			/* 候補のない認可や照会本体から変更後の状態は参照できない。 */
 			if (arg == Mode || arg == Before || arg == After) {
 				if (arg == After && !view->before) return IpmPolicyError;
-				stack[depth - 1] = arg == Before && view->before;
+				stack[depth - 1] = arg == Mode ? view->delegated : (arg == Before && view->before);
 				break;
 			}
 			if (ipm_edge_kind(ins->source)) {

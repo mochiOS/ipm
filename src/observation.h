@@ -16,6 +16,7 @@ struct ipm_observation {
 	uint32_t reads;
 	uint32_t remaining;
 	bool fault;
+	bool delegated;
 };
 
 /* 再開候補に限り、全件を検査しながら依存索引と評価コストを作り直す。 */

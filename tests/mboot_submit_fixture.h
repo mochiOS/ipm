@@ -962,7 +962,28 @@ static uint64_t request_after_stop(uint8_t *submit, size_t size, uint8_t expecte
 }
 #endif
 
+#ifdef IPM_TEST_DELEGATE
+#include "boot_delegation_wire.h"
+
+static void test_document(void) {
+#if IPM_MBOOT_DOMAIN == 1
+	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
+	request(IpmEa01Submit, 91, delegate_self, sizeof(delegate_self), denied, sizeof(denied));
+	request(IpmEa01Submit, 92, delegate_submit, sizeof(delegate_submit), denied, sizeof(denied));
+	report("EA01 DELEGATE: direct and unbound submissions denied\n");
+#else
+	const uint8_t rejected[] = {
+		0x83, 0, 4, 0x82, 0x86, 0x82, 14, 1, 2, 0, 2, IpmEa01ReasonDenied, 0xf6, 0xf6};
+	request(IpmEa01Delegate, 90, delegate_create, sizeof(delegate_create), rejected, sizeof(rejected));
+	report("EA01 DELEGATE: unbounded clock denied creation\n");
+#endif
+}
+#endif
+
 static void test_submit(void) {
+#ifdef IPM_TEST_DELEGATE
+	test_document();
+#endif
 	uint8_t submit[] = {
 		0x8a, 0x82, 11, 1, 7, 0, 0x76,
 		':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':',

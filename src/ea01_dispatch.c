@@ -255,6 +255,7 @@ static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
 	if (ipm_cbor_skip_value(reader) != IpmCborOk ||
 	    ipm_cbor_finish(reader) != IpmCborOk)
 		return false;
+	submit->delegated = grant != NULL;
 	submit->version = (uint32_t)version;
 	submit->arguments = (ipm_cbor_span_t){reader->buf + start, reader->offset - start};
 	return true;
@@ -309,7 +310,7 @@ static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 	if (scope->config.query)
 		record->result = ipm_query_accept(&scope->config, free_slot, &submit);
 	else if (agent)
-		record->result = ipm_delegation_issue(grant, &submit);
+		ipm_delegation_issue(grant, &submit, record);
 	else
 		record->result = ipm_normalize_result(scope->config.issue(scope->config.context, &submit));
 	return record;

@@ -62,14 +62,8 @@ static bool bind_system_effects(struct system_queries *queries) {
 /* 同じ端点上で操作記録と停止記録を振り分ける。認証と包絡検査は各スコープで行う。 */
 static ipm_ea01_scope_t *system_scope(struct system_queries *queries, const uint8_t *frame, size_t size) {
 	ipm_frame_header_t header;
-	if (ipm_decode_frame(IpmFrameEa01Request, frame, size, &header) != IpmFrameOk)
-		return &queries->scope;
-
-	ipm_cbor_reader_t reader = {frame + IpmFrameHeaderSize, header.payload_len, 0};
-	uint64_t fields;
 	ipm_ea01_ref_t ref;
-	if (ipm_cbor_read_array(&reader, &fields) != IpmCborOk || !read_ref(&reader, &ref))
-		return &queries->scope;
+	if (!request_reference(frame, size, &header, &ref)) return &queries->scope;
 	if (header.kind == IpmEa01ControlStatus) {
 		ipm_ea01_scope_t *old = ipm_boot_stopped_control(queries->store.repair, ref);
 		if (old) return old;

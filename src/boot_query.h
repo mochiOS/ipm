@@ -80,6 +80,20 @@ typedef struct ipm_effect_store {
 	uint64_t repair_index, repair_targets;
 } ipm_effect_store_t;
 
+/* 起動時に固定する委任専用の操作と対象。本人用の権限表からは取得しない。 */
+typedef struct ipm_logical_delegation {
+	struct ipm_clock *clock;
+	const ipm_boot_rules_t *rules;
+	const ipm_boot_query_t *operation;
+	const ipm_certificates_t *registry;
+	ipm_effect_store_t *store;
+	uint64_t targets;
+} ipm_logical_delegation_t;
+
+bool ipm_boot_delegable(const ipm_logical_delegation_t *binding, const ipm_ea01_submit_t *request);
+void ipm_boot_delegate_effect(struct ipm_delegation *grant, const ipm_ea01_submit_t *request,
+			      ipm_ea01_record_t *record);
+
 /* 受信処理が保持する停止時点の記録。ACK の上限は照会と変更で独立する。 */
 typedef struct ipm_logical_stop {
 	uint64_t boot_epoch, version;

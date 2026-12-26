@@ -262,7 +262,7 @@ static void signed_contract_boundaries(void) {
 	memcpy(rules.records, types.records, sizeof(types.records));
 	const uint8_t name[] = "::ipm::Queries::value";
 	rules.queries[0] = (ipm_boot_query_t){
-		.name = {name, sizeof(name) - 1}, .request = Request,
+		.name = {name, sizeof(name) - 1}, .request = Request, .modes = BootSelf,
 		.authorize = functions[0].entry, .evaluate = functions[1].entry, .output = U64, .deliveries = 1, .bytes = 9};
 
 	uint8_t args[] = {0x82, 0xf5, 0x1b, 255, 255, 255, 255, 255, 255, 255, 255};

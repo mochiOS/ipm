@@ -53,7 +53,7 @@ static bool select_queries(struct system_queries *queries, ipm_boot_rules_t *rul
 		for (size_t j = 0; j < count; j++) {
 			const ipm_cbor_span_t name = bindings[j].name;
 			if (name.len != entry->name.len || memcmp(name.data, entry->name.data, name.len)) continue;
-			if (entry->effect != (bindings[j].target != 0)) return false;
+			if (!(entry->modes & BootSelf) || entry->effect != (bindings[j].target != 0)) return false;
 			queries->targets[next] = bindings[j].target;
 			rules->queries[next++] = *entry;
 			break;

@@ -132,6 +132,8 @@ static inline uint64_t logical_bit(uint64_t id) {
 	return UINT64_C(1) << (id - LogicalFirst);
 }
 
+enum { BootSelf = 1, BootDelegated = 2 };
+
 typedef struct ipm_boot_query {
 	ipm_cbor_span_t name;
 	const ipm_instruction_t *authorize;
@@ -139,6 +141,7 @@ typedef struct ipm_boot_query {
 	uint16_t first_constraint, constraint_count;
 	uint8_t request;
 	uint8_t output;
+	uint8_t modes;
 	bool effect;
 	uint32_t reads, writes;
 	uint64_t deliveries;
@@ -169,6 +172,9 @@ bool ipm_retire_logical(const ipm_boot_rules_t *rules, const ipm_certificates_t 
 uint64_t ipm_dependents(const ipm_fact_t *facts, size_t count, uint32_t dependency);
 bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t *rules);
 
+ipm_policy_result_t ipm_boot_check_request(const ipm_boot_rules_t *rules,
+					   const ipm_certificates_t *before,
+					   const ipm_certificates_t *candidate, bool delegated);
 ipm_policy_result_t ipm_boot_check_candidate(const ipm_boot_rules_t *rules,
 					     const ipm_certificates_t *before,
 					     const ipm_certificates_t *candidate);

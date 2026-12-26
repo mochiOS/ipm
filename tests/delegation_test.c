@@ -103,7 +103,7 @@ static ipm_ea01_result_t issue(void *context, const ipm_delegation_request_t *gr
 			       const ipm_ea01_submit_t *request) {
 	struct fixture *test = context;
 	Assert(test->grant.consumed && grant->epoch == 2);
-	Assert(request->principal.id == 1 && request->serial == 7);
+	Assert(request->delegated && request->principal.id == 1 && request->serial == 7);
 	Assert(request->arguments.len == 2 && request->arguments.data[1] == 5);
 	test->issued++;
 	if (test->refused)

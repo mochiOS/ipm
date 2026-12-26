@@ -51,6 +51,8 @@ typedef struct ipm_delegation_status {
 /* 保護された受信処理が所有する一回委任。スコープ間で直列化する。
  * 認可、時刻、発行契約を固定できない構成では接続しない。 */
 typedef struct ipm_delegation {
+	/* 論理変更と外部発行は消費の確定点が異なる。どちらか一方だけを登録する。 */
+	const struct ipm_logical_delegation *logical;
 	ipm_ea01_ref_t ref;
 	ipm_ea01_ref_t issuer_scope;
 	ipm_ea01_ref_t agent_scope;
