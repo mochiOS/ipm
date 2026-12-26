@@ -9,6 +9,9 @@
 static unsigned checks;
 static unsigned close_limit;
 static bool allowed;
+static unsigned authorizations;
+static unsigned evaluations;
+static bool withdraw;
 static ipm_policy_result_t injected;
 
 static bool closed(void) {
@@ -16,6 +19,7 @@ static bool closed(void) {
 }
 
 static bool authorized(const ipm_change_t *changes, size_t count) {
+	authorizations++;
 	return allowed && changes && count == 2;
 }
 
@@ -34,6 +38,8 @@ static bool one_step(const ipm_change_t *changes, size_t count) {
 }
 
 static ipm_policy_result_t first(const ipm_change_t *changes, size_t count) {
+	evaluations++;
+	if (withdraw) allowed = false;
 	if (count != 2) return IpmPolicyError;
 	return changes[0].after ? IpmPolicyPass : IpmPolicyReject;
 }
@@ -62,6 +68,15 @@ static void staged_repair(void) {
 	close_limit = 100;
 	allowed = false;
 	Assert(!ipm_repair_commit(&contract, step, 2));
+	Assert(authorizations == 1 && !evaluations);
+
+	/* 評価中の認可取消でも、部分反映や旧証票の破棄はしない。 */
+	allowed = withdraw = true;
+	authorizations = 0;
+	Assert(!ipm_repair_commit(&contract, step, 2));
+	Assert(authorizations == 2 && evaluations == 1);
+	Assert(!x && !y && cache.count == 2);
+	withdraw = false;
 	allowed = true;
 	Assert(!ipm_repair_commit(&contract, both, 2));
 	rules[1].closed_only = false;

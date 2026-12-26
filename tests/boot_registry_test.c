@@ -2176,6 +2176,17 @@ static void logical_repair(void) {
 	stop_checks = authorization_checks = 0;
 	Assert(repair_at(&store, 7, 1, &request) == IpmPolicyPass);
 	Assert(store.version == 2 && store.current.facts[0].state == 1);
+
+	/* 再利用した出力先に以前の証票を残さず、入力と同一のときは元の状態を保つ。 */
+	ipm_certificates_t rebuilt = initial;
+	Assert(ipm_boot_rebuild_repaired(NULL, &store.current, &rebuilt) == IpmPolicyInvalid);
+	Assert(!rebuilt.rule && !rebuilt.count);
+	rebuilt = initial;
+	Assert(ipm_boot_rebuild_repaired(&rules, &store.current, &rebuilt) == IpmPolicyReject);
+	Assert(!rebuilt.rule && !rebuilt.count);
+	Assert(ipm_boot_rebuild_repaired(&rules, &store.current, &store.current) == IpmPolicyInvalid);
+	Assert(store.current.rule == active && store.current.count == 2);
+
 	stop_checks = 0;
 	Assert(ipm_boot_review_repaired(&store, 7, 2) == IpmPolicyReject);
 	Assert(stop_checks == 1);
@@ -2222,6 +2233,8 @@ static void logical_repair(void) {
 	stop_checks = authorization_checks = 0;
 	Assert(repair_at(&store, 7, 2, &request) == IpmPolicyPass);
 	Assert(store.version == 3 && store.current.facts[1].state == 1);
+	Assert(ipm_boot_rebuild_repaired(&rules, &store.current, &rebuilt) == IpmPolicyPass);
+	Assert(ipm_same_projection(&store.current, &rebuilt));
 	Assert(store.repair_boot_epoch == 11 && store.repair_query_ack == 3 && store.repair_effect_ack == 25);
 	Assert(ipm_boot_check_resume(&rules, &store.current, &store.current) == IpmPolicyPass);
 

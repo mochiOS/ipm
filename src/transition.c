@@ -73,7 +73,10 @@ bool ipm_repair_commit(const ipm_repair_t *contract, const ipm_change_t *changes
 	ipm_change_t candidate[IpmTransitionCapacity];
 	const ipm_transition_t *resource = &contract->resource;
 	if (!contract->closed() || !prepare(resource, changes, count, candidate) ||
-	    !resource->invariant || !resource->invariant(candidate, count) ||
+	    !resource->invariant || !contract->authorize(candidate, count))
+		return false;
+
+	if (!resource->invariant(candidate, count) ||
 	    !resource->constraint(candidate, count) || !contract->operation(candidate, count) ||
 	    !check_repair_units(contract, candidate))
 		return false;

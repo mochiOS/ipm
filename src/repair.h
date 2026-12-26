@@ -16,7 +16,8 @@ typedef struct ipm_repair_unit {
 } ipm_repair_unit_t;
 
 /* IPM 内部の固定契約。通常利用の権限・実資源・ゲートは書込対象に含めない。
- * closed は全影響範囲の遮断と停止証拠、authorize は現在の権限・予算・期限を検査する。 */
+ * closed は全影響範囲の遮断と停止証拠、authorize は現在の権限・予算・期限を検査する。
+ * 両方とも評価前と確定直前に呼ぶ。検査中に予算を消費しない。 */
 typedef struct ipm_repair {
 	ipm_transition_t resource;
 	ipm_constraint_t operation;

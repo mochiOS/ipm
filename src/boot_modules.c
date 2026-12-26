@@ -940,8 +940,12 @@ static ipm_policy_result_t evaluate_all(const ipm_boot_rules_t *rules, const ipm
 /* 論理修復後は同じ状態を新しい証票で固定する。全条件の合格前に候補を渡さない。 */
 ipm_policy_result_t ipm_boot_rebuild_repaired(const ipm_boot_rules_t *rules,
 					      const ipm_certificates_t *state, ipm_certificates_t *out) {
-	if (!rules || !rules->count || rules->count > MaxBootRules || !state || !out || state == out)
+	if (!out || state == out) return IpmPolicyInvalid;
+	if (!rules || !rules->count || rules->count > MaxBootRules || !state) {
+		ipm_invalidate(out);
 		return IpmPolicyInvalid;
+	}
+
 	if (!ipm_rebuild_certificates(state, rules->initial.rule, out)) return IpmPolicyReject;
 
 	ipm_policy_result_t result = IpmPolicyReject;

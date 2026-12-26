@@ -25,6 +25,9 @@
 #include "ipm_endian.h"
 #include "platform.h"
 #include "status_stream.h"
+#ifdef IPM_TEST_STAGED_REPAIR
+#include "../tests/staged_repair_fixture.h"
+#endif
 
 #if defined(IPM_LOGICAL_REPAIR) && defined(IPM_SYSTEM_QUERY)
 #ifdef IPM_TEST_REPAIR_STOP
@@ -550,6 +553,9 @@ static ipm_memory_capability_t serve(
 #include "logical_repair.inc"
 	;
 	if (!policy.rules || !ipm_boot_register_repair(&rules, repair.name, repair.targets)) finish(47);
+#ifdef IPM_TEST_STAGED_REPAIR
+	test_staged_repair(&rules);
+#endif
 #endif
 
 	/* 初期状態の検査がすべて終わるまで通信を開始しない。 */
