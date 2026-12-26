@@ -518,7 +518,7 @@ static ipm_memory_capability_t serve(
 	ipm_frame_table_t frames = {0};
 	struct desktop_memory desktop;
 	if ((uintptr_t)window != registered[2].value.space.gpa ||
-	    !ipm_frame_bind(&frames, &policy, &registered[1], window, window_size) ||
+	    !ipm_frame_bind(&frames, &policy, &objects[1], window, window_size) ||
 	    !ipm_memory_certify(&policy))
 		finish(2);
 	policy.fallback = control.target;

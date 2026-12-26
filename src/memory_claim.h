@@ -16,6 +16,9 @@ typedef struct ipm_physical_range {
 bool ipm_physical_range(const ipm_memory_policy_t *policy, ipm_memory_range_t claim,
 			ipm_physical_range_t *range);
 
+bool ipm_exclusive_range(const ipm_memory_policy_t *policy, const ipm_memory_object_t *region,
+			 ipm_physical_range_t *selected);
+
 bool ipm_memory_exclusive(const ipm_memory_policy_t *policy, const ipm_memory_object_t *region);
 
 #endif

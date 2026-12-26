@@ -15,6 +15,35 @@ static const ipm_frame_plan_t writes[] = {
 	{{4, 5}, 2, IpmDmaWrite, {{2, 1}, 0, 2}},
 	{{6, 1}, 3, IpmMediatedWrite, {{2, 1}, 1, 1}}};
 
+static void registered_alias_blocks_fixed_slot(void) {
+	static uint8_t ram[8192] __attribute__((aligned(4096)));
+	const ipm_memory_backing_t mapped[] = {
+		{{1, 1}, (uintptr_t)ram, 4096}, {{2, 2}, (uintptr_t)(ram + 4095), 4097}};
+	ipm_memory_object_t regions[] = {
+		{{7, 2}, 1, IpmMemoryRegion, IpmActive, {.region = {{{1, 1}, 0, 4096}, {1, 3}, true}}},
+		{{8, 1}, 1, IpmMemoryRegion, IpmActive, {.region = {{{2, 2}, 0, 4096}, {2, 3}, true}}}};
+	ipm_memory_policy_t next = {
+		.objects = regions, .count = 2, .backings = mapped, .backing_count = 2};
+	ipm_frame_table_t table = {0};
+
+	/* 別の資源名でも、末尾の1バイトが重なる間は固定枠を消費しない。 */
+	Assert(!ipm_frame_bind(&table, &next, regions, ram, 4096));
+	Assert(!next.allocation && !table.sequence);
+
+	regions[1].value.region.claim.start = 2;
+	Assert(!ipm_frame_bind(&table, &next, regions, ram, 4096));
+	Assert(!next.allocation && !table.sequence);
+
+	next.objects = NULL;
+	Assert(!ipm_frame_bind(&table, &next, regions, ram, 4096));
+	Assert(!next.allocation && !table.sequence);
+
+	next.objects = regions;
+	regions[1].value.region.claim.start = 1;
+	Assert(ipm_frame_bind(&table, &next, regions, ram, 4096));
+	Assert(next.allocation && table.sequence == 1);
+}
+
 static void cpu_stop_does_not_release_aliases(void) {
 	ipm_frame_table_t table = {0};
 	static uint8_t ram[8192] __attribute__((aligned(4096)));
@@ -303,6 +332,7 @@ int main(void) {
 	RunTest(requires_all_stops);
 	RunTest(writer_stop_order);
 	RunTest(execution_aliases_block_writes);
+	RunTest(registered_alias_blocks_fixed_slot);
 	RunTest(cpu_stop_does_not_release_aliases);
 	RunTest(rejects_whole_batch);
 	return ipm_test_end();

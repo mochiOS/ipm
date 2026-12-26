@@ -102,7 +102,7 @@ bool ipm_frame_bind(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
 	if (!region || region->type != IpmMemoryRegion || region->state != IpmActive ||
 	    !valid_ref(region->ref) || !region->version || !region->value.region.initialized ||
 	    !valid_ref(region->value.region.reader) || !window || size != region->value.region.claim.length ||
-	    !ipm_physical_range(policy, region->value.region.claim, &range) ||
+	    !ipm_exclusive_range(policy, region, &range) ||
 	    (uintptr_t)window != range.start || ((range.start | range.end) & 4095u))
 		return false;
 

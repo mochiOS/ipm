@@ -286,34 +286,48 @@ static ipm_ea01_control_phase_t observe_mapping(void *context, ipm_ea01_ref_t ta
 }
 
 #ifdef IPM_MBOOT_RANGE
-/* 共有予定の最後の1バイトに旧内容が残る場合を、実際のゲスト領域で検査する。 */
+/* ゲストの共有予定領域で、停止報告と残存データを別々に検査する。 */
 static void reject_residual_data(void) {
-	const ipm_memory_backing_t backing = {{1, 1}, (uintptr_t)window, sizeof(window)};
+	volatile uint8_t *last = (volatile uint8_t *)&window + sizeof(window) - 1;
+	const ipm_memory_backing_t mapped[] = {
+		{{1, 1}, (uintptr_t)window, sizeof(window)}, {{2, 1}, (uintptr_t)last, 1}};
 	const ipm_memory_object_t region = {
 		{2, 1}, 1, IpmMemoryRegion, IpmActive,
 		{.region = {{{1, 1}, 0, sizeof(window)}, {1, 1}, true}}};
-	ipm_memory_policy_t policy = {.backings = &backing, .backing_count = 1};
+	ipm_memory_policy_t policy = {.backings = mapped, .backing_count = 2};
 	ipm_frame_table_t frames = {0};
-	volatile uint8_t *last = (volatile uint8_t *)&window + sizeof(window) - 1;
 	if (*last) finish(51);
 
-	/* 最後の1バイトへの DMA 予約は、停止申請だけでは消えない。 */
-	const ipm_frame_plan_t dma = {
-		{3, 1}, 1, IpmDmaWrite, {{1, 1}, sizeof(window) - 1, 1}};
-	ipm_frame_ticket_t ticket;
-	if (!ipm_frame_reserve(&frames, &policy, &dma, 1, &ticket) ||
-	    !ipm_frame_close(&frames, ticket) ||
-	    ipm_frame_bind(&frames, &policy, &region, window, sizeof(window)))
-		finish(53);
+	const ipm_frame_plan_t writers[] = {
+		{{1, 1}, 1, IpmCpuWrite, {{1, 1}, sizeof(window) - 4096, 4096}},
+		{{3, 1}, 1, IpmDmaWrite, {{1, 1}, sizeof(window) - 1, 1}},
+		{{5, 1}, 1, IpmMediatedWrite, {{2, 1}, 0, 1}}};
+	ipm_frame_ticket_t tickets[3];
+	if (!ipm_frame_reserve(&frames, &policy, writers, 3, tickets)) finish(53);
+	for (size_t i = 0; i < 3; i++)
+		if (!ipm_frame_close(&frames, tickets[i])) finish(53);
 
-	const uint64_t page_index = (uintptr_t)last >> 12;
-	const ipm_frame_stop_t stopped = {ticket, IpmDmaWrite, page_index, page_index, true, true, true};
-	if (!ipm_frame_release(&frames, &stopped)) finish(54);
+	const uint64_t page = (uintptr_t)last >> 12;
+	const ipm_frame_stop_t cpu = {tickets[0], IpmCpuWrite, page, page, true, true, true};
+	ipm_frame_stop_t dma = {tickets[1], IpmDmaWrite, page, page, false, true, true};
+	if (!ipm_frame_release(&frames, &cpu) || ipm_frame_release(&frames, &dma) ||
+	    ipm_frame_bind(&frames, &policy, &region, window, sizeof(window)) ||
+	    policy.allocation || frames.sequence != 3)
+		finish(54);
 	report("EA MAP: pending DMA reservation blocked publication\n");
 
+	dma.drained = true;
+	if (!ipm_frame_release(&frames, &dma) ||
+	    ipm_frame_bind(&frames, &policy, &region, window, sizeof(window)) ||
+	    policy.allocation || frames.sequence != 3)
+		finish(55);
+	report("EA MAP: mediated alias blocked publication after DMA stop\n");
+
 	*last = 1;
-	if (ipm_frame_bind(&frames, &policy, &region, window, sizeof(window)) ||
-	    policy.allocation || frames.sequence != 1 || *last != 1)
+	const ipm_frame_stop_t alias = {tickets[2], IpmMediatedWrite, page, page, true, true, true};
+	if (!ipm_frame_release(&frames, &alias) ||
+	    ipm_frame_bind(&frames, &policy, &region, window, sizeof(window)) ||
+	    policy.allocation || frames.sequence != 3 || *last != 1)
 		finish(52);
 
 	*last = 0;

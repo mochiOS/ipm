@@ -104,7 +104,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限での停止を確認（system-window-timeout-test）。実時刻の上界は未証明 |
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。実機の電源断と通常起動でのファイル操作は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
-| T45 | 旧別名の停止 | 部分（frame_access_test）。CPU 停止後も DMA と仲介書込みを別々に追跡。停止証拠が不足する7通りで再割当を拒否。range で停止待ちの DMA 予約とゲスト RAM の残存1バイトを個別に拒否。DMA 停止報告は試験用で実機未確認 |
+| T45 | 旧別名の停止 | 部分（frame_access_test）。CPU 停止後も DMA と仲介書込みを別々に追跡。停止証拠が不足する7通りで再割当を拒否。固定枠の確保前と権限発行前に別名を照合。range で CPU 停止後の DMA・仲介予約、DMA 停止後の仲介予約、全停止後の残存1バイトを順に拒否。停止報告は試験用で実機未確認 |
 | T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。再起動をまたぐ全要求の拒否は未確認 |
 | T47–T48 | 列挙の再現性、未登録機器と直接操作 | T47 はオブジェクト射影の全6順列で判定・依存・燃料を照合（invariant_test）。2オブジェクトと2型3辺の全120順列で、全件検証と証票再利用時の列挙順、判定、依存記録、燃料の境界を照合（boot_registry_test）。他のグラフや規則への一般化は未検証。T48 の一部を設定試験と専用 VM で確認。直接割り当て拡張では、署名済みの未登録プロファイルを起動前に拒否（system-profile-reject-test）。原案の完全仲介とは区別する |
 | T49 | 依存関係 | 部分（boot_link_test、modules-import、modules-import-reject）。3件の依存グラフ全512通りを検査。循環、欠落、版・ダイジェストの不一致を拒否。boot_registry_test で登録失敗後の表の消去を確認。modules-query-import で構造体と固定配列を直接の依存先から解決。外部の保護対象型には未対応 |
@@ -882,6 +882,11 @@ QEMU/KVM の 1 CPU と 3 CPU で range、service、modules-recovery-batch、hand
 mBoot の scripts/test-ea-status.sh で text-write と data-execute を指定し、
 対象のアドレスとアクセス種別、対象 VM の隔離、IPM のデータ保持を照合する。
 mnu の署名付き初期実行ページと Linux の起動時の変更は後述する。
+
+固定枠の確保時には実行中のオブジェクト一覧で対象自身を除き、別の資源名でも
+物理範囲が重なる登録や範囲を解決できない登録があれば、枠と通番を消費せずに拒否する。
+起動時の定義との照合は別に行う。frame_access_test では末尾1バイトの重複と
+範囲外の登録を拒否し、隣接する範囲に修正後に同じ表で確保できることを確認する。
 
 IPM の frame_access_test では、同一フレームを参照する CPU・DMA・仲介書き込みの
 予約と停止を扱う。32件までを一括照合し、停止証拠が不足する間は反対の権限を拒否する。
