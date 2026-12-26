@@ -98,8 +98,44 @@ static void unregistered_profile(void) {
 	}
 	Assert(devices.high_water == 0);
 
+	for (unsigned id = 0; id <= UINT8_MAX; id++) {
+		if (id == IpmInputProfile) continue;
+		policy[1] = (uint8_t)id;
+		Assert(!ipm_device_bind_input(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	}
+	Assert(devices.high_water == 0 && !devices.occupied.words[0]);
+
 	policy[1] = IpmDisplayProfile;
 	Assert(ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+}
+
+/* 列挙位置を変えても、同じ PCI 機能を複数の VM へ割り当てない。 */
+static void requester_exclusion(void) {
+	const uint8_t data[IpmDeviceWindowBytes] = {
+		4, 3, 9, 1, 0x18, 0, 0xf4, 0x1a, 0x42, 0x10, [12] = 2, [16] = 1,
+		[34] = 4, [40] = 1, [44] = 1,
+	};
+	uint8_t display[IpmDeviceWindowBytes] = {
+		5, IpmDisplayProfile, 0, 1, 0x18, 0, 3, [8] = 100, [12] = 5, [16] = 1,
+		[27] = 0x20, [33] = 0x40, [40] = 4, 2, 3,
+	};
+	devices = (ipm_device_table_t){0};
+	const ipm_device_lease_t *storage = ipm_device_bind_data(&devices, data, sizeof(data));
+	Assert(storage);
+	if (!storage) return;
+
+	Assert(!ipm_device_bind_window(&devices, display, sizeof(display), display, sizeof(display)));
+	Assert(ipm_device_stop(&devices, storage->contract.group, storage->sequence));
+	Assert(!ipm_device_bind_window(&devices, display, sizeof(display), display, sizeof(display)));
+	Assert(ipm_device_quarantine(&devices, storage->contract.group, storage->sequence));
+	Assert(!ipm_device_bind_window(&devices, display, sizeof(display), display, sizeof(display)));
+	Assert(devices.high_water == 1 && !devices.leases[2].sequence);
+	Assert(devices.occupied.words[0] == (UINT64_C(1) << 9));
+
+	devices = (ipm_device_table_t){0};
+	Assert(ipm_device_bind_window(&devices, display, sizeof(display), display, sizeof(display)));
+	Assert(!ipm_device_bind_data(&devices, data, sizeof(data)));
+	Assert(!devices.leases[0].sequence && devices.occupied.words[0] == 1);
 }
 
 static void separate_input(void) {
@@ -122,6 +158,10 @@ static void separate_input(void) {
 	for (size_t i = 0; i < sizeof(input); i++) frame[i] = input[i];
 	Assert(!ipm_device_bind_input(&devices, input, sizeof(input), frame, sizeof(frame)));
 	frame[2] = 1;
+	input[4] = frame[4] = display[4];
+	Assert(!ipm_device_bind_input(&devices, input, sizeof(input), frame, sizeof(frame)));
+	Assert(devices.high_water == 3 && !devices.leases[3].sequence);
+	input[4] = frame[4] = 0x30;
 	input[12] = frame[12] = 5;
 	Assert(!ipm_device_bind_input(&devices, input, sizeof(input), frame, sizeof(frame)));
 	input[12] = frame[12] = 6;
@@ -250,6 +290,7 @@ static void exclusive(void) {
 
 int main(void) {
 	RunTest(inventory);
+	RunTest(requester_exclusion);
 	RunTest(separate_input);
 	RunTest(invalid_contract);
 	RunTest(unregistered_profile);

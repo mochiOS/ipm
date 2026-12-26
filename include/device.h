@@ -49,6 +49,7 @@ typedef struct ipm_device_lease {
 	ipm_device_contract_t contract;
 	uint64_t sequence;
 	ipm_device_phase_t phase;
+	/* PCI 機能を予約した場合の Requester ID。列挙位置だけの契約では 0。 */
 	uint16_t window_requester;
 } ipm_device_lease_t;
 

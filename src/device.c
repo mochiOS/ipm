@@ -25,9 +25,9 @@ static ipm_device_lease_t *lookup(ipm_device_table_t *table, ipm_resource_ref_t 
 	return &table->leases[group.id - 1];
 }
 
-const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
+static const ipm_device_lease_t *issue(ipm_device_table_t *table,
 		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
-		uint64_t now) {
+		uint64_t now, uint16_t requester) {
 	if (!registered || !observed) return NULL;
 
 	ipm_device_lease_t *lease = lookup(table, registered->group);
@@ -50,10 +50,12 @@ const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 	}
 	if (!present) return NULL;
 
-	/* One isolated driver VM per group. Never reuse a live VM identity. */
+	/* 停止中・隔離中も、列挙位置の異なる同一機能と同じ VM の再使用を拒否する。 */
 	for (unsigned i = 0; i < table->high_water; ++i) {
 		const ipm_device_lease_t *other = &table->leases[i];
-		if (other->phase != IpmDeviceIdle && other->contract.driver.id == registered->driver.id)
+		if (other->phase == IpmDeviceIdle) continue;
+		if (other->contract.driver.id == registered->driver.id ||
+		    (requester && other->window_requester == requester))
 			return NULL;
 	}
 
@@ -61,15 +63,20 @@ const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 		table->high_water = (unsigned)registered->group.id;
 	lease->contract = *registered;
 	lease->sequence++;
-	lease->window_requester = 0;
+	lease->window_requester = requester;
 	lease->phase = IpmDeviceIssued;
 	for (unsigned i = 0; i < IpmDeviceWords; ++i)
 		table->occupied.words[i] |= lease->contract.members.words[i];
 	return lease;
 }
 
-/* Inventory positions and generations come only from the mBoot control page.
- * Policy supplies the expected owner and rights independently of the frame. */
+const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
+		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
+		uint64_t now) {
+	return issue(table, registered, observed, now, 0);
+}
+
+/* 各方式で照合済みの PCI 識別番号を、列挙位置と同時に予約する。 */
 static const ipm_device_lease_t *bind_function(ipm_device_table_t *table, const uint8_t *frame,
 		ipm_device_contract_t registered, ipm_device_access_t access, uint64_t expires) {
 	const unsigned index = frame[2];
@@ -80,7 +87,7 @@ static const ipm_device_lease_t *bind_function(ipm_device_table_t *table, const 
 	observed.driver.generation = ipm_read_le64(frame + 16);
 	observed.access = access;
 	observed.expires = expires;
-	return ipm_device_issue(table, &registered, &observed, 0);
+	return issue(table, &registered, &observed, 0, ipm_read_le16(frame + 4));
 }
 
 const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
@@ -170,10 +177,7 @@ static const ipm_device_lease_t *bind_window(ipm_device_table_t *table, uint8_t 
 	if (policy_size != size || !window_contract(&contract, profile, policy, frame, size))
 		return NULL;
 
-	const ipm_device_lease_t *lease = bind_function(table, frame, contract,
-						       observed_access(frame), ipm_read_le32(frame + 8));
-	if (lease) table->leases[contract.group.id - 1].window_requester = ipm_read_le16(policy + 4);
-	return lease;
+	return bind_function(table, frame, contract, observed_access(frame), ipm_read_le32(frame + 8));
 }
 
 bool ipm_device_recheck_window(const ipm_device_lease_t *lease, const uint8_t *policy,
