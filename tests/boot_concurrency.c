@@ -317,3 +317,44 @@ void interrupt_repair_review(ipm_effect_store_t *store) {
 	Assert(!pthread_join(worker, NULL));
 	Assert(!stop.read && stop.review == IpmPolicyReject);
 }
+
+/* EA-T33。実際の集合走査の入口で別スレッドを動かす。燃料や戻り値は変更しない。 */
+static _Thread_local ipm_effect_store_t *scanning;
+static _Thread_local bool isolate;
+static _Thread_local unsigned scans;
+
+void interrupt_next_scan(ipm_effect_store_t *store, bool quarantine) {
+	scanning = store;
+	isolate = quarantine;
+	scans = 0;
+}
+
+unsigned finish_scan(void) {
+	scanning = NULL;
+	return scans;
+}
+
+static void *close_scan(void *arg) {
+	ipm_boot_close_effect(arg);
+	return NULL;
+}
+
+static void *isolate_scan(void *arg) {
+	ipm_boot_quarantine(arg);
+	return NULL;
+}
+
+ipm_lookup_status_t __real_ipm_count(ipm_observation_t *, uint64_t, uint64_t *);
+
+ipm_lookup_status_t __wrap_ipm_count(ipm_observation_t *view, uint64_t kind, uint64_t *count) {
+	/* 1 回目は通常どおり完了させ、2 回目の入口で停止を確定させる。 */
+	if (scanning && view->change && view->change->created == logical_bit(32) && ++scans == 2) {
+		ipm_effect_store_t *store = scanning;
+		pthread_t worker;
+		int result = pthread_create(&worker, NULL, isolate ? isolate_scan : close_scan, store);
+		Assert(!result);
+		if (!result) Assert(!pthread_join(worker, NULL));
+		Assert(ipm_boot_effect_stopped(store));
+	}
+	return __real_ipm_count(view, kind, count);
+}

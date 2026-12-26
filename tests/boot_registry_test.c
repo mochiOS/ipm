@@ -2400,8 +2400,60 @@ static void cross_module_seal(void) {
 #include "boot_delegation_cases.h"
 #include "boot_delegated_query.h"
 
+static ipm_policy_result_t prepare_scan(ipm_effect_store_t *store, ipm_effect_candidate_t *candidate,
+					bool exhaust) {
+	static const uint8_t name[] = "::ipm::Ops::add";
+	const uint8_t short_scan[] = {0x82, 3, 7};
+	const uint8_t long_scan[] = {0x82, 0x1a, 0, 0x0f, 0x42, 0x40, 7};
+	const ipm_ea01_submit_t request = {
+		.operation = {name, sizeof(name) - 1}, .version = 1,
+		.arguments = {exhaust ? long_scan : short_scan, exhaust ? sizeof(long_scan) : sizeof(short_scan)}};
+
+	return ipm_boot_prepare_effect(&rules, store, &request, logical_bit(32), candidate);
+}
+
+static void scan_limit(void) {
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	ipm_effect_store_t store = {.current = initial, .version = 1};
+	ipm_effect_candidate_t candidate;
+	Assert(prepare_scan(&store, &candidate, true) == IpmPolicyLimit);
+	Assert(ipm_boot_commit_effect(&store, &candidate) == IpmPolicyInvalid);
+	Assert(store.version == 1 && ipm_same_projection(&store.current, &initial));
+	Assert(prepare_scan(&store, &candidate, false) == IpmPolicyPass);
+	Assert(ipm_boot_commit_effect(&store, &candidate) == IpmPolicyPass);
+	Assert(store.version == 2 && store.current.count == initial.count + 1);
+}
+
+#ifdef IPM_TEST_CONCURRENCY
+void interrupt_next_scan(ipm_effect_store_t *store, bool quarantine);
+unsigned finish_scan(void);
+
+static void stop_during_scan(void) {
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	for (unsigned mode = 0; mode < 4; mode++) {
+		ipm_effect_store_t store = {.current = initial, .version = 1};
+		ipm_effect_candidate_t prior, pending;
+		Assert(prepare_scan(&store, &prior, false) == IpmPolicyPass);
+
+		/* 停止だけの場合と隔離の場合で、短い評価と燃料切れの両方を確認する。 */
+		const bool exhaust = mode & 1;
+		interrupt_next_scan(&store, mode & 2);
+		const ipm_policy_result_t result = prepare_scan(&store, &pending, exhaust);
+		const unsigned scans = finish_scan();
+		Assert(exhaust ? (scans > 3 && scans < 1000000) : scans == 3);
+		Assert(result == (exhaust ? IpmPolicyLimit : IpmPolicyPass));
+		Assert(ipm_boot_effect_stopped(&store));
+		Assert(ipm_boot_commit_effect(&store, &prior) == IpmPolicyReject);
+		Assert(ipm_boot_commit_effect(&store, &pending) == (exhaust ? IpmPolicyInvalid : IpmPolicyReject));
+		Assert(store.version == 1 && !store.issued && !store.retired);
+		Assert(ipm_same_projection(&store.current, &initial));
+		Assert(store.current.cost[0] == initial.cost[0] && store.current.dependencies[0] == initial.dependencies[0]);
+	}
+}
+#endif
+
 int main(int argc, char **argv) {
-	if (argc != 11 || !load(argv[1])) return 1;
+	if (argc != 12 || !load(argv[1])) return 1;
 	RunTest(registration);
 	RunTest(malformed_constraints);
 	RunTest(operation_constraints);
@@ -2464,6 +2516,11 @@ int main(int argc, char **argv) {
 	RunTest(delegated_query_lost_reply);
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(concurrent_delegated_creation);
+#endif
+	if (!load(argv[11])) return 1;
+	RunTest(scan_limit);
+#ifdef IPM_TEST_CONCURRENCY
+	RunTest(stop_during_scan);
 #endif
 	return ipm_test_end();
 }

@@ -91,11 +91,12 @@ if (IPM_EAC)
     target_link_libraries(ipm_boot_registry_test PRIVATE ipm_core)
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(ipm_boot_registry_test PRIVATE tests/boot_concurrency.c)
+        target_link_options(ipm_boot_registry_test PRIVATE "LINKER:--wrap=ipm_count")
         target_link_libraries(ipm_boot_registry_test PRIVATE Threads::Threads)
         target_compile_definitions(ipm_boot_registry_test PRIVATE IPM_TEST_CONCURRENCY)
     endif ()
 
-    foreach (fixture IN ITEMS boot_query boot_resource boot_effect boot_relation_limit boot_enum boot_repair boot_lifetime boot_seal boot_delegate)
+    foreach (fixture IN ITEMS boot_query boot_resource boot_effect boot_relation_limit boot_enum boot_repair boot_lifetime boot_seal boot_delegate boot_stop)
         set(module "${CMAKE_CURRENT_BINARY_DIR}/${fixture}.eam")
         add_custom_command(OUTPUT "${module}"
                 COMMAND "${CMAKE_COMMAND}" -E rm -f "${module}"
@@ -116,7 +117,7 @@ if (IPM_EAC)
             DEPENDS boot_seal.eam tests/boot_maintain.idl tests/boot_maintain.c "${IPM_EAC}"
             VERBATIM)
     target_sources(ipm_boot_registry_test PRIVATE boot_maintain.eam)
-    add_test(NAME boot_registry_test COMMAND ipm_boot_registry_test boot_query.eam boot_resource.eam boot_effect.eam boot_relation_limit.eam boot_enum.eam boot_repair.eam boot_lifetime.eam boot_seal.eam boot_maintain.eam boot_delegate.eam)
+    add_test(NAME boot_registry_test COMMAND ipm_boot_registry_test boot_query.eam boot_resource.eam boot_effect.eam boot_relation_limit.eam boot_enum.eam boot_repair.eam boot_lifetime.eam boot_seal.eam boot_maintain.eam boot_delegate.eam boot_stop.eam)
 endif ()
 
 if (UNIX)
