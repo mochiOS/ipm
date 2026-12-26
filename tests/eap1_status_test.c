@@ -514,14 +514,35 @@ static void test_mapping_view(void) {
 	Assert(!stopped_row(&first, &state, 1, row, UINT64_MAX, plan, true));
 	struct mapping_progress current = first;
 	Assert(stopped_row(&current, &state, 1, row, sizeof(row), plan, true));
+	Assert(consistent_delivery(&current, DeliveryHandedOff));
+	Assert(!consistent_delivery(&current, DeliveryCancelled));
+	Assert(!consistent_delivery(&current, DeliveryUnknown));
 	Assert(!stopped_row(&current, &state, 1, row, sizeof(row), plan, true));
 
 	row[130] = 3;
 	Assert(!stopped_row(&first, &state, 1, row, sizeof(row), plan, false));
-	Assert(stopped_row(&first, &state, 1, row, sizeof(row), plan, true));
+	current = first;
+	Assert(stopped_row(&current, &state, 1, row, sizeof(row), plan, true));
+	Assert(!consistent_delivery(&current, DeliveryCancelled));
+	Assert(consistent_delivery(&current, DeliveryHandedOff));
+
 	row[130] = 5;
 	row[56] = 0;
+	Assert(!stopped_row(&current, &state, 1, row, sizeof(row), plan, true));
+	Assert(!stopped_row(&first, &state, 1, row, sizeof(row), plan, true));
+
+	/* 取消時の遮断位置は直前の発行位置に一致する。 */
+	row[ViewHeader + sizeof(bytes)] = 5;
+	first = (struct mapping_progress){0};
+	row[56] = 5;
+	row[130] = 2;
+	Assert(stopped_row(&first, &state, 1, row, sizeof(row), plan, false));
+	row[56] = 0;
+	row[130] = 5;
 	Assert(stopped_row(&first, &state, 1, row, sizeof(row), plan, true));
+	Assert(consistent_delivery(&first, DeliveryCancelled));
+	Assert(!consistent_delivery(&first, DeliveryHandedOff));
+	Assert(!consistent_delivery(&first, DeliveryUnknown));
 	Assert(!stopped_row(&first, &state, 1, row, sizeof(row), plan, false));
 }
 

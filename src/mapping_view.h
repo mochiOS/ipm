@@ -6,7 +6,7 @@
 #ifndef IPM_MAPPING_VIEW_H
 #define IPM_MAPPING_VIEW_H
 
-#include "eap1_status.h"
+#include "mapping_delivery.h"
 #include "ipm_endian.h"
 
 #if __STDC_HOSTED__
@@ -18,7 +18,14 @@ enum { ViewHeader = 131, ViewTrailer = 24, ViewPlanLimit = 96 };
 struct mapping_progress {
 	uint64_t last;
 	uint64_t cutoff;
+	enum { TailPending, TailIssued, TailCancelled } tail;
 };
+
+/* 発行後に結果不明でも消費は確定している。照会で未発行に戻してはならない。 */
+static inline bool consistent_delivery(const struct mapping_progress *progress, enum mapping_delivery delivery) {
+	return (progress->tail == TailIssued && delivery == DeliveryHandedOff) ||
+	       (progress->tail == TailCancelled && delivery == DeliveryCancelled);
+}
 
 /* 状態照会で取得した版と候補を、各行の固定ヘッダーに照合する。 */
 static inline bool stopped_header(const uint8_t *row, const ipm_eap1_state_t *state, uint64_t epoch) {
@@ -35,6 +42,7 @@ static inline bool stopped_header(const uint8_t *row, const ipm_eap1_state_t *st
 static inline bool stopped_row(struct mapping_progress *progress, const ipm_eap1_state_t *state,
 			       uint64_t epoch, const uint8_t *row, uint64_t length,
 			       ipm_cbor_span_t plan, bool final) {
+	if (progress->tail != TailPending) return false;
 	if (!plan.len || plan.len > ViewPlanLimit || length != ViewHeader + plan.len + ViewTrailer ||
 	    !stopped_header(row, state, epoch) || memcmp(row + ViewHeader, plan.data, plan.len))
 		return false;
@@ -45,11 +53,15 @@ static inline bool stopped_row(struct mapping_progress *progress, const ipm_eap1
 	    ipm_read_le64(trailer + 8) || ipm_read_le64(trailer + 16)) return false;
 
 	const uint64_t issued = ipm_read_le64(row + 56);
-	if (final && !issued && row[130] == 5) return progress->last == cutoff;
+	if (final && !issued && row[130] == 5) {
+		if (progress->last != cutoff) return false;
+		progress->tail = TailCancelled;
+		return true;
+	}
 	if (issued <= progress->last || issued > cutoff || (final && issued != cutoff) ||
 	    (row[130] != 2 && !(final && row[130] == 3))) return false;
 
-	*progress = (struct mapping_progress){issued, cutoff};
+	*progress = (struct mapping_progress){issued, cutoff, final ? TailIssued : TailPending};
 	return true;
 }
 

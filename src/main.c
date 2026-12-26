@@ -31,8 +31,8 @@ static uint8_t mapping_epoch = 1;
 #include "mapping_view.h"
 
 /* 登録順に計画を再構成する。停止の照合中は同じ参照を保持する。 */
-static bool stopped_rows(ipm_eap1_ref_t view, const ipm_eap1_state_t *state, size_t count) {
-	struct mapping_progress progress = {0};
+static bool stopped_rows(ipm_eap1_ref_t view, const ipm_eap1_state_t *state, size_t count,
+			 struct mapping_progress *progress) {
 	for (size_t i = 0; i < count; i++) {
 		ipm_memory_permit_t next = permit;
 		next.operation.id += i;
@@ -41,14 +41,18 @@ static bool stopped_rows(ipm_eap1_ref_t view, const ipm_eap1_state_t *state, siz
 		if (!size) return false;
 
 		const uint64_t length = call3(ReadViewPlan, view.id, view.generation, i);
-		if (!stopped_row(&progress, state, permit.epoch, page, length,
+		if (!stopped_row(progress, state, permit.epoch, page, length,
 				 (ipm_cbor_span_t){plan, size}, i + 1 == count)) return false;
 	}
 	return true;
 }
 
-static bool stopped_batch(ipm_eap1_status_session_t *session, size_t count) {
-	if (count < 2 || mapping_epoch != permit.epoch) return true;
+static bool has_batch(void) {
+	return mappings.count > 1 && mapping_epoch == permit.epoch;
+}
+
+static bool stopped_batch(ipm_eap1_status_session_t *session, struct mapping_progress *progress) {
+	const size_t count = mappings.count;
 	if (count > IPM_MAPPING_LIMIT || !mappings.closed) return false;
 
 	size_t size;
@@ -62,7 +66,7 @@ static bool stopped_batch(ipm_eap1_status_session_t *session, size_t count) {
 		return false;
 
 	/* 照合失敗でも参照を解放する。解放が確認できない状態で再開しない。 */
-	const bool stopped = stopped_rows(reply.view, &session->observed, count);
+	const bool stopped = stopped_rows(reply.view, &session->observed, count, progress);
 	if (ipm_eap1_view_release(session, reply.view, page, sizeof(page), &size) != IpmEap1StatusOk ||
 	    !exchange_control(session, size, &reply) || reply.status != IpmEap1Ok) return false;
 	return stopped;
@@ -242,7 +246,8 @@ static ipm_ea01_control_phase_t observe_mapping(void *context, ipm_ea01_ref_t ta
 	if (target.id != 10 || target.generation != 1 || !mapping_stopped(policy->context))
 		return IpmEa01ControlQuarantined;
 #if IPM_MAPPING_LIMIT > 1
-	if (!stopped_batch(policy->context, mappings.count)) return IpmEa01ControlQuarantined;
+	struct mapping_progress progress = {0};
+	if (has_batch() && !stopped_batch(policy->context, &progress)) return IpmEa01ControlQuarantined;
 #endif
 	return IpmEa01ControlStopped;
 }
@@ -252,6 +257,21 @@ static enum mapping_delivery mapping_delivery_record(ipm_eap1_status_session_t *
 	ipm_eap1_status_reply_t reply;
 	if (!operation_status(session, &reply)) return DeliveryUnknown;
 	return stopped_delivery(&reply, mapping_epoch);
+}
+
+static enum mapping_delivery resolve_delivery(ipm_eap1_status_session_t *session, bool registered) {
+	/* 登録が確認できなければ EXECUTE は送っていない。受理済みの予算は戻さない。 */
+	if (!registered) return DeliveryCancelled;
+
+#if IPM_MAPPING_LIMIT > 1
+	if (has_batch()) {
+		struct mapping_progress progress = {0};
+		if (!stopped_batch(session, &progress)) return DeliveryUnknown;
+		const enum mapping_delivery delivery = mapping_delivery_record(session);
+		return consistent_delivery(&progress, delivery) ? delivery : DeliveryUnknown;
+	}
+#endif
+	return mapping_delivery_record(session);
 }
 
 /* 応答喪失や遮断時だけ、停止完了と引き渡しを別々に確認する。 */
@@ -266,12 +286,8 @@ static __attribute__((cold)) ipm_ea01_result_t resolve_mapping(ipm_eap1_status_s
 	const ipm_ea01_result_t unknown = {
 		IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
 	if (!mapping_stopped(context)) return unknown;
-#if IPM_MAPPING_LIMIT > 1
-	if (registered && !stopped_batch(context, mappings.count)) return unknown;
-#endif
 
-	/* 登録が確認できなければ EXECUTE は送っていない。受理済みの予算は戻さない。 */
-	const enum mapping_delivery delivery = registered ? mapping_delivery_record(context) : DeliveryCancelled;
+	const enum mapping_delivery delivery = resolve_delivery(context, registered);
 	if (delivery == DeliveryUnknown) return unknown;
 
 #ifdef IPM_RECOVERY

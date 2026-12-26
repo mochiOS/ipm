@@ -1163,11 +1163,23 @@ static void test_submit(void) {
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 	request(IpmEa01Ack, 5, ack, sizeof(ack), retired, sizeof(retired));
 	second[4] = 9;
-	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 9, 0, 2, 1, 0xf6};
+	/* 親権限を外した場合は認可で拒否し、権限が残る場合は閉じた表への追記を拒否する。 */
+#ifdef IPM_TEST_PARENT_CUTOFF
+	const uint8_t reason = IpmEa01ReasonDenied;
+#else
+	const uint8_t reason = IpmEa01ReasonConflict;
+#endif
+	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 9, 0, 2, reason, 0xf6};
 	request(IpmEa01Submit, 6, second, sizeof(second), refused, sizeof(refused));
 	request(IpmEa01ControlStop, 7, stop, sizeof(stop), stopped, sizeof(stopped));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(68);
+#ifdef IPM_TEST_PARENT_CUTOFF
 	report("EA MAP: first mapping restored; reserved and fresh children denied\n");
+#elif defined(IPM_TEST_HANDOFF_RECOVERY)
+	report("EA MAP: both handoffs confirmed once; private pages restored\n");
+#else
+	report("EA MAP: second handoff cancelled; private pages restored\n");
+#endif
 #elif defined(IPM_MBOOT_EXECUTE_LOSS)
 	/* 停止しても結果が不明なら、確認応答で二件目の記録を破棄できない。 */
 	const uint8_t retained[] = {0x83, 0, 3, 1};
