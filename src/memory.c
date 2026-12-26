@@ -325,7 +325,7 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 	uint8_t pending[sizeof(policy->plan)];
 	uint8_t *destination = policy->plan_size ? pending : policy->plan;
 	const size_t length = ipm_memory_plan(mapping, &next, destination, sizeof(policy->plan));
-	if (!length || !ipm_memory_publication_fits(mapping, policy->permit, submit->arguments.len))
+	if (!length || !ipm_memory_publication_fits(mapping, &next, submit->arguments.len))
 		return refuse(IpmEa01ReasonResourceLimit);
 
 	/* 消費前に全祖先の記録枠を確保する。確定後は発行前に必ず残回数を固定する。 */

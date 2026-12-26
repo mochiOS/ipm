@@ -1260,10 +1260,29 @@ static void test_submit(void) {
 		const uint64_t expected = ExpectedMappings == 2 && i == 1 ? PrivateWitness - i : 0;
 		if (window[i][WordsPerPage - 1] != expected) finish(63);
 	}
-	request(IpmEa01ControlStop, 7, stop, sizeof(stop), stopped, sizeof(stopped));
+	/* ACK で空いた一枠を使い切る。枠内の拒否と、枠外の未受理を区別する。 */
+	const uint8_t exhausted[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 11, 0, 2, IpmEa01ReasonDenied, 0xf6};
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 11, 0xf4};
+	submit[4] = 11;
+	request(IpmEa01Submit, 7, submit, sizeof(submit), exhausted, sizeof(exhausted));
+	submit[4] = 12;
+	request(IpmEa01Submit, 8, submit, sizeof(submit), denied, sizeof(denied));
+	request(IpmEa01Status, 9, status, sizeof(status), exhausted, sizeof(exhausted));
+	if (window[0][0] || window[2][0]) finish(66);
+
+	request(IpmEa01ControlStop, 10, stop, sizeof(stop), stopped, sizeof(stopped));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(64);
-	request(IpmEa01Submit, 8, more, sizeof(more), done, sizeof(done));
+	request(IpmEa01Submit, 11, more, sizeof(more), done, sizeof(done));
+	request(IpmEa01ControlStop, 12, stop, sizeof(stop), stopped, sizeof(stopped));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(65);
+
+	/* 通常の記録を全件回収しても停止記録は残る。 */
+	const uint8_t all[] = {0x82, 0x82, 11, 1, 11};
+	const uint8_t control[] = {0x81, 0x82, 9, 1};
+	request(IpmEa01Ack, 13, all, sizeof(all), retired, sizeof(retired));
+	request(IpmEa01Status, 14, status, sizeof(status), denied, sizeof(denied));
+	request(IpmEa01ControlStatus, 15, control, sizeof(control), stopped, sizeof(stopped));
+	report("EA CONTROL: full ledger refused admission; stop survived retirement\n");
 #ifdef IPM_EXPECT_POLICY_REASON
 	report("EA MAP: signed reserve denied third mapping; first two restored\n");
 #elif IPM_TEST_MAPPING_LIMIT == 2

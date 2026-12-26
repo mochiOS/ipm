@@ -225,8 +225,16 @@ static bool close_gate(ipm_eap1_status_session_t *session, enum mapping_stop_cau
 	return command(session, IpmEap1CloseGate, close, sizeof(close), 0xf6);
 }
 
+#ifdef IPM_TEST_CAPACITY
+#include "../tests/capacity_fixture.h"
+#endif
+
 static bool close_mapping(void *context, ipm_ea01_ref_t target) {
-	return target.id == 10 && target.generation == 1 && close_gate(context, MappingRevoked);
+	if (target.id != 10 || target.generation != 1) return false;
+#ifdef IPM_TEST_CAPACITY
+	fill_control_slots(context);
+#endif
+	return close_gate(context, MappingRevoked);
 }
 
 static bool mapping_stopped(ipm_eap1_status_session_t *session) {
@@ -245,6 +253,9 @@ static ipm_ea01_control_phase_t observe_mapping(void *context, ipm_ea01_ref_t ta
 	const ipm_memory_policy_t *policy = context;
 	if (target.id != 10 || target.generation != 1 || !mapping_stopped(policy->context))
 		return IpmEa01ControlQuarantined;
+#ifdef IPM_TEST_CAPACITY
+	check_pinned_capacity(policy->context);
+#endif
 #if IPM_MAPPING_LIMIT > 1
 	struct mapping_progress progress = {0};
 	if (has_batch() && !stopped_batch(policy->context, &progress)) return IpmEa01ControlQuarantined;

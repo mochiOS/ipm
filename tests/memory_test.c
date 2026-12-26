@@ -1094,6 +1094,19 @@ static void mapping_batch_refuses_overlap_before_debit(void) {
 static void rejected_append_preserves_the_committed_plan(void) {
 	struct fixture test;
 	setup(&test);
+
+	/* 操作番号 23 では二件目も枠に収まり、24 では一バイト超過する。 */
+	ipm_memory_gate_t dependencies[sizeof(gates) / sizeof(gates[0])];
+	memcpy(dependencies, gates, sizeof(gates));
+	dependencies[0].ref.generation = UINT64_MAX;
+	dependencies[1].ref.generation = UINT64_MAX;
+	dependencies[2].ref.generation = UINT32_MAX;
+	dependencies[3].ref.generation = UINT16_MAX;
+	ipm_memory_permit_t candidate = permit;
+	candidate.operation.id = 23;
+	candidate.gates = dependencies;
+	test.policy.permit = &candidate;
+
 	ipm_memory_batch_t batch = {.limit = 2};
 	test.policy.batch = &batch;
 	test.objects[2].value.space.length = 8192;
@@ -1106,19 +1119,18 @@ static void rejected_append_preserves_the_committed_plan(void) {
 	uint8_t saved[sizeof(test.policy.plan)];
 	memcpy(saved, test.policy.plan, length);
 
-	/* 二件目の射影が上限を超えても、一件目の照会に使う計画は変えない。 */
-	ipm_memory_gate_t dependencies[sizeof(gates) / sizeof(gates[0])];
-	memcpy(dependencies, gates, sizeof(gates));
-	ipm_memory_permit_t candidate = permit;
-	candidate.gates = dependencies;
-	for (size_t i = 0; i < candidate.count; i++) dependencies[i].ref.generation = UINT64_MAX;
-	test.policy.permit = &candidate;
-
 	const uint8_t second[] = {
 		0x86, 0x82, 3, 1, 0x82, 2, 1, 0x1a, 0, 3, 0x30, 0, 0x19, 0x10, 0, 0x19, 0x10, 0, 1};
 	ipm_ea01_submit_t append = request;
 	append.serial++;
 	append.arguments = (ipm_cbor_span_t){second, sizeof(second)};
+	Assert(ipm_memory_publication_fits(&test.mapping, &candidate, sizeof(second)));
+	ipm_memory_permit_t next = candidate;
+	next.operation.id++;
+	Assert(!ipm_memory_publication_fits(&test.mapping, &next, sizeof(second)));
+
+	Assert(ipm_memory_issue(&test.policy, &append).reason == IpmEa01ReasonResourceLimit);
+	for (size_t i = 0; i < candidate.count; i++) dependencies[i].ref.generation = UINT64_MAX;
 	Assert(ipm_memory_issue(&test.policy, &append).reason == IpmEa01ReasonResourceLimit);
 	Assert(test.issued == 1 && batch.count == 1 && !batch.closed);
 	Assert(test.objects[4].value.capability.remaining == 1);
