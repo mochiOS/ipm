@@ -69,6 +69,9 @@ typedef struct ipm_query_disclosure {
 	ipm_ea01_ref_t target;
 	uint64_t version;
 	ipm_ea01_ref_t authority;
+	/* 両方ゼロなら従来の単一値。範囲は先頭を 0 とする送出単位で固定する。 */
+	size_t first;
+	size_t units;
 	ipm_query_budget_t budget;
 	bool (*authorize)(void *, const ipm_query_grant_t *, ipm_query_boundary_t);
 	bool consumed;

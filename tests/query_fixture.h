@@ -84,7 +84,10 @@ static ipm_ea01_control_phase_t observe_sample(void *context, ipm_ea01_ref_t tar
 static bool allow_return(void *context, const ipm_query_grant_t *grant, ipm_query_boundary_t boundary) {
 	(void)context;
 	(void)boundary;
-	return !closed && samples == 2 && grant->origin == 5 && grant->request.authority.id == 16 &&
+#ifndef IPM_TEST_QUERY_RANGE
+	if (samples != 2) return false;
+#endif
+	return !closed && grant->origin == 5 && grant->request.authority.id == 16 &&
 	       grant->request.authority.generation == 1 && grant->value.version == 1;
 }
 
@@ -92,8 +95,13 @@ static void configure_sample(ipm_ea01_scope_config_t *config) {
 	static ipm_ea01_record_t records[2];
 	static uint8_t envelopes[2 * MailboxLimit];
 	static ipm_query_disclosure_t rule = {
-		.origin = 5, .target = {5, 1}, .version = 1, .authority = {16, 1},
-		.budget = {1, 1}, .authorize = allow_return};
+		.origin = 5, .version = 1, .authority = {16, 1}, .authorize = allow_return,
+#ifdef IPM_TEST_QUERY_RANGE
+		.target = {3, 1}, .first = 1, .units = 1, .budget = {1, 3}
+#else
+		.target = {5, 1}, .budget = {1, 1}
+#endif
+	};
 	static const ipm_query_t query = {grants, 2, 9, 3, read_sample, allow_sample, send_sample, NULL, resolve_sample};
 
 	config->records = records;

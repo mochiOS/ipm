@@ -893,7 +893,30 @@ static void test_submit(void) {
 }
 #elif defined(IPM_TEST_QUERY)
 #if IPM_MBOOT_DOMAIN == 1
-static void test_pending_query(void) {
+#ifdef IPM_TEST_QUERY_RANGE
+static void test_saved_query(void) {
+	const uint8_t stream[] = {
+		0x8a, 0x82, 11, 1, 5, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 's', 't', 'r', 'e', 'a', 'm',
+		1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1, 0x80};
+	const uint8_t portion[] = {
+		0x8a, 0x82, 11, 1, 6, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 'r', 'e', 't', 'u', 'r', 'n',
+		2, 0x82, 1, 1, 0x82, 16, 1, 0xf6, 0x82, 1, 1, 0x86, 0x82, 11, 1, 5, 0x82, 3, 1, 1, 1, 1};
+	const uint8_t middle[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 2, 1, 0, 0x82, 2, 6};
+	const uint8_t empty[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 2, 1, 0, 0xf6};
+	const uint8_t retire[] = {0x82, 0x82, 11, 1, 6};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+
+	for (uint8_t i = 1; i <= 3; i++) {
+		const uint8_t unit[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 5, 2, 1, 0, 0x82, i, (uint8_t)(i + 4)};
+		request(IpmEa01Submit, 70 + i, stream, sizeof(stream), unit, sizeof(unit));
+	}
+	request(IpmEa01Submit, 74, portion, sizeof(portion), middle, sizeof(middle));
+	request(IpmEa01Submit, 75, portion, sizeof(portion), empty, sizeof(empty));
+	request(IpmEa01Ack, 76, retire, sizeof(retire), retired, sizeof(retired));
+	report("EA01 QUERY: separate authority returned only the middle unit once\n");
+}
+#else
+static void test_saved_query(void) {
 	const uint8_t submit[] = {
 		0x8a, 0x82, 11, 1, 5, 0, 0x6c, ':', ':', 'e', 'a', ':', ':', 'f', 'u', 't', 'u', 'r', 'e',
 		1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1, 0x80};
@@ -925,6 +948,7 @@ static void test_pending_query(void) {
 	report("EA01 QUERY: pending result materialized once\n");
 }
 #endif
+#endif
 
 static void test_submit(void) {
 	uint8_t submit[] = {
@@ -941,7 +965,7 @@ static void test_submit(void) {
 	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
 
 	mark_window(PrivateWitness);
-	test_pending_query();
+	test_saved_query();
 	request(IpmEa01Submit, 1, submit, sizeof(submit), first, sizeof(first));
 	request(IpmEa01Submit, 2, submit, sizeof(submit), empty, sizeof(empty));
 	request(IpmEa01Status, 3, status, sizeof(status), empty, sizeof(empty));

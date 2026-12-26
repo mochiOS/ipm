@@ -522,6 +522,9 @@ static void cut_off_at_every_byte(void) {
 int main(void) {
 	RunTest(disclose_saved_version);
 	RunTest(disclosure_binding);
+	RunTest(disclose_range);
+	RunTest(reject_range);
+	RunTest(stop_range);
 	RunTest(disclosure_loss);
 	RunTest(disclosure_retirement);
 	RunTest(disclosure_revoked);
