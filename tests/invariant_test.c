@@ -110,6 +110,48 @@ static void tracks_membership_and_generation(void) {
 	Assert(calls == 2 && current.facts[0].ref.generation == 3);
 }
 
+/* EA-T25。集合が空になっても監視を続け、同じ位置の旧証票を使わない。 */
+static void replaces_dynamic_units(void) {
+	ipm_fact_t facts[] = {
+		{.ref = {1, 1}, .kind = Observer},
+		{.ref = {2, 1}, .kind = Target, .state = 1},
+		{.ref = {3, 1}, .kind = Target, .state = 1},
+	};
+	ipm_certificates_t current = {0};
+	Assert(ipm_certify(&current, facts, 3, ordered));
+	Assert(current.dependencies[0] == 7);
+
+	calls = 0;
+	Assert(ipm_certify(&current, facts, 1, ordered));
+	Assert(calls == 1 && current.dependencies[0] == 1);
+	for (size_t i = 1; i < IpmInvariantCapacity; i++) {
+		Assert(!current.dependencies[i] && !current.cost[i]);
+		Assert(!current.facts[i].ref.id && !current.facts[i].ref.generation);
+	}
+
+	/* 同じ ID の次世代と、新しい ID の対象を同時に登録する。 */
+	facts[1].ref.generation++;
+	facts[2].ref.id = 4;
+	calls = 0;
+	Assert(ipm_certify(&current, facts, 3, ordered));
+	Assert(calls == 3 && current.dependencies[0] == 7);
+	Assert(current.facts[1].ref.generation == 2 && current.facts[2].ref.id == 4);
+
+	/* 件数が同じでも、新たな先頭要素を検査する。失敗した候補は公開しない。 */
+	facts[1].ref.id = 5;
+	facts[2].state = 0;
+	Assert(!ipm_certify(&current, facts, 3, ordered));
+	Assert(current.facts[1].ref.id == 2 && current.dependencies[0] == 7);
+	facts[2].state = 1;
+	calls = 0;
+	Assert(ipm_certify(&current, facts, 3, ordered));
+	Assert(calls == 3 && current.facts[1].ref.id == 4 && current.facts[2].ref.id == 5);
+
+	calls = 0;
+	Assert(ipm_certify(&current, facts, 3, ordered));
+	Assert(!calls);
+}
+
 static bool absent(ipm_observation_t *view, const ipm_fact_t *fact) {
 	if (fact->kind != Observer) return true;
 	return ipm_observe(view, fact->links[0]) == NULL;
@@ -362,6 +404,7 @@ int main(void) {
 	RunTest(replaces_reads_after_a_successful_switch);
 	RunTest(rejection_discards_all_candidate_reads);
 	RunTest(tracks_membership_and_generation);
+	RunTest(replaces_dynamic_units);
 	RunTest(distinguishes_absence_from_fault);
 	RunTest(compares_every_pair_of_selection_states);
 	RunTest(checks_order_and_fuel);
