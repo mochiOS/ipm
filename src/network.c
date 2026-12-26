@@ -114,6 +114,7 @@ ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *subm
 	memcpy(net->snapshot, net->input.data + ticket.offset, (size_t)ticket.length);
 	if (!net->authorize(net->context, submit, &ticket) || !bound(net) || net->closed || net->uncertain ||
 	    net->scope->config.controls.records[0].closed || !same_route(net, &ticket) ||
+	    !same_ref(net->buffer, ticket.buffer) || net->version != ticket.version ||
 	    !same_ref(ticket.scope, net->scope->config.scope) || !same_ref(ticket.principal, net->scope->config.owner) ||
 	    !net->packets || net->bytes < ticket.length || !ipm_time_permits(net->limit))
 		return denied;

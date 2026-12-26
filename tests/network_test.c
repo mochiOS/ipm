@@ -15,6 +15,7 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -237,6 +238,38 @@ static void replaced_adapter_cannot_confirm_old_packet(void) {
 	Assert(submit(&test, 2, 1, 3, reply) == 36 && test.packets == 1);
 }
 
+static bool replace_input(void *context, const ipm_ea01_submit_t *submit, const ipm_send_ticket_t *ticket) {
+	if (!authorize(context, submit, ticket)) return false;
+	struct fixture *test = context;
+	if (submit->serial == 1) test->network.buffer.generation++;
+	if (submit->serial == 2) test->network.version++;
+	return true;
+}
+
+static void input_identity_at_handoff(void) {
+	uint8_t reply[IpmEa01ReplyCapacity];
+	for (uint8_t serial = 1; serial <= 2; serial++) {
+		struct fixture test;
+		setup(&test);
+		ipm_network_t *net = &test.network;
+		net->authorize = replace_input;
+		Assert(submit(&test, serial, 1, 3, reply) == 36 && reply[32] == IpmEa01NotIssued);
+		Assert(!test.packets && !net->uncertain && net->packets == 2 && net->bytes == 6);
+	}
+
+	/* 発行後の通知は保存した送信記録に対応する。次の入力に対して再送しない。 */
+	struct fixture test;
+	setup(&test);
+	ipm_network_t *net = &test.network;
+	Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[32] == IpmEa01IssuedUnknown);
+	net->buffer.generation++;
+	net->version++;
+	memset(test.input, 0, sizeof(test.input));
+	Assert(ipm_network_observe(net, net->adapter, &test.ticket, IpmNetworkAccepted));
+	Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[33] == IpmEa01OutcomeSuccess);
+	Assert(test.packets == 1 && net->packets == 1 && net->bytes == 3);
+}
+
 static void applies_both_limits_and_revocation(void) {
 	for (unsigned i = 0; i < 3; i++) {
 		struct fixture test;
@@ -259,7 +292,7 @@ static void applies_both_limits_and_revocation(void) {
 struct loopback {
 	int sender;
 	struct sockaddr_in receiver;
-	unsigned packets;
+	unsigned packets, attempts;
 	ipm_send_ticket_t ticket;
 };
 
@@ -286,14 +319,52 @@ static ipm_network_result_t send_local(void *context, const ipm_send_ticket_t *t
 	return IpmNetworkUnknown;
 }
 
-static void exercise_loopback(struct loopback *local, int receiver) {
+/* 送信元を別プロセスにし、UDP の発行後に完了通知を残さず終了させる。 */
+static ipm_network_result_t send_without_receipt(void *context, const ipm_send_ticket_t *ticket,
+						 const uint8_t *bytes) {
+	struct loopback *local = context;
+	local->attempts++;
+	local->ticket = *ticket;
+	const pid_t worker = fork();
+	if (worker == 0) {
+		send_local(local, ticket, bytes);
+		_exit(local->packets == 1 ? 0 : 1);
+	}
+
+	/* 終了状態は試験の検査用。IPM には引き渡しの成否として返さない。 */
+	int status;
+	Assert(worker > 0 && waitpid(worker, &status, 0) == worker && WIFEXITED(status) && !WEXITSTATUS(status));
+	return IpmNetworkUnknown;
+}
+
+static void missing_receipt(struct fixture *test, const struct loopback *local) {
+	ipm_network_t *net = &test->network;
+	uint8_t reply[IpmEa01ReplyCapacity];
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, 1};
+	const uint8_t stop[] = {0x81, 0x82, 3, 1};
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 1, 0xf4};
+
+	/* 受信済みでも、送信担当の交代や停止だけで結果を確定しない。 */
+	net->adapter.generation++;
+	Assert(!ipm_network_observe(net, net->adapter, &local->ticket, IpmNetworkAccepted));
+	Assert(exchange(test, IpmEa01Ack, ack, sizeof(ack), reply) && reply[27] == 1);
+	Assert(exchange(test, IpmEa01ControlStop, stop, sizeof(stop), reply));
+	Assert(test->control.closed && test->control.phase == IpmEa01ControlDraining);
+	Assert(exchange(test, IpmEa01Status, status, sizeof(status), reply) == 36);
+	Assert(reply[32] == IpmEa01IssuedUnknown && reply[34] == IpmEa01ReasonResultUnavailable);
+	Assert(submit(test, 1, 1, 3, reply) == 36 && reply[32] == IpmEa01IssuedUnknown);
+	Assert(submit(test, 2, 1, 3, reply) == 36 && reply[32] == IpmEa01NotIssued);
+	Assert(local->attempts == 1 && net->uncertain && net->packets == 1 && net->bytes == 3);
+}
+
+static void exercise_loopback(struct loopback *local, int receiver, bool lost) {
 	struct fixture test;
 	setup(&test);
 	ipm_network_t *net = &test.network;
 	memcpy(net->address, &local->receiver.sin_addr, sizeof(net->address));
 	net->port = ntohs(local->receiver.sin_port);
 	net->authorize = local_only;
-	net->handoff = send_local;
+	net->handoff = lost ? send_without_receipt : send_local;
 	net->context = local;
 
 	uint8_t reply[IpmEa01ReplyCapacity];
@@ -308,13 +379,19 @@ static void exercise_loopback(struct loopback *local, int receiver) {
 	Assert(recv(receiver, packet, sizeof(packet), MSG_DONTWAIT) == 3 && !memcmp(packet, "abc", 3));
 	Assert(net->uncertain && net->packets == 1 && net->bytes == 3);
 
+	if (lost) {
+		missing_receipt(&test, local);
+		Assert(poll(&pending, 1, 20) == 0);
+		return;
+	}
+
 	/* 受信側の観測とは独立に、アダプターの遅延通知で発行結果を確定する。 */
 	Assert(ipm_network_observe(net, net->adapter, &local->ticket, IpmNetworkAccepted));
 	Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[33] == IpmEa01OutcomeSuccess);
 	Assert(local->packets == 1 && poll(&pending, 1, 20) == 0);
 }
 
-static void loopback_receives_one_datagram(void) {
+static void run_loopback(bool lost) {
 	struct loopback local = {
 		.sender = socket(AF_INET, SOCK_DGRAM, 0),
 		.receiver = {.sin_family = AF_INET, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}}};
@@ -325,21 +402,31 @@ static void loopback_receives_one_datagram(void) {
 		getsockname(receiver, (struct sockaddr *)&local.receiver, &length) == 0 &&
 		length == sizeof(local.receiver) && local.receiver.sin_port != 0;
 	Assert(ready);
-	if (ready) exercise_loopback(&local, receiver);
+	if (ready) exercise_loopback(&local, receiver, lost);
 	if (receiver >= 0) Assert(close(receiver) == 0);
 	if (local.sender >= 0) Assert(close(local.sender) == 0);
+}
+
+static void loopback_receives_one_datagram(void) {
+	run_loopback(false);
+}
+
+static void loopback_loses_adapter(void) {
+	run_loopback(true);
 }
 #endif
 
 int main(void) {
 #ifdef IPM_TEST_POSIX
 	RunTest(loopback_receives_one_datagram);
+	RunTest(loopback_loses_adapter);
 #endif
 	RunTest(closing_retains_unconfirmed_send);
 	RunTest(full_ledger_and_expiry_preserve_stop);
 	RunTest(loss_keeps_a_single_handoff);
 	RunTest(evidence_is_bound_to_peer_and_range);
 	RunTest(replaced_adapter_cannot_confirm_old_packet);
+	RunTest(input_identity_at_handoff);
 	RunTest(applies_both_limits_and_revocation);
 	return ipm_test_end();
 }
