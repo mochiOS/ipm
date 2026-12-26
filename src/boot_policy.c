@@ -9,7 +9,7 @@
 #include <string.h>
 
 enum {
-	Nop, Constant, Get, Set, Drop = 7, Dup, Field, WithField, Construct = 0x0b, Index, WithIndex, MakeArray,
+	Nop, Constant, Get, Set, Address, Load, Store, Drop, Dup, Field, WithField, Construct = 0x0b, Index, WithIndex, MakeArray,
 	Add = 0x10, Sub, Mul, Div, Rem, Neg, And, Or, Xor, Not, Shl, Shr, Cast,
 	Eq = 0x20, Lt, Le, BoolNot, BoolAnd, BoolOr,
 	Jump = 0x30, JumpFalse, Call, Return, Host = 0x34
@@ -212,9 +212,14 @@ static bool layout(const ipm_boot_types_t *types, uint8_t *widths) {
 	return true;
 }
 
-static unsigned words_in(const struct program *program, const uint8_t *types, size_t count) {
+/* 検証中だけ型番号の外側に参照先のスロット番号を保持する。 */
+static unsigned value_words(const struct program *program, uint16_t type) {
+	return type < MaxBootTypes ? program->words[type] : 1;
+}
+
+static unsigned words_in(const struct program *program, const uint16_t *types, size_t count) {
 	unsigned total = 0;
-	for (size_t i = 0; i < count; i++) total += program->words[types[i]];
+	for (size_t i = 0; i < count; i++) total += value_words(program, types[i]);
 	return total;
 }
 
@@ -362,7 +367,7 @@ static bool decode(ipm_cbor_reader_t *reader, struct program *program, size_t av
 			ins->arity = program->functions[index].arity;
 			continue;
 		}
-		if (op == Nop || op == Return || op == Drop || op == Dup ||
+		if (op == Nop || op == Load || op == Store || op == Return || op == Drop || op == Dup ||
 		    (op >= BoolNot && op <= BoolOr)) {
 			if (length != 1) return false;
 			continue;
@@ -371,15 +376,16 @@ static bool decode(ipm_cbor_reader_t *reader, struct program *program, size_t av
 			return false;
 
 		/* スロット番号と分岐先は型番号ではない。 */
-		if (op != Get && op != Set && op != Jump && op != JumpFalse) {
+		if (op != Get && op != Set && op != Address && op != Jump && op != JumpFalse) {
 			ins->arg = ipm_boot_type(program->order, ins->arg);
 			if (ins->arg >= MaxBootTypes) return false;
 		}
 		const uint8_t arg = ins->arg;
 		if (op == Constant) {
 			if (!decode_constant(reader, program->types, ins)) return false;
-		} else if (op == Get || op == Set) {
+		} else if (op == Get || op == Set || op == Address) {
 			if (arg >= slots) return false;
+			if (op == Address) continue;
 			ins->target = program->offsets[arg];
 			ins->arity = program->words[program->slots[arg]];
 			copy_cost(ins, ins->arity);
@@ -400,7 +406,7 @@ static bool decode(ipm_cbor_reader_t *reader, struct program *program, size_t av
 
 struct state {
 	uint64_t initialized[4];
-	uint8_t types[MaxStack];
+	uint16_t types[MaxStack];
 	size_t depth;
 };
 
@@ -413,7 +419,7 @@ struct flow {
 
 static void copy_state(struct state *to, const struct state *from) {
 	to->depth = from->depth;
-	memcpy(to->types, from->types, from->depth);
+	memcpy(to->types, from->types, from->depth * sizeof(*from->types));
 	memcpy(to->initialized, from->initialized, sizeof(to->initialized));
 }
 
@@ -421,7 +427,7 @@ static void copy_state(struct state *to, const struct state *from) {
 static bool merge(struct flow *flow, size_t pc, const struct state *state) {
 	struct state *entry = &flow->entry[pc];
 	if (flow->seen[pc]) {
-		if (entry->depth != state->depth || memcmp(entry->types, state->types, state->depth))
+		if (entry->depth != state->depth || memcmp(entry->types, state->types, state->depth * sizeof(*state->types)))
 			return false;
 		bool changed = false;
 		for (size_t i = 0; i < 4; i++) {
@@ -446,7 +452,7 @@ static bool pop(struct state *state, uint8_t type) {
 	return state->depth && state->types[--state->depth] == type;
 }
 
-static bool push(struct state *state, uint8_t type) {
+static bool push(struct state *state, uint16_t type) {
 	if (state->depth == MaxStack) return false;
 	state->types[state->depth++] = type;
 	return true;
@@ -477,6 +483,32 @@ static bool edge_signature(struct state *state, const ipm_instruction_t *ins,
 	}
 }
 
+static bool local_access(struct state *state, ipm_instruction_t *ins, const struct program *program) {
+	const bool store = ins->op == Store;
+	if (state->depth < (store ? 2u : 1u)) return false;
+	const size_t index = state->depth - (store ? 2 : 1);
+	const uint16_t reference = state->types[index];
+	if (reference < MaxBootTypes) return false;
+
+	/* 合流時にも同じスロットを指す。実行時の値からアドレスを作らない。 */
+	const unsigned slot = reference - MaxBootTypes;
+	const uint8_t type = program->slots[slot];
+	const uint64_t bit = UINT64_C(1) << (slot % 64);
+	ins->target = program->offsets[slot];
+	ins->arity = program->words[type];
+	copy_cost(ins, ins->arity);
+
+	if (store) {
+		if (!pop(state, type)) return false;
+		state->depth--;
+		state->initialized[slot / 64] |= bit;
+		return true;
+	}
+	if (!(state->initialized[slot / 64] & bit)) return false;
+	state->types[index] = type;
+	return true;
+}
+
 static bool transfer(struct state *state, ipm_instruction_t *ins, const struct program *program) {
 	const uint8_t *slots = program->slots;
 	const uint8_t arg = ins->arg;
@@ -493,7 +525,7 @@ static bool transfer(struct state *state, ipm_instruction_t *ins, const struct p
 		if (target->result >= MaxBootTypes || state->depth < target->arity) return false;
 		state->depth -= target->arity;
 		const uint8_t *params = target->params;
-		const uint8_t *arguments = state->types + state->depth;
+		const uint16_t *arguments = state->types + state->depth;
 		for (size_t i = 0; i < target->arity; i++) {
 			if (arguments[i] != ipm_boot_param(target, &params)) return false;
 		}
@@ -536,13 +568,15 @@ static bool transfer(struct state *state, ipm_instruction_t *ins, const struct p
 		return push(state, arg == Count ? U64 : Bool);
 	}
 	case Constant: return push(state, arg);
+	case Address: return push(state, MaxBootTypes + arg);
+	case Load: case Store: return local_access(state, ins, program);
 	case Get: return (state->initialized[arg / 64] & bit) && push(state, slots[arg]);
 	case Set:
 		state->initialized[arg / 64] |= bit;
 		return pop(state, slots[arg]);
 	case Drop: case Dup:
 		if (!state->depth) return false;
-		ins->arity = program->words[state->types[state->depth - 1]];
+		ins->arity = value_words(program, state->types[state->depth - 1]);
 		if (ins->op == Dup) {
 			copy_cost(ins, ins->arity);
 			return push(state, state->types[state->depth - 1]);
@@ -552,7 +586,7 @@ static bool transfer(struct state *state, ipm_instruction_t *ins, const struct p
 	case BoolNot: return pop(state, Bool) && push(state, Bool);
 	case BoolAnd: case BoolOr: return pop(state, Bool) && pop(state, Bool) && push(state, Bool);
 	case Cast:
-		if (!state->depth) return false;
+		if (!state->depth || state->types[state->depth - 1] >= MaxBootTypes) return false;
 		ins->source = state->types[--state->depth];
 		return (integer(ins->source) || ins->source == Bool) && push(state, arg);
 	case Neg: case Not: return pop(state, arg) && push(state, arg);
@@ -853,13 +887,18 @@ static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observatio
 				return observation_error(view);
 			break;
 		case Constant: stack[depth++] = ins->operand.value; break;
+		case Address: stack[depth++] = 0; break;
+		case Load:
 		case Get:
+			if (ins->op == Load) depth--;
 			copy_words(stack + depth, slots + ins->target, ins->arity);
 			depth += ins->arity;
 			break;
+		case Store:
 		case Set:
 			depth -= ins->arity;
 			copy_words(slots + ins->target, stack + depth, ins->arity);
+			if (ins->op == Store) depth--;
 			break;
 		case Drop: depth -= ins->arity; break;
 		case Dup:

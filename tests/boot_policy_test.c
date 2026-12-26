@@ -23,6 +23,47 @@
 	Assert(entry || pool.count == 0); \
 } while (0)
 
+#define Address(slot) 0x82, 4, slot
+#define LoadLocal 0x81, 5
+#define StoreLocal 0x81, 6
+
+static void test_local_references(void) {
+	const uint8_t code[] = {
+		0x81, 7, 7, 0x86,
+		Address(1), 0x81, 8, Reject, StoreLocal, LoadLocal, Return,
+	};
+	Check(code, 6, IpmPolicyReject);
+	Check(code, 5, IpmPolicyLimit);
+
+	const uint8_t uninitialized[] = {0x81, 7, 7, 0x83, Address(1), LoadLocal, Return};
+	const uint8_t outside[] = {0x81, 7, 7, 0x83, Address(2), LoadLocal, Return};
+	const uint8_t mismatch[] = {0x81, 7, 7, 0x85, Address(1), Const(0, 0), StoreLocal, Pass, Return};
+	const uint8_t escape[] = {0x81, 7, 7, 0x82, Address(1), Return};
+	const uint8_t scalar[] = {0x80, 7, 0x83, Pass, LoadLocal, Return};
+	const uint8_t ambiguous[] = {
+		0x82, 7, 7, 7, 0x89,
+		Const(1, 0xf5), Branch(4), Address(1), Jump(5), Address(2),
+		Pass, StoreLocal, 0x82, 2, 1, Return,
+	};
+	Check(uninitialized, 20, IpmPolicyInvalid);
+	Check(outside, 20, IpmPolicyInvalid);
+	Check(mismatch, 20, IpmPolicyInvalid);
+	Check(escape, 20, IpmPolicyInvalid);
+	Check(scalar, 20, IpmPolicyInvalid);
+	Check(ambiguous, 20, IpmPolicyInvalid);
+}
+
+static void test_last_local_reference(void) {
+	/* 引数 0 とローカル 255 個を宣言し、最後のスロットを読み書きする。 */
+	const uint8_t body[] = {
+		7, 0x86, 0x82, 4, 0x18, 255, 0x81, 8, Pass, StoreLocal, LoadLocal, Return,
+	};
+	uint8_t code[2 + 255 + sizeof(body)] = {0x98, 255};
+	memset(code + 2, 7, 255);
+	memcpy(code + 257, body, sizeof(body));
+	Check(code, 6, IpmPolicyPass);
+}
+
 static void test_branches(void) {
 	uint8_t code[] = {
 		0x81, 7, 7, 0x89,
@@ -139,6 +180,20 @@ static ipm_policy_result_t run_pair(const uint8_t *bytes, size_t length, uint32_
 }
 
 static void test_direct_calls(void) {
+	/* 呼び出し元に残した参照は、呼び出し先の同じ番号の変数と独立する。 */
+	const uint8_t local[] = {
+		ViewArg, 0x81, 7, 7, 0x88,
+		Address(1), 0x81, 8, Pass, StoreLocal, Call(1), 0x81, 7, LoadLocal, Return,
+		0x80, 0x82, 7, 7, 7, 0x86, Address(1), 0x81, 8, Reject, StoreLocal, LoadLocal, Return,
+	};
+	Assert(run_pair(local, sizeof(local), 14) == IpmPolicyPass);
+
+	const uint8_t forwarded[] = {
+		ViewArg, 0x81, 7, 7, 0x83, Address(1), Call(1), Return,
+		0x81, 7, 0x80, 7, 0x82, Load(0), Return,
+	};
+	Assert(run_pair(forwarded, sizeof(forwarded), 20) == IpmPolicyInvalid);
+
 	/* 呼び出し元のスタックに残した値と、引数順を保った減算結果を比較する。 */
 	const uint8_t scalar[] = {
 		ViewArg, 0x80, 7, 0x8a, Const(13, 3), Const(13, 5), Const(13, 2),
@@ -408,6 +463,8 @@ static void test_distinct_enums(void) {
 int main(void) {
 	RunTest(test_shifted_core_types);
 	RunTest(test_distinct_enums);
+	RunTest(test_local_references);
+	RunTest(test_last_local_reference);
 	RunTest(test_branches);
 	RunTest(test_invalid_flow);
 	RunTest(test_staging_capacity);
