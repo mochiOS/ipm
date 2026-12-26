@@ -49,15 +49,14 @@ static bool matches(const ipm_boot_module_t *expected, const ipm_boot_module_t *
 	       memcmp(expected->digest, actual->digest, DigestSize) == 0;
 }
 
-/* Catalog and imports are strictly sorted. Each provider is visited at most
- * once per importing module, even when all 64 modules are referenced. */
-static bool dependencies(ipm_cbor_reader_t *reader, const ipm_boot_module_t *modules,
-			 size_t count, uint64_t *edges) {
+/* 名前順の照合と同時に、依存先から利用側を引けるようにする。 */
+static bool dependencies(ipm_cbor_reader_t *reader, ipm_boot_module_t *modules,
+			 size_t count, size_t consumer, uint64_t *users) {
 	uint64_t imports;
 	if (ipm_cbor_read_array(reader, &imports) != IpmCborOk || imports >= count) return false;
 
 	size_t index = 0;
-	*edges = 0;
+	modules[consumer].imports = 0;
 	for (uint64_t i = 0; i < imports; i++) {
 		ipm_boot_module_t required;
 		if (!array(reader, 3) || !pin(reader, &required)) return false;
@@ -65,7 +64,9 @@ static bool dependencies(ipm_cbor_reader_t *reader, const ipm_boot_module_t *mod
 		if (index == count || compare(modules[index].name, required.name) != 0 ||
 		    !matches(&modules[index], &required))
 			return false;
-		*edges |= UINT64_C(1) << index;
+		if (index == consumer) return false;
+		modules[consumer].imports |= UINT64_C(1) << index;
+		users[index] |= UINT64_C(1) << consumer;
 		index++;
 	}
 	return true;
@@ -126,6 +127,8 @@ ipm_boot_result_t ipm_link_boot_modules(const uint8_t *image, size_t size, ipm_b
 			return IpmBootDependency;
 	}
 
+	uint64_t users[MaxBootModules] = {0};
+	uint64_t ready = 0;
 	size_t offset = catalog.offset;
 	for (size_t i = 0; i < count; i++) {
 		if (size - offset < HeaderSize + SignatureSize) return IpmBootFormat;
@@ -138,28 +141,38 @@ ipm_boot_result_t ipm_link_boot_modules(const uint8_t *image, size_t size, ipm_b
 		if (!array(&reader, 9) || !identity(&reader, &actual)) return IpmBootFormat;
 		if (compare(set->modules[i].name, actual.name) != 0 ||
 		    !matches(&set->modules[i], &actual) ||
-		    !dependencies(&reader, set->modules, count, &set->modules[i].imports))
+		    !dependencies(&reader, set->modules, count, i, users))
 			return IpmBootDependency;
 
+		if (!set->modules[i].imports) ready |= UINT64_C(1) << i;
 		set->modules[i].definitions = reader;
 		set->modules[i].declarations = (ipm_cbor_span_t){0};
 		offset += HeaderSize + length + SignatureSize;
 	}
 	if (offset != size) return IpmBootFormat;
 
-	uint64_t linked = 0;
+	uint64_t linked = 0, deferred = 0;
 	size_t end = 0;
-	while (end < count) {
-		const size_t before = end;
-		for (size_t i = 0; i < count; i++) {
-			const uint64_t bit = UINT64_C(1) << i;
-			if ((linked & bit) || (set->modules[i].imports & ~linked)) continue;
-			set->order[end++] = (uint8_t)i;
-			linked |= bit;
+	while (ready) {
+		const unsigned i = (unsigned)__builtin_ctzll(ready);
+		ready &= ready - 1;
+		set->order[end++] = (uint8_t)i;
+		linked |= UINT64_C(1) << i;
+
+		/* 従来の名前順を保ち、走査済みの位置で解決したものは次の周に回す。 */
+		for (uint64_t mask = users[i]; mask; mask &= mask - 1) {
+			const unsigned next = (unsigned)__builtin_ctzll(mask);
+			if (set->modules[next].imports & ~linked) continue;
+			if (next < i) deferred |= UINT64_C(1) << next;
+			else ready |= UINT64_C(1) << next;
 		}
-		if (end == before) return IpmBootDependency;
+		if (!ready) {
+			ready = deferred;
+			deferred = 0;
+		}
 	}
 
+	if (end != count) return IpmBootDependency;
 	set->count = end;
 	return IpmBootOk;
 }

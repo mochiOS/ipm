@@ -10,7 +10,7 @@
 
 /* 認証後のリンク処理だけを試す入力。署名付きの起動イメージは VM 試験で扱う。 */
 struct image {
-	uint8_t bytes[2048];
+	uint8_t bytes[128 * 1024];
 	size_t size;
 	size_t import_version;
 	size_t import_hash;
@@ -18,11 +18,18 @@ struct image {
 
 static void append(struct image *image, const void *data, size_t size) {
 	Assert(size <= sizeof(image->bytes) - image->size);
+	if (size > sizeof(image->bytes) - image->size) return;
 	memcpy(image->bytes + image->size, data, size);
 	image->size += size;
 }
 
 static void identity(struct image *image, unsigned id) {
+	if (id >= 3) {
+		const uint8_t suffix[] = {
+			0x65, ':', ':', 'm', (uint8_t)('0' + id / 10), (uint8_t)('0' + id % 10), 0x83, 1, 0, 0};
+		append(image, suffix, sizeof(suffix));
+		return;
+	}
 	const uint8_t fields[] = {0x63, ':', ':', (uint8_t)('a' + id), 0x83, 1, 0, 0};
 	append(image, fields, sizeof(fields));
 }
@@ -33,36 +40,45 @@ static void pin(struct image *image, unsigned id) {
 	append(image, hash, sizeof(hash));
 }
 
-static void prepare(struct image *image, const unsigned imports[3]) {
+static void array_header(struct image *image, unsigned count) {
+	const uint8_t header[] = {(uint8_t)(count < 24 ? 0x80 + count : 0x98), (uint8_t)count};
+	append(image, header, count < 24 ? 1 : 2);
+}
+
+static void build(struct image *image, const uint64_t *imports, unsigned count) {
 	image->size = 0;
-	append(image, "\x83", 1);
-	for (unsigned i = 0; i < 3; i++) {
+	array_header(image, count);
+	for (unsigned i = 0; i < count; i++) {
 		append(image, "\x84", 1);
 		pin(image, i);
 		append(image, "\x58\x20", 2);
 		append(image, (const uint8_t[32]){0}, 32);
 	}
 
-	for (unsigned i = 0; i < 3; i++) {
+	for (unsigned i = 0; i < count; i++) {
 		const size_t start = image->size;
 		append(image, (const uint8_t[128]){0}, 128);
 		image->bytes[start + 24] = (uint8_t)(1 + i);
 		append(image, "\x89", 1);
 		identity(image, i);
-		const size_t array = image->size;
-		append(image, "\x80", 1);
-		for (unsigned j = 0; j < 4; j++) {
-			if (!(imports[i] & (1u << j))) continue;
-			image->bytes[array]++;
+		array_header(image, (unsigned)__builtin_popcountll(imports[i]));
+		for (unsigned j = 0; j < MaxBootModules; j++) {
+			if (!(imports[i] & (UINT64_C(1) << j))) continue;
 			append(image, "\x83", 1);
-			image->import_version = image->size + 5;
-			image->import_hash = image->size + 10;
 			pin(image, j);
+			image->import_hash = image->size - 32;
+			image->import_version = image->import_hash - 2 - 3;
 		}
 		append(image, "\x80\x80\x80\x80\x80\x80", 6);
-		image->bytes[start + 16] = (uint8_t)(image->size - start - 128);
+		const uint64_t length = image->size - start - 128;
+		for (unsigned j = 0; j < 8; j++)
+			image->bytes[start + 16 + j] = (uint8_t)(length >> (8 * j));
 		append(image, (const uint8_t[64]){0}, 64);
 	}
+}
+
+static void prepare(struct image *image, const unsigned imports[3]) {
+	build(image, (const uint64_t[]){imports[0], imports[1], imports[2]}, 3);
 }
 
 static void test_dependency_order(void) {
@@ -94,6 +110,19 @@ static bool valid_order(const unsigned imports[3], const uint8_t order[3]) {
 	return true;
 }
 
+/* 依存先の登録を待つ従来の走査順とも比較する。循環のない場合だけ呼び出す。 */
+static bool same_order(const unsigned imports[3], const uint8_t order[3]) {
+	unsigned linked = 0, end = 0;
+	for (unsigned pass = 0; pass < 3; pass++) {
+		for (unsigned i = 0; i < 3; i++) {
+			if ((linked & (1u << i)) || (imports[i] & ~linked)) continue;
+			if (order[end++] != i) return false;
+			linked |= 1u << i;
+		}
+	}
+	return end == 3;
+}
+
 static void test_all_dependency_graphs(void) {
 	static const uint8_t orders[][3] = {
 		{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}
@@ -115,9 +144,51 @@ static void test_all_dependency_graphs(void) {
 		}
 		Assert(result == IpmBootOk && set.count == 3 && valid_order(imports, set.order));
 		for (size_t i = 0; i < 3; i++) Assert(set.modules[i].imports == imports[i]);
+		Assert(same_order(imports, set.order));
 		accepted++;
 	}
 	Assert(accepted == 25);
+}
+
+/* 最大件数の逆順の鎖と、末尾が先頭に戻る循環を同じ領域で検査する。 */
+static void test_full_chain(void) {
+	struct image image;
+	ipm_boot_set_t set;
+	uint64_t imports[MaxBootModules] = {0};
+	for (size_t i = 1; i < MaxBootModules; i++) imports[i - 1] = UINT64_C(1) << i;
+
+	build(&image, imports, MaxBootModules);
+	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootOk);
+	Assert(set.count == MaxBootModules);
+	for (size_t i = 0; i < set.count; i++)
+		Assert(set.order[i] == MaxBootModules - i - 1);
+
+	imports[MaxBootModules - 1] = 1;
+	build(&image, imports, MaxBootModules);
+	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootDependency);
+	Assert(!set.count);
+}
+
+/* 各モジュールが後続のすべてに依存する場合、全2016辺を一度ずつ解決する。 */
+static void test_dense_dependencies(void) {
+	struct image image;
+	ipm_boot_set_t set;
+	uint64_t imports[MaxBootModules] = {0};
+	for (size_t i = 1; i < MaxBootModules; i++) imports[i - 1] = UINT64_MAX << i;
+
+	build(&image, imports, MaxBootModules);
+	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootOk);
+	Assert(set.count == MaxBootModules);
+	for (size_t i = 0; i < set.count; i++) {
+		Assert(set.order[i] == MaxBootModules - i - 1);
+		Assert(set.modules[i].imports == imports[i]);
+	}
+
+	/* 後半が解決しても、先頭の2件が循環すれば登録しない。 */
+	imports[1] |= 1;
+	build(&image, imports, MaxBootModules);
+	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootDependency);
+	Assert(!set.count);
 }
 
 static void test_no_partial_link(void) {
@@ -162,6 +233,8 @@ static void test_type_owner(void) {
 int main(void) {
 	RunTest(test_dependency_order);
 	RunTest(test_all_dependency_graphs);
+	RunTest(test_full_chain);
+	RunTest(test_dense_dependencies);
 	RunTest(test_no_partial_link);
 	RunTest(test_type_owner);
 	return ipm_test_end();
