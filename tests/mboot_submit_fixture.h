@@ -354,6 +354,17 @@ static void test_submit(void) {
 #endif
 }
 #else
+static const uint8_t *checked_reply(uint64_t received, uint64_t sequence, size_t expected_size) {
+	if (received != IpmFrameHeaderSize + expected_size ||
+	    ipm_read_le64(mailbox) != 4 || ipm_read_le64(mailbox + 8) != 1)
+		finish(3);
+	ipm_frame_header_t reply;
+	const uint8_t *const frame = mailbox + MailboxPrefix;
+	if (ipm_decode_frame(IpmFrameEa01Reply, frame, (size_t)received, &reply) != IpmFrameOk ||
+	    reply.sequence != sequence) finish(4);
+	return frame + IpmFrameHeaderSize;
+}
+
 static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 				     size_t size, size_t expected_size) {
 #if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
@@ -374,15 +385,29 @@ static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uin
 	uint64_t received;
 	while ((received = call(Receive, port, 0)) == 0) call(Yield, 0, 0);
 #endif
-	if (received != IpmFrameHeaderSize + expected_size ||
-	    ipm_read_le64(mailbox) != 4 || ipm_read_le64(mailbox + 8) != 1)
-		finish(3);
-	ipm_frame_header_t reply;
-	const uint8_t *const frame = mailbox + MailboxPrefix;
-	if (ipm_decode_frame(IpmFrameEa01Reply, frame, (size_t)received, &reply) != IpmFrameOk ||
-	    reply.sequence != sequence) finish(4);
-	return frame + IpmFrameHeaderSize;
+	return checked_reply(received, sequence, expected_size);
 }
+
+#ifdef IPM_TEST_BUDGET_STOP
+/* 先の要求を IPM が取り込むまでポートは満杯。停止要求が受理されたら再送しない。 */
+static uint64_t queue_stop(const uint8_t *stop, size_t size) {
+	ipm_write_frame_header(mailbox, '0', IpmEa01ControlStop, (uint32_t)size, 2);
+	memcpy(mailbox + IpmFrameHeaderSize, stop, size);
+
+	const uint64_t mask = UINT64_C(1) << 11;
+	for (unsigned attempt = 0; attempt < 4096; attempt++) {
+		const uint64_t ready = call3(SendWait, 11, IpmFrameHeaderSize + size, mask);
+		if (ready == InvalidArgument) {
+			call(Yield, 0, 0);
+			continue;
+		}
+		if ((ready & MailboxPorts) != mask) finish(2);
+		const uint64_t delivered = ready >> MailboxSizeShift;
+		return delivered ? delivered : call(Receive, 11, 0);
+	}
+	finish(2);
+}
+#endif
 
 static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 		    size_t size, const uint8_t *expected, size_t expected_size) {
@@ -1214,11 +1239,27 @@ static void test_submit(void) {
 #elif defined(IPM_EXPECT_POLICY_REASON)
 	const uint8_t rejected[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 0, 2, IPM_EXPECT_POLICY_REASON, 0xf6};
 	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
+#ifdef IPM_TEST_BUDGET_STOP
+	ipm_write_frame_header(mailbox, '0', IpmEa01Submit, sizeof(submit), 1);
+	memcpy(mailbox + IpmFrameHeaderSize, submit, sizeof(submit));
+	if (call(Send, 11, IpmFrameHeaderSize + sizeof(submit)) != 0) finish(2);
+	uint64_t received = queue_stop(stop, sizeof(stop));
+	if (memcmp(checked_reply(received, 1, sizeof(rejected)), rejected, sizeof(rejected))) finish(4);
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+
+	while ((received = call(Receive, 11, 0)) == 0) call(Yield, 0, 0);
+	if (memcmp(checked_reply(received, 2, sizeof(stopped)), stopped, sizeof(stopped))) finish(4);
+	report("EA01 CONTROL: queued stop confirmed after evaluation limit\n");
+#else
 	request(IpmEa01Submit, 1, submit, sizeof(submit), rejected, sizeof(rejected));
 	request(IpmEa01Submit, 2, submit, sizeof(submit), rejected, sizeof(rejected));
+#endif
 	request(IpmEa01Status, 3, status, sizeof(status), rejected, sizeof(rejected));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
 	request(IpmEa01ControlStop, 4, stop, sizeof(stop), stopped, sizeof(stopped));
+#ifdef IPM_TEST_BUDGET_STOP
+	request(IpmEa01Submit, 5, submit, sizeof(submit), rejected, sizeof(rejected));
+#endif
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(6);
 	report("EA01 SUBMIT: candidate rejected; private window retained and stop confirmed\n");
 #elif defined(IPM_MBOOT_EXECUTE_LOSS)

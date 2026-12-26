@@ -7,6 +7,10 @@
 #include "mapping_delivery.h"
 #include "receiver.h"
 
+#ifdef IPM_TEST_BUDGET_STOP
+#include "../tests/budget_stop_fixture.h"
+#endif
+
 #ifdef IPM_TEST_CODE_RULE
 #include "../tests/code_rule_fixture.h"
 #endif

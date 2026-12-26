@@ -95,7 +95,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T29–T30 | EAM、署名と信頼 | 部分（modules、modules-import、modules-reject、modules-replaced、modules-invalid-signature）。VM で別の鍵による一式の差し替えを拒否。複数モジュールの改変・欠落・余剰はホスト試験で確認。一般の型提供元と権限は未確認 |
 | T31 | CBOR | 部分。非最短表現・長さ過大・末尾余剰・型違いを EA01 の6種で拒否し、受付・停止・委任の状態を維持。EAP1 の公開と状態照会では応答待ちを維持。mBoot の8種の要求で正しい同番号の再送だけを1回受理。個別の入れ子の全項目と全応答経路は未確認 |
 | T32 | 命令と制御フロー | 部分（boot_policy_test）。未知命令、分岐先、型の不一致、未初期化の読み取りを拒否 |
-| T33 | 実行上限 | boot_policy_test で無限ループの燃料切れ、相互再帰・未使用関数の循環の拒否、深さ32と33の境界を確認。boot_registry_test で集合走査中の停止と隔離、modules-budget-limit で上限到達後の停止を確認。VM 内の同時停止は未検証 |
+| T33 | 実行上限 | boot_policy_test で無限ループの燃料切れ、相互再帰・未使用関数の循環の拒否、深さ32と33の境界を確認。boot_registry_test で集合走査中の停止と隔離、modules-budget-limit で上限到達後の停止、modules-budget-stop で評価中に待機していた停止要求の処理を確認 |
 | T34–T35 | 参照、権限、HOST の失敗 | 部分（boot_policy_test、modules-state、modules-state-range、modules-budget-fault）。異なる型の参照、整数からの参照偽造、未登録型、変更命令、範囲外取得を拒否 |
 | T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
@@ -1327,6 +1327,15 @@ EA-T33 の Linux ホスト試験では、eac で生成した boot_stop を登録
 3 回の走査は評価を完了し、100 万回を要求した場合は途中で燃料が尽きる。
 両方で評価終了前に停止でき、停止前の候補も評価中の候補も確定できない。
 停止なしの対照では、燃料切れの直後に短い要求を確定できる。
+
+VM では mboot から HV_CPUS=1 または 3 で bash scripts/test-ea-status.sh modules-budget-stop
+を実行する。System はメモリ共有に続けて同じポートへ停止要求を送る。
+試験専用の IPM は署名済みの規則が消費後の親権限を列挙する時点で、次のフレームが
+待機していることを確かめる。同期には WaitMailbox を使い、受信や要求の解釈は行わない。
+通常の受信ループが先の規則を実行上限で拒否し、次に停止を処理する。
+System は順に両応答の送信元・世代・通番・内容を照合し、状態照会、再停止、同じ要求の
+再送後にも非公開ページと拒否結果が保たれることを確認する。
+受信処理は直列で、評価途中の割り込みによる停止や実時間の上限を証明する試験ではない。
 
 ## 参照の整合性と増分検証
 
