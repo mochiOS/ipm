@@ -121,6 +121,7 @@ static bool consistent(ipm_observation_t *view, const ipm_fact_t *fact) {
 	if (ipm_edge_kind(fact->kind))
 		return fact->ref.id >= EdgeFirst && fact->ref.generation == 1 && !fact->exhausted &&
 		       !fact->links[2].id && !fact->links[2].generation;
+	if (ipm_external_kind(fact->kind)) return ipm_external_fact(fact);
 	if (fact->kind == IpmLogical)
 		return fact->ref.id >= LogicalFirst && fact->ref.id <= LogicalLast &&
 		       fact->ref.generation == 1 && !fact->exhausted &&

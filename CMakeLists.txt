@@ -143,8 +143,26 @@ if (IPM_EAC)
             DEPENDS shared_values.eam tests/boot_import_query.idl tests/boot_query.c "${IPM_EAC}"
             VERBATIM)
     target_sources(ipm_boot_registry_test PRIVATE boot_import_query.eam)
+    add_custom_command(OUTPUT object_owner.eam
+            COMMAND "${CMAKE_COMMAND}" -E rm -f object_owner.eam
+            COMMAND "${IPM_EAC}" compile --module ::contract --version 1.0.0
+                    --idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/object_owner.idl"
+                    --source "${CMAKE_CURRENT_SOURCE_DIR}/tests/object_owner.c" --output object_owner.eam
+            DEPENDS tests/object_owner.idl tests/object_owner.c "${IPM_EAC}"
+            VERBATIM)
+    add_custom_command(OUTPUT object_import.eam
+            COMMAND "${CMAKE_COMMAND}" -E rm -f object_import.eam
+            COMMAND "${IPM_EAC}" compile --module ::ipm --version 1.0.0 --import object_owner.eam
+                    --idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/boot_query.idl"
+                    --idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/object_import.idl"
+                    --source "${CMAKE_CURRENT_SOURCE_DIR}/tests/boot_query.c"
+                    --source "${CMAKE_CURRENT_SOURCE_DIR}/tests/object_import.c" --output object_import.eam
+            DEPENDS object_owner.eam tests/object_import.idl tests/object_import.c
+                    tests/boot_query.idl tests/boot_query.c "${IPM_EAC}"
+            VERBATIM)
+    target_sources(ipm_boot_registry_test PRIVATE object_import.eam)
     add_test(NAME boot_registry_test COMMAND ipm_boot_registry_test boot_query.eam boot_resource.eam boot_effect.eam boot_relation_limit.eam boot_enum.eam boot_repair.eam boot_lifetime.eam boot_seal.eam boot_maintain.eam boot_delegate.eam boot_stop.eam boot_pair.eam boot_budget_limit.eam
-            shared_values.eam boot_import_query.eam)
+            shared_values.eam boot_import_query.eam object_owner.eam object_import.eam)
 endif ()
 
 if (UNIX)

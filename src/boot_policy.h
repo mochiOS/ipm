@@ -68,7 +68,14 @@ typedef struct ipm_boot_enum {
 bool ipm_boot_enum_contains(const ipm_boot_enum_t *variants, uint64_t value);
 
 /* 論理オブジェクトの候補は実資源の射影と分け、対象ごとに変更を一度だけ記録する。 */
-enum { IpmLogical = 5, IpmEdge = 6, IpmProjection = 16, IpmKindLimit = 32, LogicalFirst = 32, LogicalLast = 95, EdgeFirst = 96 };
+enum {
+	IpmLogical = 5, IpmEdge = 6, IpmProjection = 16, IpmExternal = 28, IpmKindLimit = 32,
+	LogicalFirst = 32, LogicalLast = 95, EdgeFirst = 96,
+};
+
+/* 参照属性付きの型には自身と参照型のほかに Logical と LogicalRef が必要。 */
+_Static_assert((MaxModuleTypes - CoreTypes - 2) / 2 <= IpmExternal - IpmProjection,
+	       "projection capacity");
 
 typedef struct ipm_edge_types {
 	uint8_t source, target;
@@ -137,7 +144,20 @@ static inline bool ipm_edge_kind(uint64_t kind) {
 }
 
 static inline bool ipm_projected_kind(uint64_t kind) {
-	return kind >= IpmProjection && kind < IpmKindLimit;
+	return kind >= IpmProjection && kind < IpmExternal;
+}
+
+static inline bool ipm_external_kind(uint64_t kind) {
+	return kind >= IpmExternal && kind < IpmKindLimit;
+}
+
+static inline bool ipm_external_fact(const ipm_fact_t *fact) {
+	if (fact->ref.id < LogicalFirst || fact->ref.id > LogicalLast || fact->ref.generation != 1 ||
+	    fact->retiring || fact->exhausted) return false;
+	for (size_t i = 0; i < 3; i++) {
+		if (fact->links[i].id || fact->links[i].generation) return false;
+	}
+	return true;
 }
 
 static inline uint64_t logical_bit(uint64_t id) {
@@ -163,6 +183,8 @@ typedef struct ipm_boot_query {
 
 typedef struct ipm_boot_rules {
 	ipm_boot_code_t code;
+	ipm_cbor_span_t external[IpmKindLimit - IpmExternal];
+	size_t external_count;
 	ipm_boot_query_t queries[MaxBootQueries];
 	const ipm_instruction_t *constraints[MaxBootRules];
 	ipm_boot_record_t records[MaxBootTypes];

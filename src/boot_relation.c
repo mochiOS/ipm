@@ -252,14 +252,33 @@ static bool acyclic(struct retention *graph, uint64_t nodes) {
 	return !nodes;
 }
 
+/* 識別子順に一度だけ進め、読取り専用の原本との追加・削除・差替えを検出する。 */
+static const ipm_fact_t *next_external(const ipm_certificates_t *initial, size_t *cursor) {
+	while (*cursor < initial->count) {
+		const ipm_fact_t *fact = &initial->facts[(*cursor)++];
+		if (ipm_external_kind(fact->kind)) return fact;
+	}
+	return NULL;
+}
+
 /* 参照属性と独立した辺を同じグラフで検査し、強い保持だけの循環を拒否する。 */
 bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t *rules) {
 	uint8_t kinds[ObjectSlots] = {0};
 	uint64_t nodes = 0, requires_holder = 0, waiting = 0, automatic_wait = 0;
 	if (candidate->count > IpmInvariantCapacity) return false;
+	if (rules->external_count > IpmKindLimit - IpmExternal || rules->initial.count > IpmInvariantCapacity)
+		return false;
+	size_t cursor = 0;
 	for (size_t i = 0; i < candidate->count; i++) {
 		const ipm_fact_t *item = &candidate->facts[i];
 		if (item->kind >= IpmKindLimit) return false;
+		if (ipm_external_kind(item->kind)) {
+			if (item->kind - IpmExternal >= rules->external_count || !ipm_external_fact(item)) return false;
+			const ipm_fact_t *original = next_external(&rules->initial, &cursor);
+			if (!original || original->kind != item->kind || original->ref.id != item->ref.id ||
+			    original->state != item->state) return false;
+			continue;
+		}
 		if (item->retiring && item->kind != IpmLogical && !ipm_projected_kind(item->kind)) return false;
 		if (item->retiring && (rules->no_destroy & ~rules->automatic & (1u << item->kind))) return false;
 		if (item->kind >= IpmEdge && !(rules->relations & (1u << item->kind))) return false;
@@ -274,13 +293,15 @@ bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t 
 		} else if (rules->automatic & (1u << item->kind)) requires_holder |= bit;
 	}
 
+	if (rules->external_count && next_external(&rules->initial, &cursor)) return false;
+
 	/* 未宣言の辺と参照属性は上で拒否済み。保持元も破棄を保留する依存先も存在しない。 */
 	if (!rules->relations) return !requires_holder && !waiting;
 
 	struct retention graph = {.roots = nodes};
 	for (size_t i = 0; i < candidate->count; i++) {
 		const ipm_fact_t *item = &candidate->facts[i];
-		if (item->kind < IpmEdge) continue;
+		if (item->kind < IpmEdge || ipm_external_kind(item->kind)) continue;
 		if (item->exhausted || item->links[2].id || item->links[2].generation) return false;
 		const bool strong = (rules->strong & (1u << item->kind)) != 0;
 		if (ipm_projected_kind(item->kind)) {

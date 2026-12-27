@@ -1,0 +1,9 @@
+#include <effect.idl>
+
+module ipm {
+    interface Imported {
+        @ea::invariant
+        @ea::reads("::contract::Item")
+        ea::PolicyResult bounded();
+    };
+};

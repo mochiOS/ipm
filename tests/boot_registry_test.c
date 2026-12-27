@@ -3026,6 +3026,57 @@ static bool load_pair(const char *owner, const char *consumer, const char *first
 	return append_module(owner, provider) && append_module(consumer, user);
 }
 
+/* 定義元では Counter の後、利用側では先頭になる Item の識別を確認する。 */
+static void imported_objects(void) {
+	if (ipm_check_boot_modules(image, size, &initial, &rules) != IpmBootOk) {
+		Assert(false);
+		return;
+	}
+	Assert(rules.count == 3 && rules.query_count == 3);
+	Assert(rules.external_count == 2);
+	Assert(rules.reads[0] == (3u << IpmExternal));
+	Assert(rules.reads[1] == (2u << IpmExternal));
+
+	ipm_fact_t facts[] = {
+		initial.facts[0],
+		{.ref = {32, 1}, .kind = IpmExternal, .state = 100},
+		{.ref = {33, 1}, .kind = IpmExternal + 1, .state = 10},
+		{.ref = {34, 1}, .kind = IpmExternal, .state = 1}};
+	ipm_certificates_t base = {0};
+	Assert(ipm_certify(&base, facts, 3, active));
+	Assert(ipm_check_boot_modules(image, size, &base, &rules) == IpmBootOk);
+	Assert(ipm_boot_check_candidate(&rules, &base, &base) == IpmPolicyPass);
+
+	ipm_certificates_t changed = base;
+	changed.facts[2].state = 9;
+	Assert(ipm_boot_check_candidate(&rules, &base, &changed) == IpmPolicyReject);
+	Assert(ipm_boot_check_repair(&rules, &base, &changed) == IpmPolicyReject);
+	changed = base;
+	changed.count--;
+	Assert(ipm_boot_check_candidate(&rules, &base, &changed) == IpmPolicyReject);
+	Assert(ipm_certify(&changed, facts, 4, active));
+	Assert(!ipm_boot_graph(&changed, &rules));
+	changed = base;
+	changed.facts[2].ref.generation++;
+	Assert(!ipm_boot_graph(&changed, &rules));
+	changed = base;
+	changed.facts[2].links[0] = facts[1].ref;
+	Assert(!ipm_boot_graph(&changed, &rules));
+
+	/* 利用側だけの上限と定義元だけの件数制約はそれぞれ独立に拒否する。 */
+	facts[2].state = 11;
+	Assert(ipm_certify(&changed, facts, 3, active));
+	Assert(ipm_boot_recheck(&rules, &changed) == IpmPolicyReject);
+	Assert(ipm_check_boot_modules(image, size, &changed, &rules) == IpmBootInitialState);
+	Assert(!rules.external_count && !rules.count && !rules.query_count);
+	facts[2].state = 10;
+	Assert(ipm_certify(&changed, facts, 4, active));
+	Assert(ipm_check_boot_modules(image, size, &changed, &rules) == IpmBootInitialState);
+	facts[2].kind = IpmExternal + 2;
+	Assert(ipm_certify(&changed, facts, 3, active));
+	Assert(ipm_check_boot_modules(image, size, &changed, &rules) == IpmBootInitialState);
+}
+
 static void shared_values_alone(void) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootDependency);
 	Assert(!rules.query_count && !rules.count && !rules.code.count);
@@ -3175,7 +3226,9 @@ static void initial_rule_limit(void) {
 }
 
 int main(int argc, char **argv) {
-	if (argc != 16 || !load(argv[1])) return 1;
+	if (argc != 18 || !load(argv[1])) return 1;
+	if (!load_pair(argv[16], argv[17], "::contract", "::ipm")) return 1;
+	RunTest(imported_objects);
 	if (!load_pair(argv[14], argv[15], "::contract", "::ipm")) return 1;
 	RunTest(shared_values);
 	memset(image, 0, sizeof(image));

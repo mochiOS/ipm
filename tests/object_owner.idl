@@ -1,0 +1,20 @@
+#include <effect.idl>
+
+module contract {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Counter { uint64 state; };
+
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Item { uint64 state; };
+
+    @ea::reference("::contract::Item")
+    struct ItemRef { ea::ObjectRef value; };
+
+    interface Rules {
+        @ea::invariant
+        @ea::reads("::contract::Counter,::contract::Item")
+        ea::PolicyResult limits();
+    };
+};
