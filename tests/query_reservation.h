@@ -76,6 +76,21 @@ static void reservation_mismatch(void) {
 	}
 }
 
+static void status_after_materialization_denial(void) {
+	struct fixture test;
+	reserve_value(&test);
+	test.revoked = true;
+	test.hide_on_denial = true;
+	Assert(send(&test, IpmEa01Status, status, sizeof(status)) == 28 && test.reply[25] == 1);
+	Assert(test.grant.cancelled && !test.grant.issued.bytes && !test.sends);
+	Assert(test.materializations == 1 && test.record.result.outcome == IpmEa01OutcomeFailure);
+
+	test.hide = false;
+	Assert(send(&test, IpmEa01Status, status, sizeof(status)) == 36);
+	Assert(test.reply[33] == IpmEa01OutcomeFailure && test.reply[34] == IpmEa01ReasonNone);
+	Assert(test.materializations == 1 && test.polls == 2 && !test.sends);
+}
+
 static void reservation_cutoff(void) {
 	for (size_t i = 0; i < 3; i++) {
 		struct fixture test;

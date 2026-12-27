@@ -481,17 +481,20 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 		if (!ipm_query_current(&scope->config, value, serial, source))
 			return no_result(reply, header.sequence);
 
-		if (want_payload && record->result.phase == IpmEa01InProgress)
-			ipm_query_materialize(&scope->config, index);
+		const bool resolving = want_payload && record->result.phase == IpmEa01InProgress;
+		if (resolving) ipm_query_materialize(&scope->config, index);
 
 		/* 開示の検査中に停止制御が同じ返信領域を使える。送出用の先頭は手元で作る。 */
-		if (want_payload && record->result.outcome == IpmEa01OutcomeSuccess) {
+		const bool disclosing = want_payload && record->result.outcome == IpmEa01OutcomeSuccess;
+		if (disclosing) {
 			uint8_t prefix[IpmEa01ReplyCapacity];
 			const size_t length = operation_reply(prefix, header.sequence, requested_scope, record, NULL);
 			if (ipm_query_send(scope, value, prefix, length)) return 0;
 		}
 
-		/* 照会の検査や本文の送出判定中に、観測に使う委任が失効することもある。 */
+		/* 結果の確定や送出判定の間に、状態を読む権限も変わり得る。 */
+		if ((resolving || disclosing) && !ipm_query_current(&scope->config, value, serial, source))
+			return no_result(reply, header.sequence);
 		if (record->delegated && !may_observe(grant, record, source))
 			return no_result(reply, header.sequence);
 

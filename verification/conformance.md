@@ -995,6 +995,12 @@ query_test は一つの予約へ並行要求を送る。VM の query は試験�
 待機中の最小状態照会、回収拒否、結果の送出、同一要求の再提示、回収の順で検査する。
 実機からの遅延結果を登録する処理は未接続。
 
+結果の確定や本文の送出を試みた後で状態だけを返す場合は、状態を読む権限を再検査する。
+query_test の status_after_materialization_denial と
+status_after_disclosure_denial_requires_current_permission では、遅延結果の確定、
+初回送出、再送の各認可中に状態照会も失効させる。結果の有無を示さない応答と、
+状態照会を再許可しても本文が送られず、送出済みの回数とバイト数が変わらないことを確認する。
+
 ### 代理専用の照会
 
 boot_registry_test では eac が生成した代理専用の照会を一回委任に結び付ける。

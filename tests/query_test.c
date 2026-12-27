@@ -41,6 +41,7 @@ struct fixture {
 	unsigned sends;
 	unsigned disclosures;
 	bool hide;
+	bool hide_on_denial;
 	bool revoked;
 	bool lost;
 	bool refused;
@@ -78,6 +79,7 @@ static bool authorize(void *context, const ipm_query_grant_t *grant, ipm_query_b
 		test->current = (ipm_query_value_t){{9, 1}, 2, 3, {0x82, 3, 4}, {0}};
 		return true;
 	}
+	if (test->hide_on_denial && test->revoked) test->hide = true;
 	if (boundary == IpmQueryMaterialize) {
 		test->materializations++;
 		return !test->revoked;
@@ -339,6 +341,28 @@ static void status_cannot_mint_a_grant(void) {
 	Assert(!test.sends && !test.grant.spent);
 	Assert(send(&test, IpmEa01Status, status, sizeof(status)) == 0);
 	Assert(test.sends == 1 && test.reads == 1 && test.grant.spent);
+}
+
+static void status_after_disclosure_denial_requires_current_permission(void) {
+	struct fixture test;
+	for (unsigned retry = 0; retry < 2; retry++) {
+		setup(&test);
+		test.current.budget = (ipm_query_budget_t){2, 6};
+		if (retry) Assert(!send(&test, IpmEa01Submit, submit, sizeof(submit)));
+
+		test.revoked = true;
+		test.hide_on_denial = true;
+		const size_t length = retry ? send(&test, IpmEa01Status, status, sizeof(status))
+					    : send(&test, IpmEa01Submit, submit, sizeof(submit));
+		Assert(length == 28 && test.reply[25] == 1);
+		Assert(test.grant.cancelled && test.reads == 1 && test.sends == retry);
+		Assert(test.grant.issued.deliveries == retry && test.grant.issued.bytes == 3 * retry);
+
+		/* 状態照会だけを再許可しても、取り消した本文は送出しない。 */
+		test.hide = false;
+		Assert(send(&test, IpmEa01Status, status, sizeof(status)) == 36);
+		Assert(test.sends == retry && test.reads == 1);
+	}
 }
 
 static void cancellation_is_permanent(void) {
@@ -608,6 +632,7 @@ int main(void) {
 	RunTest(materialize_once);
 	RunTest(reservation_mismatch);
 	RunTest(reservation_cutoff);
+	RunTest(status_after_materialization_denial);
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(parallel_unit_cutoff);
 	RunTest(parallel_query_stop);
@@ -623,6 +648,7 @@ int main(void) {
 	RunTest(repeat_within_both_limits);
 	RunTest(repeat_requires_current_permission);
 	RunTest(status_cannot_mint_a_grant);
+	RunTest(status_after_disclosure_denial_requires_current_permission);
 	RunTest(cancellation_is_permanent);
 	RunTest(stop_cancels_before_confirmation);
 	RunTest(refused_delivery_cancels_without_refund);
