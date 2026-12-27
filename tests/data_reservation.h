@@ -67,11 +67,45 @@ static void reserved_frames(void) {
 static struct {
 	uint8_t page[4096];
 	unsigned calls;
-	bool mismatch;
+	bool mismatch, stale, interrupted, rejected, resumed;
 } metadata;
 
 static uint64_t measure_metadata(uint64_t number, uint64_t span, uint64_t epoch, uint64_t exchange) {
-	Assert(number == DataMeasureWrite && epoch == 42 && (exchange == 2 || exchange == 3));
+	if (number == DataDefer) {
+		Assert(span == 3 && epoch == 42 && exchange == 1);
+		return 0;
+	}
+	if (number == DataMetadataRead) {
+		Assert(span == exchange && span >= 1 && span <= 3);
+		const uint8_t lba = span == 1 ? 63 : span == 2 ? 64 : 80;
+		const uint8_t sectors = span == 3 ? 8 : 1;
+		Assert((epoch >> 32) == (span == 3 ? 4096 : 256));
+		Assert((uint32_t)epoch == (uint32_t)lba * 512 + (span == 2 ? 256 : 0));
+		const uint8_t report[IpmDataFrameSize] = {
+			2, 2, 1, [4] = 2, [8] = 1, [16] = (uint8_t)span, [24] = lba, [32] = sectors,
+			[36] = IpmDataRead, [40] = 42, [48] = (uint8_t)(span + 1)};
+		memcpy(metadata.page, report, sizeof(report));
+		return DataSubmit;
+	}
+	Assert(epoch == 42);
+	if (number == DataDecide) {
+		Assert(span == 1 && exchange >= 2 && exchange <= 4);
+		if (exchange == 3 && metadata.interrupted) return UINT64_MAX;
+		memset(metadata.page, 0, 32);
+		metadata.page[0] = metadata.stale && exchange == 3 ? 8 : (uint8_t)(exchange - 1);
+		return 0;
+	}
+	if (number == DataFileRejected) {
+		Assert(span == 2 && exchange == 3);
+		metadata.rejected = true;
+		return 0;
+	}
+	if (number == DataResume) {
+		Assert(span == 3 && exchange == 4);
+		metadata.resumed = true;
+		return DataSubmit;
+	}
+	Assert(number == DataMeasureWrite && (exchange == 6 || exchange == 7));
 	const unsigned part = metadata.calls++ % 2;
 	Assert((span >> 32) == 256 && (uint32_t)span == (part ? 768 : 0));
 	memset(metadata.page, 0, 32);
@@ -79,7 +113,10 @@ static uint64_t measure_metadata(uint64_t number, uint64_t span, uint64_t epoch,
 	return 0;
 }
 
-static void shared_metadata(void) {
+static void startup_metadata(bool stale, bool interrupted) {
+	memset(&metadata, 0, sizeof(metadata));
+	metadata.stale = stale;
+	metadata.interrupted = interrupted;
 	struct fixture file;
 	prepare(&file, 11, 3);
 	register_file(&file);
@@ -107,31 +144,53 @@ static void shared_metadata(void) {
 	ranges[0].offset = 63 * 512;
 	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 
+	Assert(!ipm_storage_visible(&file.storage, file.storage.file, 1));
+	Assert(!ipm_data_issue(&disk, policy.client, (ipm_data_request_t){1, 65, 1, IpmDataRead}, 0));
+	const uint8_t early[IpmDataFrameSize] = {
+		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 65, [32] = 1, [36] = 1, [40] = 42, [48] = 1};
+	Assert(!ipm_data_dispatch(&disk, early, sizeof(early)) && !disk.exchange && !disk.issued);
+	Assert(ipm_data_verify_metadata(&disk) == (!stale && !interrupted));
+	Assert(!ipm_data_verify_metadata(&disk));
+	if (stale || interrupted) {
+		Assert(disk.stopped && disk.issued == 2 && !disk.pending.serial);
+		Assert(metadata.rejected == stale && !metadata.resumed && file.registry.changed);
+		Assert(!ipm_storage_visible(&file.storage, file.storage.file, 1));
+		return;
+	}
+	Assert(metadata.resumed && !metadata.rejected && disk.issued == 3 && disk.exchange == 4);
+	Assert(ipm_storage_visible(&file.storage, file.storage.file, 1));
+
 	/* 末尾しか含まない場合は照合を要求しない。二つ目の不一致でも発行しない。 */
 	uint8_t frame[IpmDataFrameSize] = {
-		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 87, [32] = 2, [36] = 2, [40] = 42, [48] = 1};
+		2, 1, [4] = 1, [8] = 1, [16] = 4, [24] = 87, [32] = 2, [36] = 2, [40] = 42, [48] = 5};
 	metadata.calls = 0;
 	Assert(!ipm_data_dispatch(&disk, frame, sizeof(frame)) && !metadata.calls);
 	frame[24] = 63;
-	frame[48] = 2;
+	frame[48] = 6;
 	metadata.mismatch = true;
 	Assert(!ipm_data_dispatch(&disk, frame, sizeof(frame)));
-	Assert(metadata.calls == 2 && !disk.issued && !disk.unflushed.groups && !disk.pending.serial);
-	Assert(!ipm_data_issue(&disk, policy.client, (ipm_data_request_t){1, 63, 2, IpmDataWrite}, 0));
+	Assert(metadata.calls == 2 && disk.issued == 3 && !disk.unflushed.groups && !disk.pending.serial);
+	Assert(!ipm_data_issue(&disk, policy.client, (ipm_data_request_t){4, 63, 2, IpmDataWrite}, 0));
 
-	frame[48] = 3;
+	frame[48] = 7;
 	metadata.mismatch = false;
 	Assert(ipm_data_dispatch(&disk, frame, sizeof(frame)));
-	Assert(metadata.calls == 4 && disk.issued == 1 && disk.pending.serial == 1);
+	Assert(metadata.calls == 4 && disk.issued == 4 && disk.pending.serial == 4);
 	Assert(ipm_data_unflushed_word(&disk, 0) == (UINT64_C(1) << 63));
 	Assert(ipm_data_unflushed_word(&disk, 1) == 1);
 	Assert(ipm_data_complete(&disk, policy.adapter, disk.pending, true, 0));
 
-	const ipm_data_request_t adjacent = {2, 65, 1, IpmDataWrite};
+	const ipm_data_request_t adjacent = {5, 65, 1, IpmDataWrite};
 	Assert(ipm_data_issue(&disk, policy.client, adjacent, 0));
 	Assert(ipm_data_complete(&disk, policy.adapter, adjacent, true, 0));
-	Assert(ipm_data_issue(&disk, policy.client, (ipm_data_request_t){3, 63, 2, IpmDataRead}, 0));
+	Assert(ipm_data_issue(&disk, policy.client, (ipm_data_request_t){6, 63, 2, IpmDataRead}, 0));
 	Assert(metadata.calls == 4);
+}
+
+static void shared_metadata(void) {
+	startup_metadata(true, false);
+	startup_metadata(false, true);
+	startup_metadata(false, false);
 }
 
 static void reserved_partition_aliases(void) {

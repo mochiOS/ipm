@@ -4,6 +4,7 @@
  */
 
 #include "storage_internal.h"
+#include "data_volume.h"
 #include "directory_internal.h"
 #include "clock_page.h"
 #include "ea01_ref.h"
@@ -190,6 +191,8 @@ bool ipm_storage_registered(const ipm_storage_t *file) {
 bool ipm_storage_open(const ipm_storage_t *storage) {
 	if (!bound(storage) || !ipm_storage_registered(storage) || storage->closed ||
 	    storage->scope->config.controls.records[0].closed) return false;
+	const ipm_data_volume_t *volume = storage->registry->volume;
+	if (volume && __atomic_load_n(&volume->metadata_pending, __ATOMIC_ACQUIRE)) return false;
 	if (!storage->directory) return true;
 	const ipm_directory_entry_t *entry = directory_entry(storage);
 	return entry && entry->reservation == storage && entry->bound == (storage->version != 0);

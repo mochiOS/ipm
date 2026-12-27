@@ -58,7 +58,7 @@ typedef struct ipm_data_volume {
 	ipm_data_request_t pending;
 	/* ファイル経由では書き込みと直後の同期まで同じ受付枠を使う。 */
 	struct ipm_storage *writer;
-	bool busy;
+	bool busy, metadata_pending;
 	/* 停止時に pending が残り、正当な失敗報告もなければ結果は不明。 */
 	bool stopped, reported_failure;
 	ipm_data_writes_t unflushed;
@@ -76,7 +76,11 @@ bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
 /* 呼出し元の識別子と世代は mBoot が確定する。要求本文からは取得しない。 */
 bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t size);
 enum { DataSubmit = 0x45410120, DataDecide = 0x45410121, DataFileWrite = 0x45410135, DataFileRead = 0x45410137,
-       DataFileRejected = 0x45410138, DataMeasureWrite = 0x45410139 };
+       DataFileRejected = 0x45410138, DataMeasureWrite = 0x45410139,
+       DataDefer = 0x4541013a, DataMetadataRead = 0x4541013b, DataResume = 0x4541013c };
+
+/* 最初の System 要求を保留し、照合後に同じ要求を新しい通番で受け取る。 */
+bool ipm_data_verify_metadata(ipm_data_volume_t *volume);
 
 /* 制御ページは最初に入力の写しを置き、以降は専用 VM の報告にだけ使う。 */
 bool ipm_data_transfer_file(struct ipm_storage *file);
