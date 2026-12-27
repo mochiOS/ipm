@@ -23,6 +23,14 @@ typedef struct ipm_data_policy {
 	uint32_t rights;
 } ipm_data_policy_t;
 
+/* 下位表は上位のビットが立っている間だけ有効。同期時は最上段だけを消す。 */
+enum { IpmDataWords = (IpmDataSectors + 63) / 64, IpmDataGroups = (IpmDataWords + 63) / 64 };
+typedef struct ipm_data_writes {
+	uint64_t groups;
+	uint64_t words[IpmDataGroups];
+	uint64_t sectors[IpmDataWords];
+} ipm_data_writes_t;
+
 typedef struct ipm_data_volume {
 	ipm_data_policy_t policy;
 	const ipm_device_lease_t *lease;
@@ -33,8 +41,11 @@ typedef struct ipm_data_volume {
 	ipm_data_request_t pending;
 	/* 停止時に pending が残り、正当な失敗報告もなければ結果は不明。 */
 	bool stopped, reported_failure;
+	ipm_data_writes_t unflushed;
 } ipm_data_volume_t;
 
+/* 媒体先頭から 64 セクター単位で未同期箇所を返す。最下位ビットが先頭。 */
+uint64_t ipm_data_unflushed_word(const ipm_data_volume_t *volume, size_t word);
 bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 		   const ipm_device_lease_t *lease, uint64_t now);
 bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,

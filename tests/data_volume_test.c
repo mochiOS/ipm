@@ -218,6 +218,7 @@ static void uncertain_result(void) {
 	other.serial++;
 	Assert(!ipm_data_complete(&volume, policy.adapter, other, false, 3));
 	Assert(volume.stopped && !volume.reported_failure && volume.pending.serial == 1);
+	Assert(ipm_data_unflushed_word(&volume, 0) == UINT64_C(0xff000000));
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, false, 4));
 	Assert(!volume.reported_failure);
 
@@ -253,7 +254,69 @@ static void flush_covers_only_confirmed_writes(void) {
 	Assert(!ipm_data_complete(&volume, policy.adapter, retry, false, 11));
 	Assert(!ipm_data_complete(&volume, policy.adapter, retry, true, 12));
 	Assert(volume.stopped && volume.reported_failure && volume.pending.serial == 5);
+	Assert(ipm_data_unflushed_word(&volume, 0) == (UINT64_C(1) << 8));
 	Assert(volume.last_write == 3 && volume.flushed_write == 1);
+}
+
+static void write_range(ipm_data_volume_t *target, uint64_t lba, uint32_t count) {
+	const ipm_data_request_t write = {target->issued + 1, lba, count, IpmDataWrite};
+	Assert(ipm_data_issue(target, policy.client, write, 2));
+	Assert(ipm_data_complete(target, policy.adapter, write, true, 2));
+}
+
+static void unflushed_ranges(void) {
+	setup();
+	ipm_data_policy_t full = policy;
+	full.first = 0;
+	full.sectors = IpmDataSectors;
+	ipm_data_volume_t disk = {0};
+	Assert(ipm_data_open(&disk, &full, volume.lease, 1));
+
+	/* 隣接する語と上位表の境界、重複する書き込み、媒体末尾を別々に検査する。 */
+	write_range(&disk, 60, 8);
+	write_range(&disk, 62, 8);
+	write_range(&disk, 4095, 2);
+	write_range(&disk, IpmDataSectors - 1, 1);
+	Assert(ipm_data_unflushed_word(&disk, 0) == (UINT64_C(15) << 60));
+	Assert(ipm_data_unflushed_word(&disk, 1) == 63);
+	Assert(ipm_data_unflushed_word(&disk, 63) == (UINT64_C(1) << 63));
+	Assert(ipm_data_unflushed_word(&disk, 64) == 1);
+	Assert(ipm_data_unflushed_word(&disk, IpmDataWords - 1) == (UINT64_C(1) << 63));
+	Assert(!ipm_data_unflushed_word(&disk, IpmDataWords));
+	Assert(!ipm_data_unflushed_word(&volume, 0));
+
+	const ipm_data_request_t flush = {5, 0, 0, IpmDataFlush};
+	Assert(ipm_data_issue(&disk, policy.client, flush, 2));
+	Assert(ipm_data_unflushed_word(&disk, 1) == 63);
+	Assert(ipm_data_complete(&disk, policy.adapter, flush, true, 2));
+
+	/* 同期前と同じ語、同じ上位表の別の語を再使用しても旧範囲を復活させない。 */
+	write_range(&disk, 1, 1);
+	write_range(&disk, 4096 + 64, 1);
+	for (size_t i = 0; i < IpmDataWords; ++i) {
+		const uint64_t expected = i == 0 ? 2 : i == 65 ? 1 : 0;
+		Assert(ipm_data_unflushed_word(&disk, i) == expected);
+	}
+
+	for (uint64_t lba = 0; lba < IpmDataSectors; lba += 8) write_range(&disk, lba, 8);
+	ipm_data_stop(&disk);
+	for (size_t i = 0; i < IpmDataWords; ++i)
+		Assert(ipm_data_unflushed_word(&disk, i) == UINT64_MAX);
+}
+
+static void uncertain_write_retains_entire_range(void) {
+	setup();
+	const ipm_data_request_t denied = {1, 7, 2, IpmDataWrite};
+	Assert(!ipm_data_issue(&volume, policy.client, denied, 2));
+	Assert(!ipm_data_unflushed_word(&volume, 0));
+	write_range(&volume, 8, 1);
+	const ipm_data_request_t next = {2, 24, 8, IpmDataWrite};
+	const uint64_t affected = UINT64_C(0xff000100);
+	Assert(ipm_data_issue(&volume, policy.client, next, 2));
+	Assert(ipm_data_unflushed_word(&volume, 0) == affected);
+	Assert(!ipm_data_complete(&volume, policy.adapter, next, false, 3));
+	Assert(!ipm_data_complete(&volume, policy.adapter, next, true, 4));
+	Assert(ipm_data_unflushed_word(&volume, 0) == affected);
 }
 
 static void delayed_completion_after_regrouping(void) {
@@ -364,10 +427,12 @@ static void file_round_trip(void) {
 	const ipm_data_request_t flush = {2, 0, 0, IpmDataFlush};
 	Assert(ipm_data_issue(&volume, policy.client, flush, 4));
 	Assert(!volume.flushed_write && volume.last_write == 1);
+	Assert(ipm_data_unflushed_word(&volume, 0) == UINT64_C(0xff000000));
 	Assert(fsync(fileno(file)) == 0);
 	Assert(ipm_data_complete(&volume, policy.adapter, flush, true, 5));
 
 	Assert(volume.flushed_write == 1);
+	Assert(!ipm_data_unflushed_word(&volume, 0));
 	const ipm_data_request_t read_back = {3, 24, 8, IpmDataRead};
 	Assert(ipm_data_issue(&volume, policy.client, read_back, 6));
 	Assert(pread(fileno(file), result, sizeof(result), 24 * 512) == 4096);
@@ -384,6 +449,8 @@ int main(void) {
 	RunTest(owner_and_sequence);
 	RunTest(uncertain_result);
 	RunTest(flush_covers_only_confirmed_writes);
+	RunTest(unflushed_ranges);
+	RunTest(uncertain_write_retains_entire_range);
 	RunTest(changed_assignment_stays_closed);
 	RunTest(changed_conditions_stop_delivery);
 	RunTest(clock_rollback_stops_delivery);

@@ -6,17 +6,26 @@
 #include "data_volume.h"
 #include "ipm_endian.h"
 
+#include <string.h>
+
+_Static_assert(IpmDataGroups <= 64, "Data sector map exceeds its root");
+
 static bool same(ipm_resource_ref_t a, ipm_resource_ref_t b) {
 	return a.id && a.generation && a.id == b.id && a.generation == b.generation;
+}
+
+static bool assigned(const ipm_data_policy_t *policy, const ipm_device_lease_t *original,
+		     const ipm_device_lease_t *lease, uint64_t now) {
+	return now < original->contract.expires &&
+	       same(policy->group, original->contract.group) &&
+	       same(policy->adapter, original->contract.driver) &&
+	       ipm_device_unchanged(original, lease);
 }
 
 /* 時計と割当の観測は単調に進める。後から古い対応が戻っても再開しない。 */
 static bool active(ipm_data_volume_t *volume, uint64_t now) {
 	if (volume->stopped || !volume->lease) return false;
-	if (now < volume->last_time || now >= volume->original.contract.expires ||
-	    !same(volume->policy.group, volume->original.contract.group) ||
-	    !same(volume->policy.adapter, volume->original.contract.driver) ||
-	    !ipm_device_unchanged(&volume->original, volume->lease)) {
+	if (now < volume->last_time || !assigned(&volume->policy, &volume->original, volume->lease, now)) {
 		ipm_data_stop(volume);
 		return false;
 	}
@@ -37,9 +46,15 @@ bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 	    ((policy->rights & IpmDataWrite) && !(policy->rights & IpmDataFlush)))
 		return false;
 
-	ipm_data_volume_t initial = {.policy = *policy, .lease = lease, .original = *lease};
-	if (!active(&initial, now)) return false;
-	*volume = initial;
+	/* 大きな未同期表はスタックに複製しない。割当を確認してから受付を開く。 */
+	const ipm_device_lease_t original = *lease;
+	if (!assigned(policy, &original, lease, now)) return false;
+	const ipm_data_policy_t fixed = *policy;
+	memset(volume, 0, sizeof(*volume));
+	volume->policy = fixed;
+	volume->original = original;
+	volume->lease = lease;
+	volume->last_time = now;
 	return true;
 }
 
@@ -49,9 +64,40 @@ static bool permitted(const ipm_data_policy_t *policy, ipm_data_request_t reques
 	if (request.operation != IpmDataRead && request.operation != IpmDataWrite) return false;
 
 	/* 共有ページは 4 KiB。末尾の加算で範囲を判定しない。 */
-	if (!request.sectors || request.sectors > 8 || request.lba < policy->first) return false;
+	if (!request.sectors || request.sectors > 8 || request.lba < policy->first ||
+	    request.lba > IpmDataSectors - request.sectors) return false;
 	const uint64_t offset = request.lba - policy->first;
 	return offset < policy->sectors && request.sectors <= policy->sectors - offset;
+}
+
+uint64_t ipm_data_unflushed_word(const ipm_data_volume_t *volume, size_t word) {
+	if (!volume || word >= IpmDataWords) return 0;
+	const ipm_data_writes_t *map = &volume->unflushed;
+	const size_t group = word / 64;
+	if (!(map->groups & (UINT64_C(1) << group)) ||
+	    !(map->words[group] & (UINT64_C(1) << (word % 64)))) return 0;
+	return map->sectors[word];
+}
+
+/* 部分書き込みでも全範囲に影響し得るため、完了を待たず発行時に予約する。 */
+static void mark_word(ipm_data_volume_t *volume, size_t word, uint64_t mask) {
+	ipm_data_writes_t *map = &volume->unflushed;
+	const size_t group = word / 64;
+	const uint64_t group_bit = UINT64_C(1) << group;
+	const uint64_t word_bit = UINT64_C(1) << (word % 64);
+	map->sectors[word] = ipm_data_unflushed_word(volume, word) | mask;
+	if (!(map->groups & group_bit)) map->words[group] = 0;
+	map->words[group] |= word_bit;
+	map->groups |= group_bit;
+}
+
+/* 1 回の転送は最大 8 セクターなので、境界をまたいでも 2 語に収まる。 */
+static void mark_write(ipm_data_volume_t *volume, ipm_data_request_t request) {
+	const size_t word = request.lba / 64;
+	const unsigned start = request.lba % 64;
+	const uint64_t mask = (UINT64_C(1) << request.sectors) - 1;
+	mark_word(volume, word, mask << start);
+	if (start + request.sectors > 64) mark_word(volume, word + 1, mask >> (64 - start));
 }
 
 bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
@@ -61,6 +107,7 @@ bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
 	    request.serial != volume->issued + 1 || !permitted(&volume->policy, request))
 		return false;
 
+	if (request.operation == IpmDataWrite) mark_write(volume, request);
 	volume->pending = request;
 	volume->issued = request.serial;
 	return true;
@@ -91,7 +138,10 @@ bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
 	}
 
 	if (expected.operation == IpmDataWrite) volume->last_write = expected.serial;
-	if (expected.operation == IpmDataFlush) volume->flushed_write = volume->last_write;
+	if (expected.operation == IpmDataFlush) {
+		volume->flushed_write = volume->last_write;
+		volume->unflushed.groups = 0;
+	}
 	volume->pending = (ipm_data_request_t){0};
 	return true;
 }

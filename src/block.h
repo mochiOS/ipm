@@ -26,7 +26,7 @@ enum block_phase { BlockAvailable, BlockIssued, BlockConsumed };
 static ipm_device_table_t devices __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *block_lease;
 static ipm_nvme_batch_t isolated;
-static ipm_data_volume_t data_volume;
+static ipm_data_volume_t data_volume __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *display_lease;
 static const ipm_device_lease_t *input_lease;
 
