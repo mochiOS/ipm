@@ -6,6 +6,7 @@
 #ifndef IPM_BOOT_POLICY_H
 #define IPM_BOOT_POLICY_H
 
+#include "boot_modules.h"
 #include "cbor.h"
 #include "observation.h"
 
@@ -247,14 +248,26 @@ typedef struct ipm_boot_value {
 ipm_policy_result_t ipm_boot_call(const ipm_instruction_t *entry, ipm_observation_t *view,
 				  const ipm_boot_value_t *args, ipm_boot_value_t *value);
 bool ipm_boot_read_scalar(ipm_cbor_reader_t *reader, uint8_t type, uint64_t *value);
-bool ipm_boot_declare_in(ipm_cbor_reader_t *reader, ipm_boot_function_t *function, ipm_boot_order_t order);
+
+ipm_boot_result_t ipm_boot_read_declaration(ipm_cbor_reader_t *reader, ipm_boot_function_t *function,
+					    ipm_boot_order_t order);
+ipm_boot_result_t ipm_boot_check_functions(ipm_boot_function_t *functions, size_t count,
+					   ipm_boot_code_t *code, const ipm_boot_types_t *types);
+
+static inline bool ipm_boot_declare_in(ipm_cbor_reader_t *reader, ipm_boot_function_t *function,
+				       ipm_boot_order_t order) {
+	return ipm_boot_read_declaration(reader, function, order) == IpmBootOk;
+}
 
 static inline bool ipm_boot_declare(ipm_cbor_reader_t *reader, ipm_boot_function_t *function) {
 	return ipm_boot_declare_in(reader, function, (ipm_boot_order_t){.count = MaxModuleTypes});
 }
 
-bool ipm_boot_verify_typed(ipm_boot_function_t *functions, size_t count, ipm_boot_code_t *code,
-			   const ipm_boot_types_t *types);
+static inline bool ipm_boot_verify_typed(ipm_boot_function_t *functions, size_t count, ipm_boot_code_t *code,
+					 const ipm_boot_types_t *types) {
+	return ipm_boot_check_functions(functions, count, code, types) == IpmBootOk;
+}
+
 ipm_policy_result_t ipm_boot_evaluate(const ipm_instruction_t *code, uint32_t fuel,
 				      const ipm_certificates_t *registry);
 bool ipm_boot_verify_functions(ipm_boot_function_t *functions, size_t count, ipm_boot_code_t *code);

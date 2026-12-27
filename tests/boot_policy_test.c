@@ -241,6 +241,92 @@ static void test_direct_calls(void) {
 	Assert(run_pair(missing, sizeof(missing), 10) == IpmPolicyInvalid);
 }
 
+static ipm_boot_result_t check_function(const uint8_t *bytes, size_t length, ipm_boot_code_t *pool,
+					const ipm_boot_types_t *types) {
+	ipm_boot_function_t function;
+	ipm_cbor_reader_t reader = {bytes, length, 0};
+	const ipm_boot_order_t order = {.count = MaxModuleTypes};
+	const ipm_boot_result_t result = ipm_boot_read_declaration(&reader, &function, order);
+	if (result != IpmBootOk) return result;
+	if (ipm_cbor_finish(&reader) != IpmCborOk) return IpmBootFormat;
+	return ipm_boot_check_functions(&function, 1, pool, types);
+}
+
+/* 命令領域の残りと関数ごとの上限を別々に検査する。 */
+static void test_instruction_limits(void) {
+	const uint8_t leaf[] = {ViewArg, 0x80, 7, 0x82, Pass, Return};
+	const uint8_t cycle[] = {ViewArg, 0x80, 7, 0x83, Load(0), Call(0), Return};
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	Assert(check_function(cycle, sizeof(cycle), &pool, NULL) == IpmBootBytecode);
+
+	uint8_t body[528] = {ViewArg, 0x80, 7, 0x99, 1, 1};
+	const uint8_t end[] = {Pass, Return};
+	size_t offset = 7;
+	for (size_t i = 0; i < 255; i++) {
+		body[offset++] = 0x81;
+		body[offset++] = 0;
+	}
+	memcpy(body + offset, end, sizeof(end));
+	Assert(check_function(body, offset + sizeof(end), &pool, NULL) == IpmBootLimit);
+	Assert(!pool.count);
+
+	body[6] = 0;
+	offset -= 2;
+	memcpy(body + offset, end, sizeof(end));
+	pool.count = MaxBootCode - 256;
+	Assert(check_function(body, offset + sizeof(end), &pool, NULL) == IpmBootOk);
+	Assert(pool.count == MaxBootCode);
+
+	pool.count = MaxBootCode - 1;
+	Assert(check_function(leaf, sizeof(leaf), &pool, NULL) == IpmBootLimit);
+	Assert(pool.count == MaxBootCode - 1);
+}
+
+static void test_frame_limits(void) {
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	uint8_t params[268] = {0x99, 1, 1};
+	const uint8_t leaf[] = {0x80, 7, 0x82, Pass, Return};
+	memcpy(params + 260, leaf, sizeof(leaf));
+	Assert(check_function(params, 260 + sizeof(leaf), &pool, NULL) == IpmBootLimit);
+
+	uint8_t locals[268] = {ViewArg, 0x99, 1, 0};
+	const uint8_t end[] = {7, 0x82, Pass, Return};
+	memcpy(locals + 261, end, sizeof(end));
+	Assert(check_function(locals, 261 + sizeof(end), &pool, NULL) == IpmBootLimit);
+
+	/* 64語の引数を8個並べると512語。9個目でフレームを超える。 */
+	ipm_boot_types_t types = {0};
+	types.records[15].count = 64;
+	memset(types.records[15].fields, Bool, sizeof(types.records[15].fields));
+	const uint8_t frames[] = {0x89, 15, 15, 15, 15, 15, 15, 15, 15, 15, 0x80, 7, 0x82, Pass, Return};
+	Assert(check_function(frames, sizeof(frames), &pool, &types) == IpmBootLimit);
+	const uint8_t stack[] = {
+		0x81, 15, 0x80, 7, 0x94, Load(0), Load(0), Load(0), Load(0), Load(0),
+		Load(0), Load(0), Load(0), Load(0),
+		0x81, 7, 0x81, 7, 0x81, 7, 0x81, 7, 0x81, 7,
+		0x81, 7, 0x81, 7, 0x81, 7, 0x81, 7, Pass, Return,
+	};
+	Assert(check_function(stack, sizeof(stack), &pool, &types) == IpmBootLimit);
+	Assert(!pool.count);
+
+	/* 同じ型表で、展開幅の上限と循環参照を区別する。 */
+	const uint8_t simple[] = {ViewArg, 0x80, 7, 0x82, Pass, Return};
+	types.records[16] = (ipm_boot_record_t){.count = 2, .fields = {15, Bool}};
+	Assert(check_function(simple, sizeof(simple), &pool, &types) == IpmBootLimit);
+	types.records[16].fields[0] = 16;
+	Assert(check_function(simple, sizeof(simple), &pool, &types) == IpmBootType);
+	Assert(!pool.count);
+	types.records[16].count = 0;
+
+	uint8_t exact[sizeof(frames) - 1];
+	memcpy(exact, frames + 1, sizeof(exact));
+	exact[0] = 0x88;
+	Assert(check_function(exact, sizeof(exact), &pool, &types) == IpmBootOk);
+	Assert(pool.count == 2);
+}
+
 static void test_depth_of_shared_calls(void) {
 	const uint8_t leaf[] = {ViewArg, 0x80, 7, 0x82, Pass, Return};
 	uint8_t bodies[MaxBootDepth][16];
@@ -262,7 +348,7 @@ static void test_depth_of_shared_calls(void) {
 	}
 	ipm_boot_code_t pool;
 	pool.count = 0;
-	Assert(!ipm_boot_verify_functions(functions, MaxBootDepth + 1, &pool));
+	Assert(ipm_boot_check_functions(functions, MaxBootDepth + 1, &pool, NULL) == IpmBootLimit);
 	Assert(pool.count == 0);
 	Assert(ipm_boot_verify_functions(functions, MaxBootDepth, &pool));
 	Assert(ipm_boot_execute(functions[MaxBootDepth - 1].entry, 95) == IpmPolicyPass);
@@ -892,6 +978,8 @@ int main(void) {
 	RunTest(test_staging_capacity);
 	RunTest(test_arithmetic);
 	RunTest(test_direct_calls);
+	RunTest(test_instruction_limits);
+	RunTest(test_frame_limits);
 	RunTest(test_depth_of_shared_calls);
 	RunTest(test_verification_view);
 	RunTest(test_read_cost_and_view);

@@ -797,15 +797,15 @@ static ipm_boot_result_t stage_module(ipm_boot_module_t *module, struct registry
 	for (size_t i = 0; i < count; i++) {
 		ipm_cbor_span_t name;
 		if (!array(reader, 5) || ipm_cbor_read_text(reader, &name) != IpmCborOk ||
-		    !ordered(previous, name) || !identifier(name) ||
-		    !ipm_boot_declare_in(reader, &functions[i], types->order))
-			return IpmBootBytecode;
+		    !ordered(previous, name) || !identifier(name)) return IpmBootFormat;
+		const ipm_boot_result_t status = ipm_boot_read_declaration(reader, &functions[i], types->order);
+		if (status != IpmBootOk) return status;
 		previous = name;
 	}
-	if (!ipm_boot_verify_typed(functions, (size_t)count, &registry->program->code, types))
-		return IpmBootBytecode;
+	ipm_boot_result_t result = ipm_boot_check_functions(functions, (size_t)count, &registry->program->code, types);
+	if (result != IpmBootOk) return result;
 
-	ipm_boot_result_t result = query_table(module, registry, types, functions, (size_t)count);
+	result = query_table(module, registry, types, functions, (size_t)count);
 	if (result != IpmBootOk) return result;
 	result = constraint_table(module, registry, types, functions, (size_t)count);
 	if (result != IpmBootOk) return result;
