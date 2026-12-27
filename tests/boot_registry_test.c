@@ -9,6 +9,7 @@
 #endif
 
 #include "boot_seal_fixture.h"
+#include "boot_pair_fixture.h"
 #include "../src/boot_query.h"
 #include "../src/clock_page.h"
 #include "../src/wire_write.h"
@@ -2744,6 +2745,35 @@ static bool load_pair(const char *owner, const char *consumer) {
 	return append_module(owner, first) && append_module(consumer, digest);
 }
 
+/* 同じ二つの候補に対し、拒否した規則を個別に確認する。 */
+static void check_pair_rules(uint64_t x, uint64_t y, ipm_policy_result_t equal,
+			     ipm_policy_result_t conserved) {
+	const ipm_fact_t pair[] = {
+		{.ref = {32, 1}, .kind = IpmLogical, .state = x},
+		{.ref = {33, 1}, .kind = IpmLogical, .state = y}};
+	ipm_certificates_t candidate = {0};
+	Assert(ipm_certify(&candidate, pair, 2, active));
+	Assert(ipm_boot_recheck(&rules, &candidate) == equal);
+
+	ipm_observation_t view = {.before = &candidate, .candidate = &candidate, .remaining = InitialFuel};
+	Assert(ipm_boot_call(rules.constraints[0], &view, NULL, NULL) == conserved);
+}
+
+static void composed_pair(void) {
+	const ipm_fact_t root = {.ref = {1, 1}, .kind = IpmPrincipal, .state = 1};
+	Assert(ipm_certify(&initial, &root, 1, active));
+	if (ipm_check_boot_modules(image, size, &initial, &rules) != IpmBootOk) {
+		Assert(false);
+		return;
+	}
+
+	Assert(rules.resource_count == 1 && rules.query_count == 1 && rules.count == 1);
+	check_pair_rules(40, 60, IpmPolicyReject, IpmPolicyPass);
+	check_pair_rules(51, 51, IpmPolicyPass, IpmPolicyReject);
+	check_pair_rules(50, 50, IpmPolicyPass, IpmPolicyPass);
+	Assert(pair_preserved(&rules));
+}
+
 static void cross_module_seal(void) {
 	const ipm_fact_t document = {.ref = {32, 1}, .kind = IpmLogical, .state = 0};
 	Assert(ipm_certify(&initial, &document, 1, active));
@@ -2817,7 +2847,7 @@ static void stop_during_scan(void) {
 #endif
 
 int main(int argc, char **argv) {
-	if (argc != 12 || !load(argv[1])) return 1;
+	if (argc != 13 || !load(argv[1])) return 1;
 	RunTest(registration);
 	RunTest(malformed_constraints);
 	RunTest(operation_constraints);
@@ -2896,5 +2926,7 @@ int main(int argc, char **argv) {
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(stop_during_scan);
 #endif
+	if (!load(argv[12])) return 1;
+	RunTest(composed_pair);
 	return ipm_test_end();
 }

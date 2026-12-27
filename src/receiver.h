@@ -9,6 +9,9 @@
 #include "abi/frame.h"
 #include "block.h"
 #include "boot_link.h"
+#ifdef IPM_TEST_PAIR
+#include "../tests/boot_pair_fixture.h"
+#endif
 #ifdef IPM_TEST_SEAL
 #include "../tests/boot_seal_fixture.h"
 #endif
@@ -602,7 +605,7 @@ static ipm_memory_capability_t serve(
 		finish(2);
 	policy.fallback = control.target;
 	ipm_boot_rules_t rules;
-#ifdef IPM_TEST_SEAL
+#if defined(IPM_TEST_SEAL) || defined(IPM_TEST_PAIR)
 	if (!info || !info->module_size) finish(47);
 #endif
 	if (info && info->module_size) {
@@ -618,6 +621,11 @@ static ipm_memory_capability_t serve(
 #endif
 		if (result == IpmBootDependency) finish(48);
 		if (result != IpmBootOk) finish(47);
+#ifdef IPM_TEST_PAIR
+		if (!pair_preserved(&rules)) finish(47);
+		static const char pair[] = "EA pair: unequal and excess rejected; equal total preserved\n";
+		call(Console, (uintptr_t)pair, sizeof(pair) - 1);
+#endif
 		policy.rules = &rules;
 	}
 

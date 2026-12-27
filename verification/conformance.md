@@ -122,7 +122,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T16 | 時限条件 | 部分（clock_test、delegation_test、mBoot の発行・公開試験）。照合後に採時し、時刻の誤差、遅延上界、世代不一致、後退、時計の喪失を検査。実発行と休止を含む時刻保証は未確認 |
 | T17 | 一回の開示 | 部分（delegation_test、boot_registry_test、query_test、query）。遅延結果からの一回限りの具体化、競合、部分送出、応答喪失、再送、最小状態照会を検査。同一スコープの同一宛先に限り、別権限・別通番による保存版の追加開示を VM で確認。query-range では保存版の一部の再送を検査。通常起動への権限登録、別宛先への開示は未対応 |
 | T18 | 祖先の制限 | 部分（memory_test、shorten）。親の範囲・権限・期限の縮小と応答喪失時の拒否を確認。同じ版で権限を読み直した場合も、未確認の遮断を制限記録に保持する。停止中の印が消えていれば、格納順が変わっても発行・再認可を拒否し、固定ゲートを遮断する。VM試験では認証済みの停止経路で親に期限を設定し、共有ページの遮断、旧要求の再送後も非公開ページを維持、残り1回でも新規発行を拒否。通常起動での期限変更と実機での回収は未確認 |
-| T19 | 制約の合成 | 部分（transition_test、boot_registry_test）。資源制約と操作制約を別々に違反させて照会の受理・返却を拒否。二値の一致と合計100を同時に要求し、片方に違反する更新を拒否。任意の機能合成は未確認 |
+| T19 | 制約の合成 | 指定例を transition_test、boot_registry_test、modules-pair で確認。mBoot が署名を検証したモジュールで、IPM の試験用状態 (50, 50) に対する (40, 60) と (51, 51) を拒否し、状態・参照・版を維持。同値更新のみ受理。ホストで一致と合計100の各判定を独立に照合。初期状態が成立しても値を変更できるとは限らない。任意の機能合成は未確認 |
 | T20 | 排他的割当 | 部分（memory_test、boot_registry_test、modules-alias-adjacent、modules-alias-overlap、storage_test）。媒体全体と区画の重複、固定領域全体と別名の DMA・仲介書込み、停止待ち、未解決の登録を検査。実機の異種資源と動的な再割当は未確認 |
 | T21 | 参照 | 部分（memory_test、boot_registry_test、modules-lifetime）。保有者の変更と停止、親の循環を検出。論理対象の最終保持解除と追加を両順序で確定。退役中のアドレス空間が所有主体を保持し、早期回収を検出した場合は隔離する。modules-recovery-retired で旧状態への巻き戻しを拒否。実資源の物理回収との競合は未確認 |
 | T22 | 評価中の失敗 | invariant_test、boot_policy_test、boot_query_test、system-operations-test。子評価と変更前後のビュー間で最初の失敗を保持し、未完成の依存記録と返却値を破棄。正常な不在は追加・世代変更で再評価 |
