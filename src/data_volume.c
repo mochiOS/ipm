@@ -94,9 +94,14 @@ bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t s
 	    ipm_read_le64(frame + 48) != volume->exchange + 1)
 		return false;
 
-	/* 拒否でも通信の通番を消費する。媒体の発行番号とは独立に報告と申請を区別する。 */
-	volume->exchange++;
 	const ipm_resource_ref_t sender = {ipm_read_le32(frame + 4), ipm_read_le32(frame + 8)};
+	/* 最後の通番は、発行済みの要求に対する専用 VM の報告だけに使う。 */
+	if (volume->exchange == UINT64_MAX - 1 &&
+	    (frame[1] != 2 || !volume->pending.serial || !same(sender, volume->policy.adapter)))
+		return false;
+
+	/* 受付後は拒否でも通信の通番を消費する。媒体の発行番号とは独立に扱う。 */
+	volume->exchange++;
 	const ipm_data_request_t request = {
 		.serial = ipm_read_le64(frame + 16), .lba = ipm_read_le64(frame + 24),
 		.sectors = ipm_read_le32(frame + 32), .operation = ipm_read_le32(frame + 36),

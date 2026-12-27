@@ -31,6 +31,38 @@ static void setup(void) {
 	Assert(ipm_data_open(&volume, &policy, lease, 1));
 }
 
+static void final_exchange(const ipm_data_policy_t *fixed, const ipm_device_lease_t *lease) {
+	ipm_data_volume_t last = {0};
+	Assert(ipm_data_open(&last, fixed, lease, 0));
+	uint8_t frame[IpmDataFrameSize] = {
+		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 24, [32] = 8, [36] = 2, [40] = 43,
+	};
+	for (size_t i = 48; i < sizeof(frame); ++i) frame[i] = 0xff;
+
+	/* 完了報告を受け付けられない場合、発行番号も媒体も消費しない。 */
+	last.exchange = UINT64_MAX - 1;
+	Assert(!ipm_data_dispatch(&last, frame, sizeof(frame)));
+	Assert(!last.issued && !last.pending.serial && last.exchange == UINT64_MAX - 1);
+
+	/* 別の受付先では残り二件から申請し、最後の枠を本来の報告に残す。 */
+	ipm_data_volume_t pair = {0};
+	Assert(ipm_data_open(&pair, fixed, lease, 0));
+	pair.exchange = UINT64_MAX - 2;
+	frame[48] = 0xfe;
+	Assert(ipm_data_dispatch(&pair, frame, sizeof(frame)));
+	frame[48] = 0xff;
+	Assert(!ipm_data_dispatch(&pair, frame, sizeof(frame)));
+	frame[1] = 2;
+	frame[2] = 1;
+	Assert(!ipm_data_dispatch(&pair, frame, sizeof(frame)));
+	Assert(pair.exchange == UINT64_MAX - 1 && pair.pending.serial == 1);
+	frame[4] = 2;
+	Assert(ipm_data_dispatch(&pair, frame, sizeof(frame)));
+	Assert(pair.exchange == UINT64_MAX && !pair.pending.serial);
+	frame[48] = 0;
+	Assert(!ipm_data_dispatch(&pair, frame, sizeof(frame)));
+}
+
 static void inventory_and_frames(void) {
 	uint8_t inventory[48] = {
 		4, 3, 7, 1, 24, 0, 0xf4, 0x1a, 0x42, 0x10,
@@ -95,9 +127,7 @@ static void inventory_and_frames(void) {
 	Assert(volume.pending.serial == 1 && volume.exchange == 1);
 	frame[40] = 43;
 	Assert(ipm_data_dispatch(&volume, frame, sizeof(frame)));
-	volume.exchange = UINT64_MAX;
-	frame[48] = 0;
-	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	final_exchange(&fixed, lease);
 }
 
 static void extent_and_rights(void) {
