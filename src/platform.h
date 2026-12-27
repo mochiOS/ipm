@@ -21,6 +21,7 @@ enum {
 	TrackedSend = 0x45410132,
 	TakeReceipt = 0x45410133,
 	CancelDelivery = 0x45410134,
+	TimedSend = 0x45410140,
 	CodeSubmit = 0x45410113,
 	CodeFetch = 0x45410114,
 	CodeDecide = 0x45410115,

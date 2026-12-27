@@ -742,6 +742,12 @@ static ipm_memory_capability_t serve(
 	uint64_t connected = client | adapter | (UINT64_C(1) << 11) | (UINT64_C(1) << 12);
 #ifdef IPM_SYSTEM_QUERY
 	connected |= UINT64_C(1) << SystemQueryPort;
+#ifdef IPM_TEST_TIMED_OPERATION
+	/* IPM の時刻検査とは独立に、機密を含まない試験用の一単位で転送側の拒否を確認する。 */
+	const uint8_t sample = 0;
+	const ipm_cbor_span_t probe = {&sample, sizeof(sample)};
+	if (send_query_frame(&query_limit, probe, session->boot_epoch) != InvalidArgument) finish(117);
+#endif
 #endif
 #if defined(IPM_RECOVERY) || defined(IPM_LOGICAL_NOTICE)
 	connected |= UINT64_C(1) << RecoveryPort;

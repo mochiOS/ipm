@@ -12,7 +12,7 @@
 #include "ea01_ref.h"
 #include "platform.h"
 
-enum { SystemQueryPort = 17 };
+enum { SystemQueryPort = 17, ReceiptWithdrawn = 2 };
 
 struct system_queries {
 	ipm_ea01_scope_t scope;
@@ -125,6 +125,21 @@ static bool allow_system_query(void *context, const ipm_query_grant_t *grant,
 	       ipm_boot_query_current(&queries->store, version);
 }
 
+/* 期限は本文の外に付ける。旧 mBoot が拒否しても無期限の送信には戻さない。 */
+static uint64_t send_query_frame(const ipm_time_limit_t *limit, ipm_cbor_span_t frame, uint64_t epoch) {
+	if (!limit) {
+		memcpy(mailbox, frame.data, frame.len);
+		return call3(TrackedSend, SystemQueryPort, frame.len, epoch);
+	}
+
+	const ipm_eap1_deadline_t window = limit->deadline;
+	const uint64_t header[] = {window.clock_epoch, window.not_before, window.expires_at};
+	_Static_assert(sizeof(header) + MailboxLimit <= sizeof(mailbox), "deadline and frame");
+	memcpy(mailbox, header, sizeof(header));
+	memcpy(mailbox + sizeof(header), frame.data, frame.len);
+	return call3(TimedSend, SystemQueryPort, sizeof(header) + frame.len, epoch);
+}
+
 static ipm_query_delivery_t deliver_system_query(void *context, const ipm_query_transfer_t *unit,
 						ipm_cbor_span_t frame) {
 	struct system_queries *queries = context;
@@ -135,9 +150,8 @@ static ipm_query_delivery_t deliver_system_query(void *context, const ipm_query_
 
 	/* 送出枠を消費した時点を数える。受渡しの拒否や結果不明でも番号を戻さない。 */
 	if (!ipm_issue_record(&query_control(queries)->boundary)) return IpmQueryNotDelivered;
-	memcpy(mailbox, frame.data, frame.len);
 	/* キュー登録時に消費し、受信ページへの転送は mBoot の記録だけで確認する。 */
-	const uint64_t ticket = call3(TrackedSend, SystemQueryPort, frame.len, unit->epoch);
+	const uint64_t ticket = send_query_frame(queries->contract.limit, frame, unit->epoch);
 	if (ticket == InvalidArgument) return IpmQueryNotDelivered;
 	if (ticket && ticket <= INT64_MAX) {
 		queries->ticket = ticket;
@@ -160,7 +174,8 @@ static ipm_query_delivery_t poll_system_query(void *context, uint64_t serial, ip
 	const bool cancel = queries->withdrawing || queries->scope.query_closed || queries->grant.cancelled;
 	const uint64_t operation = cancel ? CancelDelivery : TakeReceipt;
 	const uint64_t result = call3(operation, SystemQueryPort, queries->ticket, queries->pending.epoch);
-	if (result != 1 && !(cancel && result == 0)) return IpmQueryUncertain;
+	const bool withdrawn = !cancel && queries->contract.limit && result == ReceiptWithdrawn;
+	if (result != 1 && !withdrawn && !(cancel && result == 0)) return IpmQueryUncertain;
 
 #ifdef IPM_TEST_QUERY_RECEIPT
 	if (call3(TakeReceipt, SystemQueryPort, queries->ticket, queries->pending.epoch) != InvalidArgument)
