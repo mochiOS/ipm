@@ -153,6 +153,21 @@ static void exercise_ipc(uint64_t epoch) {
 	replace_buffer();
 	ipc_request(AppPort);
 	ipc_request(SystemPort);
+#ifdef IPM_TEST_IPC_STOP
+	ipc_request(AppPort);
+	if (!channel.awaiting || !pending_ticket || channel.pending.serial != 3) finish(139);
+	ipc_request(AppPort);
+	if (!channel.closed || pending_ticket || channel.receipt != IpmIpcWithdrawn ||
+	    !ipm_ipc_poll(&channel) || channel.awaiting || ipm_ipc_poll(&channel)) finish(140);
+
+	/* 取消を確定してから同期用の一件を取り出し、System の受信を解禁する。 */
+	if (ipc_input(SystemPort) != 1 || mailbox[MailboxPrefix]) finish(141);
+	ipc_request(SystemPort);
+	ipc_request(SystemPort);
+	if (channel.pending.serial || channel.sent != 2 || channel.bytes != 6 ||
+	    channel.received || channel.last_delivery.serial) finish(142);
+	static const char message[] = "IPM: two sends charged, tracked delivery withdrawn before receive\n";
+#else
 #ifdef IPM_TEST_IPC_ASYNC
 	ipc_request(AppPort);
 	ipc_request(SystemPort);
@@ -167,5 +182,6 @@ static void exercise_ipc(uint64_t epoch) {
 	if (!channel.closed || channel.pending.serial || channel.sent != 2 || channel.bytes != 6 ||
 	    channel.received != 1 || channel.last_delivery.serial != 2) finish(131);
 	static const char message[] = "IPM: two sends charged, one receipt, unread unit cancelled\n";
+#endif
 	call(Console, (uintptr_t)message, sizeof(message) - 1);
 }

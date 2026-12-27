@@ -26,6 +26,28 @@ static uint64_t ipc_exchange(size_t length) {
 	return size;
 }
 
+#if defined(IPM_TEST_IPC_STOP) && IPM_MBOOT_DOMAIN == 1
+static void enqueue_ipc(size_t size) {
+	for (unsigned i = 0; i < 4096; i++) {
+		if (!call(Send, IpcPort, size)) return;
+		call(Yield, 0, 0);
+	}
+	finish(143);
+}
+
+/* 一枠の送信キューを使い、IPM が同期用の一件を読むまで受信を始めない。 */
+static uint64_t delayed_receive(size_t size) {
+	enqueue_ipc(size);
+	for (unsigned i = 0; i < 4096; i++) {
+		const uint64_t received = call(Receive, IpcPort, 0);
+		if (received > MailboxLimit) finish(144);
+		if (received) return received;
+		call(Yield, 0, 0);
+	}
+	finish(145);
+}
+#endif
+
 static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size_t length,
 		       uint8_t fields, bool payload, bool denied) {
 	const uint8_t domain = IPM_MBOOT_DOMAIN;
@@ -51,7 +73,20 @@ static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size
 		body[pos++] = 3;
 	}
 
-	uint64_t received = ipc_exchange(client_frame(IpmEa01Submit, sequence, body, pos));
+	const size_t frame = client_frame(IpmEa01Submit, sequence, body, pos);
+#if defined(IPM_TEST_IPC_STOP) && IPM_MBOOT_DOMAIN == 1
+	if (payload) {
+		enqueue_ipc(frame);
+		memcpy(mailbox, client_session, MailboxPrefix);
+		mailbox[MailboxPrefix] = 0;
+		enqueue_ipc(MailboxPrefix + 1);
+		return;
+	}
+	const uint64_t received = sequence == 2 ? delayed_receive(frame) : ipc_exchange(frame);
+	const bool withdrawn = sequence == 2;
+#else
+	const bool withdrawn = false;
+	uint64_t received = ipc_exchange(frame);
 	if (payload) {
 		if (received != 3 || memcmp(mailbox + MailboxPrefix, "abc", 3)) finish(134);
 #ifdef IPM_TEST_IPC_ASYNC
@@ -65,10 +100,11 @@ static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size
 #endif
 	}
 
+#endif
 	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, scope, 1, serial,
 		denied ? IpmEa01NotIssued : IpmEa01Completed,
-		denied ? IpmEa01OutcomeFailure : IpmEa01OutcomeSuccess,
-		denied ? IpmEa01ReasonDenied : IpmEa01ReasonNone, 0xf6};
+		denied || withdrawn ? IpmEa01OutcomeFailure : IpmEa01OutcomeSuccess,
+		denied || withdrawn ? IpmEa01ReasonDenied : IpmEa01ReasonNone, 0xf6};
 	uint8_t expected[MailboxLimit];
 	const size_t size = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
 	if (memcmp(checked_reply(received, sequence, size), expected, size)) finish(135);
@@ -99,6 +135,10 @@ static void test_ipc(void) {
 	ipc_submit(1, 1, receive, sizeof(receive) - 1, 1, true, false);
 	ipc_submit(1, 2, receive, sizeof(receive) - 1, 1, false, false);
 	ipc_submit(2, 3, receive, sizeof(receive) - 1, 1, false, true);
+#ifdef IPM_TEST_IPC_STOP
+	report("EA IPC: withdrawal confirmed, no payload received\n");
+#else
 	report("EA IPC: original bytes once, no payload after disconnect\n");
+#endif
 #endif
 }
