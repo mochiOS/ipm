@@ -1476,6 +1476,12 @@ AMD-V の共有解除では、私有ページの復元後も停止世代と CPU 
 64ビットの番号が尽きた場合、新しい停止範囲への共有を拒否する。復元の再確認に必要な
 番号が取れなければ、解除待ちを維持する。`last_flush_ticket_is_reserved_before_issue_and_never_reused`
 は残り一件からの予約、追加ページ、枯渇後の拒否と再試行をホストで検査する。
+T54・T58 のホスト試験では、登録する世代が尽きていれば最後の番号を消費しない。
+`only_one_scope_can_reserve_the_last_flush_ticket` は二つの制御が残り一件を同時に
+要求し、一方だけが共有から停止まで進み、他方の版と登録内容が変わらないことを検査する。
+`concurrent_flush_retries_keep_independent_evidence` は2スレッドが各64回、初回と再試行の
+通知を交換する。計256件の番号に重複がなく、相手の通知や旧通知では残存範囲を解除しない。
+同一制御への発行と遮断は引き続きディスパッチャーが直列化する。
 `same_cpu_and_epoch_require_distinct_flush_tickets` は同じ範囲への二つの独立した制御で、
 一方の確認後ももう一方の範囲が残ることをホストで検査する。VM の固定構成では制御は一つ。
 IPM が別 CPU にいる場合や停止した場合は、所有 CPU 上の専用 VMCB と空の NPT を使い、
