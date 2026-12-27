@@ -307,7 +307,7 @@ static __attribute__((cold)) ipm_ea01_result_t resolve_mapping(ipm_eap1_status_s
 	memcpy(recovery_arguments, submit->arguments.data, recovery_length);
 	recovery_mapping = *mapping;
 	recovery_authority = submit->authority;
-	recovery_pending = recovery_ready();
+	recovery_check_due = true;
 #endif
 	/* 旧要求には引き渡し時の結果を返す。再開には別の要求が必要。 */
 	if (delivery == DeliveryHandedOff)

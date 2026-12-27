@@ -246,6 +246,7 @@ static size_t retired_length;
 static ipm_ea01_ref_t recovery_authority;
 static uint64_t recovery_epoch;
 static bool recovery_subscribed;
+static bool recovery_check_due;
 static bool recovery_pending;
 static bool recovery_notified;
 
@@ -264,9 +265,17 @@ static void close_subscription(void) {
 }
 
 /* 通知時と受領時の両方で、停止した割り当ての対象と世代を mBoot に照会する。 */
-static bool recovery_ready(void) {
+static bool recovery_ready(ipm_memory_policy_t *policy) {
 	const ipm_ea01_ref_t target = recovery_mapping.region;
-	return valid_ref(target) && call(RecoveryCheck, target.id, target.generation) == successor.epoch;
+	if (!valid_ref(target)) return false;
+
+	/* 旧アクセス停止後、実体を保証できない場合だけ mBoot は世代0を返す。 */
+	const uint64_t epoch = call(RecoveryCheck, target.id, target.generation);
+	if (!epoch) {
+		ipm_memory_observe_backings(policy, NULL, 0);
+		return false;
+	}
+	return epoch == successor.epoch;
 }
 
 static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool active) {
@@ -291,7 +300,7 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool ac
 	recovery_pending = false;
 	recovery_frame(mailbox, RecoveryReceived, epoch);
 	if (call(Send, RecoveryPort, RecoverySize) != 0) return;
-	if (policy->quarantined || !policy->plan_size || !recovery_ready()) return;
+	if (policy->quarantined || !policy->plan_size || !recovery_ready(policy)) return;
 	/* mBoot が停止を確認した記録だけを保存する。以降の制御通信は同じページを使う。 */
 	stopped_mapping = (ipm_memory_stop_t){.control = permit.reservation, .epoch = permit.epoch};
 	memcpy(stopped_mapping.digest, page, sizeof(stopped_mapping.digest));
@@ -831,6 +840,11 @@ static ipm_memory_capability_t serve(
 #endif
 			recipient = port;
 #ifdef IPM_RECOVERY
+			/* 引き渡し結果の記録を終えてから、必要なら隔離する。 */
+			if (recovery_check_due) {
+				recovery_check_due = false;
+				recovery_pending = recovery_ready(&policy);
+			}
 			if (recovery_pending && recovery_subscribed && !recovery_notified) {
 				if (reply) call(Send, port, reply);
 				reply = 0;
