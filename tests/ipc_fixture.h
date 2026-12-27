@@ -168,7 +168,21 @@ static void exercise_ipc(uint64_t epoch) {
 	    channel.received || channel.last_delivery.serial) finish(142);
 	static const char message[] = "IPM: two sends charged, tracked delivery withdrawn before receive\n";
 #else
-#ifdef IPM_TEST_IPC_ASYNC
+#ifdef IPM_TEST_IPC_READ
+	ipc_request(AppPort);
+
+	/* System は本文を照合してから再照会する。要求を取り出さずに到着だけを待つ。 */
+	const uint64_t bit = UINT64_C(1) << SystemPort;
+	if (call(WaitMailbox, bit, 0) != bit || !channel.awaiting || !pending_ticket ||
+	    channel.pending.serial != 3 || channel.received) finish(146);
+
+	ipc_request(AppPort);
+	if (!channel.closed || pending_ticket || channel.receipt != IpmIpcDelivered ||
+	    !ipm_ipc_poll(&channel) || channel.awaiting || ipm_ipc_poll(&channel)) finish(147);
+	static const char confirmed[] = "IPM: disconnect retained delivery before receipt settlement\n";
+	call(Console, (uintptr_t)confirmed, sizeof(confirmed) - 1);
+	ipc_request(SystemPort);
+#elif defined(IPM_TEST_IPC_ASYNC)
 	ipc_request(AppPort);
 	ipc_request(SystemPort);
 #else
@@ -177,7 +191,9 @@ static void exercise_ipc(uint64_t epoch) {
 #endif
 
 	/* 二件目は受信前に切断する。消費は戻さず、先の受領記録も保持する。 */
+#ifndef IPM_TEST_IPC_READ
 	ipc_request(AppPort);
+#endif
 	ipc_request(SystemPort);
 	if (!channel.closed || channel.pending.serial || channel.sent != 2 || channel.bytes != 6 ||
 	    channel.received != 1 || channel.last_delivery.serial != 2) finish(131);
