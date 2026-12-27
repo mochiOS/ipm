@@ -383,6 +383,20 @@ static void test_logical_publication_after_reclosure(void) {
 	/* 公開の直後に再遮断された。公開済みと判明しても、両ゲートは閉じたまま。 */
 	uint8_t state[83] = {0x82, 0, 0x88, 11, 5, 0x82, 0x18, 25, 8, 0x58, 32, 0x47,
 			     [43] = 0x82, 0x18, 26, 8, 0x58, 32, 0x54, [81] = 0xf5, 0xf4};
+	/* 公開と再遮断で版が2回進んだ場合、停止先だけを特定できる。 */
+	ipm_eap1_status_session_t advanced = session;
+	state[4] = 6;
+	Assert(accept(&advanced, state, sizeof(state), &reply) == IpmEap1StatusOk);
+	Assert(!reply.publication_confirmed && advanced.publication_unknown);
+	Assert(ipm_eap1_pending_stop_matches(&advanced) && !ipm_eap1_can_append(&advanced));
+	Assert(!ipm_eap1_publication_matches(&advanced));
+	advanced.observed.gate_closed = false;
+	Assert(!ipm_eap1_pending_stop_matches(&advanced));
+	advanced.observed.gate_closed = true;
+	advanced.observed.descriptor.projection_digest[31]++;
+	Assert(!ipm_eap1_pending_stop_matches(&advanced));
+	state[4] = 5;
+
 	ipm_eap1_status_session_t other = session;
 	state[80]++;
 	Assert(accept(&other, state, sizeof(state), &reply) == IpmEap1StatusOk);

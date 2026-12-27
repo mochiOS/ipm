@@ -245,6 +245,17 @@ bool ipm_eap1_publication_matches(const ipm_eap1_status_session_t *session) {
 	       matches_publication(session, &session->observed);
 }
 
+bool ipm_eap1_pending_stop_matches(const ipm_eap1_status_session_t *session) {
+	if (!session || !session->publication_unknown || session->pending_sequence ||
+	    session->refresh_required || !session->boot_epoch || !session->expected_generation)
+		return false;
+
+	const ipm_eap1_state_t *state = &session->observed;
+	return state->published && state->gate_closed && state->boot_epoch == session->boot_epoch &&
+	       state->generation > session->expected_generation &&
+	       same_descriptor(&session->pending_descriptor, &state->descriptor);
+}
+
 bool ipm_eap1_can_append(const ipm_eap1_status_session_t *session) {
 	if (!session || session->pending_sequence || publication_blocked(session)) return false;
 

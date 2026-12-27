@@ -883,8 +883,13 @@ static ipm_memory_capability_t serve(
 			/* 引き渡し結果の記録を終えてから、必要なら隔離する。 */
 			if (recovery_check_due) {
 				recovery_check_due = false;
-				if (!recovery_notified && !recovery_pending)
+				if (recovery_notified && policy.permit == &successor) {
+					/* 再開失敗後も実体の喪失を取り込む。通知時の証拠は更新しない。 */
+					ipm_memory_stop_t current;
+					read_recovery_stop(&policy, &current);
+				} else if (!recovery_notified && !recovery_pending) {
 					recovery_pending = read_recovery_stop(&policy, &stopped_mapping);
+				}
 			}
 			if (recovery_pending && recovery_subscribed && !recovery_notified) {
 				if (reply) call(Send, port, reply);
@@ -959,7 +964,11 @@ static ipm_memory_capability_t serve(
 	if (!recovery_notified || recovery_pending || policy.permit != &permit || retired_length ||
 	    !policy.plan_size || objects[5].value.capability.remaining != 1) finish(93);
 #endif
-#ifdef IPM_TEST_MOVED_BACKING
+#ifdef IPM_TEST_PUBLICATION_BACKING
+	if (!recovery_notified || recovery_pending || policy.permit != &successor || !retired_length ||
+	    !policy.plan_size || objects[5].value.capability.remaining) finish(95);
+#endif
+#if defined(IPM_TEST_MOVED_BACKING) || defined(IPM_TEST_PUBLICATION_BACKING)
 	if (!policy.quarantined || !policy.gate_closed || policy.registry.rule ||
 	    !registration.changed || !registration.unknown || registration.conflict_count) finish(94);
 	static const char blocked[] = "EA recovery: backing unknown; previous plan quarantined\n";

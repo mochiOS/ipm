@@ -182,7 +182,6 @@ static bool publish(ipm_eap1_status_session_t *session, ipm_cbor_span_t candidat
 	if (next == &successor) {
 		revision = call(RecoverySeal, sealed_size, 0);
 		if (!revision || revision >= InvalidArgument) return false;
-		mapping_epoch = 2;
 	}
 #endif
 	if (next == &permit && call(Seal, sealed_size, digest_size) != descriptor.candidate.id)
@@ -195,10 +194,13 @@ static bool publish(ipm_eap1_status_session_t *session, ipm_cbor_span_t candidat
 		return false;
 
 	ipm_eap1_status_reply_t reply;
-	if (exchange_control(session, size, &reply) && reply.status != IpmEap1Unknown)
+	/* 封印時点では旧世代が停止対象。公開が確認できた時だけ発行世代を進める。 */
+	if (exchange_control(session, size, &reply) && reply.status != IpmEap1Unknown) {
+		if (reply.publication_confirmed) mapping_epoch = (uint8_t)next->epoch;
 		return reply.publication_confirmed;
+	}
 
-	/* Resolve uncertainty by observing the descriptor. Never publish twice. */
+	/* 応答喪失時は再公開せず、閉鎖済みの場合も公開された世代を照合する。 */
 	if (ipm_eap1_state_begin(session, page, sizeof(page), &size) != IpmEap1StatusOk)
 		return false;
 	if (!exchange_control(session, size, &reply) || reply.status != IpmEap1Ok) return false;
@@ -212,6 +214,8 @@ static bool publish(ipm_eap1_status_session_t *session, ipm_cbor_span_t candidat
 	static const char message[] = "EA revision: maximum reached; permanently closed\n";
 	call(Console, (uintptr_t)message, sizeof(message) - 1);
 #endif
+	if (reply.publication_confirmed || ipm_eap1_pending_stop_matches(session))
+		mapping_epoch = (uint8_t)next->epoch;
 	return reply.publication_confirmed && !reply.state.gate_closed;
 }
 
