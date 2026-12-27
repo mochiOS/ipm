@@ -113,7 +113,7 @@ static uint64_t measure_metadata(uint64_t number, uint64_t span, uint64_t epoch,
 	return 0;
 }
 
-static void startup_metadata(bool stale, bool interrupted) {
+static void startup_metadata(bool stale, bool interrupted, bool files) {
 	memset(&metadata, 0, sizeof(metadata));
 	metadata.stale = stale;
 	metadata.interrupted = interrupted;
@@ -123,7 +123,8 @@ static void startup_metadata(bool stale, bool interrupted) {
 	ipm_device_table_t table = {0};
 	ipm_data_volume_t disk = {0};
 	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-	ipm_data_policy_t policy = raw_policy(&file.registry);
+	ipm_data_policy_t policy = raw_policy(files ? &file.registry : NULL);
+	if (!files) policy.space = (ipm_resource_ref_t){0};
 	ipm_data_metadata_t ranges[] = {
 		{63 * 512, 256, {1}}, {64 * 512 + 256, 256, {2}}, {80 * 512, 4096, {3}}};
 	policy.metadata = ranges;
@@ -137,14 +138,16 @@ static void startup_metadata(bool stale, bool interrupted) {
 		Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
 	}
 	ranges[2].size = 4096;
-	ranges[0].offset = 20 * 512;
-	Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
+	if (files) {
+		ranges[0].offset = 20 * 512;
+		Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
+	}
 	ranges[0].offset = 64 * 512 + 1;
 	Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
 	ranges[0].offset = 63 * 512;
 	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 
-	Assert(!ipm_storage_visible(&file.storage, file.storage.file, 1));
+	if (files) Assert(!ipm_storage_visible(&file.storage, file.storage.file, 1));
 	Assert(!ipm_data_issue(&disk, policy.client, (ipm_data_request_t){1, 65, 1, IpmDataRead}, 0));
 	const uint8_t early[IpmDataFrameSize] = {
 		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 65, [32] = 1, [36] = 1, [40] = 42, [48] = 1};
@@ -153,12 +156,12 @@ static void startup_metadata(bool stale, bool interrupted) {
 	Assert(!ipm_data_verify_metadata(&disk));
 	if (stale || interrupted) {
 		Assert(disk.stopped && disk.issued == 2 && !disk.pending.serial);
-		Assert(metadata.rejected == stale && !metadata.resumed && file.registry.changed);
-		Assert(!ipm_storage_visible(&file.storage, file.storage.file, 1));
+		Assert(metadata.rejected == stale && !metadata.resumed && file.registry.changed == files);
+		if (files) Assert(!ipm_storage_visible(&file.storage, file.storage.file, 1));
 		return;
 	}
 	Assert(metadata.resumed && !metadata.rejected && disk.issued == 3 && disk.exchange == 4);
-	Assert(ipm_storage_visible(&file.storage, file.storage.file, 1));
+	if (files) Assert(ipm_storage_visible(&file.storage, file.storage.file, 1));
 
 	/* 末尾しか含まない場合は照合を要求しない。二つ目の不一致でも発行しない。 */
 	uint8_t frame[IpmDataFrameSize] = {
@@ -188,9 +191,23 @@ static void startup_metadata(bool stale, bool interrupted) {
 }
 
 static void shared_metadata(void) {
-	startup_metadata(true, false);
-	startup_metadata(false, true);
-	startup_metadata(false, false);
+	ipm_data_metadata_t ranges[2];
+	uint8_t bytes[80] = {1, 2, [5] = 1, [8] = 2, [39] = 7, [42] = 3, [44] = 10, [79] = 11};
+	Assert(!ipm_data_decode_metadata(ranges, 0, bytes, 0));
+	Assert(!ipm_data_decode_metadata(ranges, 2, bytes, sizeof(bytes) - 1));
+	Assert(!ipm_data_decode_metadata(ranges, 1, bytes, sizeof(bytes)));
+	Assert(!ipm_data_decode_metadata(ranges, 96, bytes, 96 * IpmDataMetadataBytes));
+	Assert(ipm_data_decode_metadata(ranges, 2, bytes, sizeof(bytes)));
+	memset(bytes, 0, sizeof(bytes));
+	Assert(ranges[0].offset == 513 && ranges[0].size == 256 && ranges[0].digest[0] == 2);
+	Assert(ranges[0].digest[31] == 7 && ranges[1].offset == 196608);
+	Assert(ranges[1].size == 10 && ranges[1].digest[31] == 11);
+
+	for (unsigned files = 0; files < 2; ++files) {
+		startup_metadata(true, false, files);
+		startup_metadata(false, true, files);
+		startup_metadata(false, false, files);
+	}
 }
 
 static void reserved_partition_aliases(void) {

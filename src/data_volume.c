@@ -53,10 +53,23 @@ static size_t first_metadata(const ipm_data_policy_t *policy, uint64_t offset) {
 	return low;
 }
 
+/* 機器一覧に続く署名検証済みの範囲を、共有ページの再利用前に取り込む。 */
+bool ipm_data_decode_metadata(ipm_data_metadata_t *ranges, size_t count, const uint8_t *bytes, size_t size) {
+	if (!ranges || !bytes || !count || count > IpmDataMetadataLimit || size != count * IpmDataMetadataBytes)
+		return false;
+
+	for (size_t i = 0; i < count; ++i, bytes += IpmDataMetadataBytes) {
+		ranges[i].offset = ipm_read_le32(bytes);
+		ranges[i].size = ipm_read_le32(bytes + 4);
+		memcpy(ranges[i].digest, bytes + 8, sizeof(ranges[i].digest));
+	}
+	return true;
+}
+
 static bool valid_metadata(const ipm_data_policy_t *policy) {
 	if (!policy->metadata_count) return !policy->metadata;
 	const uint32_t bytes = IpmDataSectors * IpmStorageBlock;
-	if (!(policy->rights & IpmDataRead) || !policy->files || !policy->metadata || !policy->call || !policy->page ||
+	if (!(policy->rights & IpmDataRead) || !policy->metadata || !policy->call || !policy->page ||
 	    policy->metadata_count > bytes) return false;
 
 	uint32_t end = 0;
@@ -228,18 +241,22 @@ static bool accept_transfer(ipm_data_volume_t *volume, ipm_data_request_t reques
 	return true;
 }
 
-/* 通常の Data 通信は単一の受付担当。ファイルの受付先が加わる場合だけ排他する。 */
 static bool owner(const ipm_data_volume_t *volume) {
 	return volume && volume->devices && volume->devices->data_owner == volume;
 }
 
+/* ファイル転送と管理情報の照合は同じ通信ページを使う。 */
+static bool shared_page(const ipm_data_volume_t *volume) {
+	return volume->policy.files || volume->policy.metadata_count;
+}
+
 static bool enter(ipm_data_volume_t *volume) {
 	if (!owner(volume)) return false;
-	return (!volume->policy.files || !__atomic_test_and_set(&volume->busy, __ATOMIC_ACQUIRE));
+	return !shared_page(volume) || !__atomic_test_and_set(&volume->busy, __ATOMIC_ACQUIRE);
 }
 
 static void leave(ipm_data_volume_t *volume) {
-	if (volume->policy.files) __atomic_clear(&volume->busy, __ATOMIC_RELEASE);
+	if (shared_page(volume)) __atomic_clear(&volume->busy, __ATOMIC_RELEASE);
 }
 
 static bool issue(ipm_data_volume_t *volume, ipm_data_request_t request, uint64_t now, enum origin origin) {

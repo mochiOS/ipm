@@ -27,6 +27,7 @@ static ipm_device_table_t devices __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *block_lease;
 static ipm_nvme_batch_t isolated;
 static ipm_data_volume_t data_volume __attribute__((section(".ipm_devices")));
+static ipm_data_metadata_t data_ranges[IpmDataMetadataLimit] __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *display_lease;
 static const ipm_device_lease_t *input_lease;
 
@@ -50,26 +51,27 @@ static inline bool transfer_data_file(struct ipm_storage *file) {
 #include "../tests/data_file_fixture.h"
 #endif
 
-static bool bind_data(size_t size, uint64_t boot_epoch) {
+static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 	const ipm_device_lease_t *lease = ipm_device_bind_data(&devices, page, size);
 	ipm_data_policy_t policy = {
 		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1},
 		.boot_epoch = boot_epoch, .first = 0, .sectors = IpmDataSectors,
 		.rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
 		.page = page, .call = file_call,
+		.metadata = count ? data_ranges : NULL, .metadata_count = count,
 	};
 #ifdef IPM_TEST_FILE_SECTOR
-	if (!register_data_file(&policy)) return false;
+	if (count || !register_data_file(&policy)) return false;
 #endif
 	return ipm_data_open(&data_volume, &policy, &devices, lease, 0);
 }
 
 /* 起動処理は 1 回限り。どちらかの検査が失敗したら Ready を返さない。 */
-static bool bind_desktop(size_t size, uint64_t boot_epoch) {
-	if (size == IpmDeviceWindowBytes) return bind_data(size, boot_epoch);
+static bool bind_desktop(size_t size, uint64_t boot_epoch, size_t count) {
+	if (size == IpmDeviceWindowBytes) return bind_data(size, boot_epoch, count);
 	const size_t display_size = 3 * IpmDeviceWindowBytes + IpmDisplayPlanBytes;
 	if ((size != display_size && size != 6 * IpmDeviceWindowBytes) ||
-	    !bind_data(IpmDeviceWindowBytes, boot_epoch))
+	    !bind_data(IpmDeviceWindowBytes, boot_epoch, count))
 		return false;
 
 	const uint8_t *policy = page + IpmDeviceWindowBytes;
@@ -96,10 +98,18 @@ static bool bind_desktop(size_t size, uint64_t boot_epoch) {
 }
 
 static bool bind_devices(uint64_t boot_epoch) {
-	const uint64_t size = call(DeviceInventory, 0, 0);
-	if (size == 0) return true;
-	if (size < 2 || size > sizeof(page)) return false;
-	if (page[1] == 3) return bind_desktop((size_t)size, boot_epoch);
+	const uint64_t inventory = call(DeviceInventory, 0, 0);
+	if (!inventory) return true;
+
+	const size_t size = (uint32_t)inventory;
+	const size_t count = inventory >> 32;
+	if (size < 2 || size > sizeof(page) || count > (sizeof(page) - size) / IpmDataMetadataBytes)
+		return false;
+	if (count && (page[1] != 3 ||
+		      !ipm_data_decode_metadata(data_ranges, count, page + size, count * IpmDataMetadataBytes)))
+		return false;
+
+	if (page[1] == 3) return bind_desktop(size, boot_epoch, count);
 	if (page[1] == 2)
 		return ipm_device_bind_inventory(&devices, &isolated, page, (size_t)size);
 

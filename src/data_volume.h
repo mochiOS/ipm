@@ -8,7 +8,7 @@
 
 #include "device.h"
 
-enum { IpmDataFrameSize = 56 };
+enum { IpmDataFrameSize = 56, IpmDataMetadataBytes = 40, IpmDataMetadataLimit = 95 };
 enum { IpmDataRead = 1, IpmDataWrite = 2, IpmDataFlush = 4 };
 
 typedef struct ipm_data_request {
@@ -23,6 +23,8 @@ typedef struct ipm_data_metadata {
 	uint32_t offset, size;
 	uint8_t digest[32];
 } ipm_data_metadata_t;
+
+bool ipm_data_decode_metadata(ipm_data_metadata_t *ranges, size_t count, const uint8_t *bytes, size_t size);
 
 /* IPM が起動時に固定する。先頭位置は専用媒体内の LBA。 */
 typedef struct ipm_data_policy {
