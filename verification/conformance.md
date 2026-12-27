@@ -2681,13 +2681,29 @@ boot_link_test は一覧の上限超過と項目不足を、boot_registry_test �
 VM 外部に返す停止理由は従来どおり依存関係が 48、その他の登録失敗が 47 となる。
 関数名や状態の値は出力しない。mBoot は EAM の版の不一致を Version、
 一覧の件数やファイルサイズの上限超過を Limit とする。鍵識別子が認可表の公開鍵に
-対応しない場合は UntrustedKey、対応する鍵で署名検証に失敗した場合は ModuleSignature とする。
+対応しない場合や公開鍵自体を受け付けられない場合は UntrustedKey、
+使用可能な鍵で署名検証に失敗した場合は ModuleSignature とする。
 IPM の関数検証では、引数・ローカル変数、型の展開幅、フレーム、スタック、
 関数ごとの命令数と命令領域の残量、呼び出し深さの上限超過を IpmBootLimit として返す。
 boot_policy_test は 256 命令と 257 命令、512 語とそれを超えるフレーム、
 呼び出しの 32 段と 33 段を区別する。循環呼び出しは IpmBootBytecode、
 循環した構造体の型は IpmBootType となり、失敗時は命令領域の使用数を進めない。
-第28.6節の全分類を区別できる段階には達していない。
+IPM の boot_link_test は依存一覧・各項目・版・ダイジェスト長の符号化が壊れている場合を
+IpmBootFormat とする。依存先の欠落や要求した版・ハッシュとの不一致は IpmBootDependency
+のまま。失敗時にはリンク済みの件数を 0 に保つ。
+
+mBoot は起動モジュールを拒否するとき、個別の理由とは別に第28.6節の分類を記録する。
+カタログとファイル列の構造不一致は FORMAT、EAM のヘッダー版は VERSION、
+許可集合や鍵との不一致は TRUST、ダイジェスト不一致は HASH、署名不正は SIGNATURE。
+これらの分類と起動停止を KVM の modules-import-file-missing、modules-import-header-version、
+modules-import-file-key、modules-replaced、modules-invalid-signature で確認する。
+件数・サイズの上限超過は LIMIT、署名検証用の作業領域不足は PLATFORM とする。
+後者2分類はホストで確認し、実際のファームウェアのメモリ不足は再現していない。
+
+ドメイン・実行ページ・機器・IOMMU・System 読み取りの一覧とコード変更用の配列は、
+追加前の予約に失敗したとき UEFI に OUT_OF_RESOURCES を返す。これはモジュール検証の
+診断とは別の起動エラーである。ファームウェアやライブラリ内部を含む全割り当ての
+失敗処理、および全起動経路での第28.6節の分類は未確認。
 
 第27.4節の未到達関数の検査では、呼び出しの循環を拒否し、読み書きと候補参照を
 呼び出し元へ集約する。宣言された入口でも他の関数の呼び出し先でもない関数に

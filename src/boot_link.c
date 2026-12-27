@@ -50,26 +50,28 @@ static bool matches(const ipm_boot_module_t *expected, const ipm_boot_module_t *
 }
 
 /* 名前順の照合と同時に、依存先から利用側を引けるようにする。 */
-static bool dependencies(ipm_cbor_reader_t *reader, ipm_boot_module_t *modules,
-			 size_t count, size_t consumer, uint64_t *users) {
+static ipm_boot_result_t dependencies(ipm_cbor_reader_t *reader, ipm_boot_module_t *modules,
+				      size_t count, size_t consumer, uint64_t *users) {
 	uint64_t imports;
-	if (ipm_cbor_read_array(reader, &imports) != IpmCborOk || imports >= count) return false;
+	if (ipm_cbor_read_array(reader, &imports) != IpmCborOk) return IpmBootFormat;
+	if (imports >= count) return IpmBootDependency;
 
 	size_t index = 0;
 	modules[consumer].imports = 0;
 	for (uint64_t i = 0; i < imports; i++) {
 		ipm_boot_module_t required;
-		if (!array(reader, 3) || !pin(reader, &required)) return false;
+		if (!array(reader, 3) || !pin(reader, &required)) return IpmBootFormat;
+
 		while (index < count && compare(modules[index].name, required.name) < 0) index++;
 		if (index == count || compare(modules[index].name, required.name) != 0 ||
 		    !matches(&modules[index], &required))
-			return false;
-		if (index == consumer) return false;
+			return IpmBootDependency;
+		if (index == consumer) return IpmBootDependency;
 		modules[consumer].imports |= UINT64_C(1) << index;
 		users[index] |= UINT64_C(1) << consumer;
 		index++;
 	}
-	return true;
+	return IpmBootOk;
 }
 
 /* 依存順に検査済みの型表だけを参照する。添字は各モジュール内でのみ有効。 */
@@ -141,9 +143,11 @@ ipm_boot_result_t ipm_link_boot_modules(const uint8_t *image, size_t size, ipm_b
 		ipm_boot_module_t actual = {.digest = header + 24};
 		if (!array(&reader, 9) || !identity(&reader, &actual)) return IpmBootFormat;
 		if (compare(set->modules[i].name, actual.name) != 0 ||
-		    !matches(&set->modules[i], &actual) ||
-		    !dependencies(&reader, set->modules, count, i, users))
+		    !matches(&set->modules[i], &actual))
 			return IpmBootDependency;
+
+		const ipm_boot_result_t result = dependencies(&reader, set->modules, count, i, users);
+		if (result != IpmBootOk) return result;
 
 		if (!set->modules[i].imports) ready |= UINT64_C(1) << i;
 		set->modules[i].definitions = reader;

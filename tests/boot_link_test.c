@@ -12,6 +12,8 @@
 struct image {
 	uint8_t bytes[128 * 1024];
 	size_t size;
+	size_t import_list;
+	size_t import_entry;
 	size_t import_version;
 	size_t import_hash;
 };
@@ -61,9 +63,11 @@ static void build(struct image *image, const uint64_t *imports, unsigned count) 
 		image->bytes[start + 24] = (uint8_t)(1 + i);
 		append(image, "\x89", 1);
 		identity(image, i);
+		if (imports[i]) image->import_list = image->size;
 		array_header(image, (unsigned)__builtin_popcountll(imports[i]));
 		for (unsigned j = 0; j < MaxBootModules; j++) {
 			if (!(imports[i] & (UINT64_C(1) << j))) continue;
+			image->import_entry = image->size;
 			append(image, "\x83", 1);
 			pin(image, j);
 			image->import_hash = image->size - 32;
@@ -79,6 +83,26 @@ static void build(struct image *image, const uint64_t *imports, unsigned count) 
 
 static void prepare(struct image *image, const unsigned imports[3]) {
 	build(image, (const uint64_t[]){imports[0], imports[1], imports[2]}, 3);
+}
+
+/* 依存先を特定できない形式エラーと、正しく書かれた依存先の不一致を区別する。 */
+static void test_import_format(void) {
+	struct image image;
+	ipm_boot_set_t set;
+	prepare(&image, (const unsigned[]){2, 4, 0});
+	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootOk);
+
+	const size_t fields[] = {image.import_list, image.import_entry, image.import_version,
+				 image.import_hash - 1};
+	for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		uint8_t *field = &image.bytes[fields[i]];
+		const uint8_t original = *field;
+		*field = 0xff;
+		Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootFormat);
+		Assert(set.count == 0);
+		*field = original;
+	}
+	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootOk);
 }
 
 static void test_dependency_order(void) {
@@ -244,6 +268,7 @@ static void test_catalog_limit(void) {
 
 int main(void) {
 	RunTest(test_catalog_limit);
+	RunTest(test_import_format);
 	RunTest(test_dependency_order);
 	RunTest(test_all_dependency_graphs);
 	RunTest(test_full_chain);
