@@ -371,17 +371,20 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 		if (want_payload && record->result.phase == IpmEa01InProgress)
 			ipm_query_materialize(&scope->config, index);
 
-		const size_t length = want_payload
-			? operation_reply(reply, header.sequence, requested_scope, record, NULL)
-			: minimal_status(reply, header.sequence, requested_scope, record);
-		if (want_payload && record->result.outcome == IpmEa01OutcomeSuccess &&
-		    ipm_query_send(&scope->config, value, reply, length)) return 0;
+		/* 開示の検査中に停止制御が同じ返信領域を使える。送出用の先頭は手元で作る。 */
+		if (want_payload && record->result.outcome == IpmEa01OutcomeSuccess) {
+			uint8_t prefix[IpmEa01ReplyCapacity];
+			const size_t length = operation_reply(prefix, header.sequence, requested_scope, record, NULL);
+			if (ipm_query_send(&scope->config, value, prefix, length)) return 0;
+		}
 
 		/* 本文のない状態応答にも同じ時限を適用する。 */
 		ipm_time_limit_t *limit = scope->config.query->limit;
 		if (limit && (value->cancelled || !ipm_time_permits(limit)))
 			return no_result(reply, header.sequence);
-		return length;
+		return want_payload
+			? operation_reply(reply, header.sequence, requested_scope, record, NULL)
+			: minimal_status(reply, header.sequence, requested_scope, record);
 	}
 
 	/* STATUS の返却型は操作結果のみ。委任参照を返すのは DELEGATE に限る。 */
@@ -413,11 +416,10 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 	    header.kind != IpmEa01Ack && header.kind != IpmEa01Delegate)
 		return no_result(reply, header.sequence);
 
-	/* 委任は二つの受付先で、遅延結果と追加開示は同一スコープ内で直列化する。停止は待たせない。 */
+	/* 発行・開示中の記録を再入した ACK で回収させない。停止制御は先に処理する。
+	 * 委任元と代理先は同じ委任の受付枠を共有する。 */
 	ipm_delegation_t *grant = scope->config.delegation;
-	bool *busy = grant ? &grant->receiving : NULL;
-	if (scope->config.disclosure || (scope->config.query && scope->config.query->resolve)) busy = &scope->resolving;
-	if (!busy) return receive_operation(scope, source, header, reader, reply, capacity);
+	bool *busy = grant ? &grant->receiving : &scope->resolving;
 	if (__atomic_test_and_set(busy, __ATOMIC_ACQUIRE))
 		return no_result(reply, header.sequence);
 

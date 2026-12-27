@@ -151,6 +151,58 @@ static size_t send(struct fixture *test, uint16_t kind, const uint8_t *payload, 
 				test->reply, sizeof(test->reply));
 }
 
+/* 送出直前に同じ受付先へ戻る。外側の応答通番と送信バッファは共有しない。 */
+static bool interleave_ack(void *context, const ipm_query_grant_t *grant, ipm_query_boundary_t boundary) {
+	struct fixture *test = context;
+	if (!authorize(context, grant, boundary)) return false;
+	if (boundary != IpmQueryDisclose) return true;
+
+	uint8_t frame[IpmFrameHeaderSize + sizeof(ack)], reply[IpmEa01ReplyCapacity];
+	ipm_write_frame_header(frame, '0', IpmEa01Ack, sizeof(ack), 91);
+	memcpy(frame + IpmFrameHeaderSize, ack, sizeof(ack));
+	const size_t length = ipm_ea01_receive(&test->scope, test->source, frame, sizeof(frame),
+					       reply, sizeof(reply));
+	Assert(length == 28 && reply[16] == 91 && reply[25] == 1);
+	Assert(!test->scope.retired_through && test->record.serial == 7);
+	Assert(grant->value.size == 3 && !grant->issued.deliveries);
+	return true;
+}
+
+static void ack_waits_for_disclosure(void) {
+	struct fixture test;
+	setup(&test);
+	test.query.authorize = interleave_ack;
+	Assert(!send(&test, IpmEa01Submit, submit, sizeof(submit)));
+	Assert(test.reads == 1 && test.sends == 1 && test.grant.issued.deliveries == 1);
+	Assert(send(&test, IpmEa01Ack, ack, sizeof(ack)) == 28 && !test.reply[27]);
+	Assert(test.scope.retired_through == 7 && !test.record.serial);
+	Assert(send(&test, IpmEa01Submit, submit, sizeof(submit)) == 28 && test.reply[25] == 1);
+	Assert(test.reads == 1 && test.sends == 1);
+}
+
+static bool interleave_stop(void *context, const ipm_query_grant_t *grant, ipm_query_boundary_t boundary) {
+	struct fixture *test = context;
+	if (!authorize(context, grant, boundary)) return false;
+	if (boundary != IpmQueryDisclose) return true;
+
+	const uint8_t stop[] = {0x81, 0x82, 8, 1};
+	Assert(send(test, IpmEa01ControlStop, stop, sizeof(stop)) == 28 && test->reply[25] == 1);
+	Assert(test->scope.query_closed && grant->cancelled);
+	return true;
+}
+
+static void stop_preempts_disclosure(void) {
+	struct fixture test;
+	setup(&test);
+	test.query.authorize = interleave_stop;
+	Assert(send(&test, IpmEa01Submit, submit, sizeof(submit)) == 36);
+	Assert(test.reply[16] == 1 && test.reply[35] == 0xf6);
+	Assert(!test.sends && !test.grant.issued.deliveries && test.closes == 1);
+	const uint8_t stop[] = {0x81, 0x82, 8, 1};
+	Assert(send(&test, IpmEa01ControlStop, stop, sizeof(stop)) && test.control.closed);
+	Assert(test.control.phase == IpmEa01ControlStopped && !test.sends);
+}
+
 static void deadline_after_query_authorization(void) {
 	struct fixture test;
 	setup(&test);
@@ -535,6 +587,8 @@ int main(void) {
 	RunTest(parallel_materialization);
 	RunTest(parallel_disclosure);
 #endif
+	RunTest(ack_waits_for_disclosure);
+	RunTest(stop_preempts_disclosure);
 	RunTest(deadline_after_query_authorization);
 	RunTest(expiry_keeps_unconfirmed_disclosure);
 	RunTest(returns_only_the_bound_version);

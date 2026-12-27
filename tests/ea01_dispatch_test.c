@@ -178,6 +178,51 @@ static void test_reply_requires_the_bound_endpoint(void) {
 	Assert(reply[25] == 0 && test.issues == 1);
 }
 
+/* 未使用の通番を含む範囲でも、全件の確認が終わるまで回収位置を動かさない。 */
+static void check_ack_range(ipm_ea01_phase_t pending) {
+	struct test_scope test = {0};
+	ipm_ea01_record_t records[3];
+	uint8_t envelopes[3 * sizeof(test.envelopes)];
+	const ipm_ea01_scope_config_t config = {
+		.scope = {11, 2}, .owner = owner, .recipient = recipient, .records = records,
+		.count = 3, .envelopes = envelopes, .envelope_capacity = sizeof(envelopes),
+		.issue = issue, .context = &test};
+	Assert(ipm_ea01_bind(&test.scope, &config));
+
+	const ipm_ea01_result_t complete = {IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+	records[0] = (ipm_ea01_record_t){.serial = 3, .result = complete};
+	records[1] = (ipm_ea01_record_t){.serial = 9, .result = complete};
+	records[2] = (ipm_ea01_record_t){.serial = 7, .result = {pending, IpmEa01OutcomeNone, IpmEa01ReasonNone}};
+
+	uint8_t reply[IpmEa01ReplyCapacity];
+	uint8_t ack[] = {0x82, 0x82, 11, 2, 8};
+	send(&test, owner, IpmEa01Ack, 1, ack, sizeof(ack), reply);
+	Assert(reply[27] == 1 && !test.scope.retired_through);
+	Assert(records[0].serial == 3 && records[1].serial == 9 && records[2].serial == 7);
+
+	ack[4] = 6;
+	send(&test, owner, IpmEa01Ack, 2, ack, sizeof(ack), reply);
+	Assert(!reply[27] && test.scope.retired_through == 6);
+	Assert(!records[0].serial && records[1].serial == 9 && records[2].serial == 7);
+	Assert(records[2].result.phase == pending);
+	uint8_t unused[sizeof(submitted)];
+	memcpy(unused, submitted, sizeof(unused));
+	unused[4] = 5;
+	send(&test, owner, IpmEa01Submit, 3, unused, sizeof(unused), reply);
+	Assert(reply[25] == 1 && !test.issues);
+
+	records[2].result = complete;
+	ack[4] = 8;
+	send(&test, owner, IpmEa01Ack, 4, ack, sizeof(ack), reply);
+	Assert(!reply[27] && test.scope.retired_through == 8);
+	Assert(!records[0].serial && records[1].serial == 9 && !records[2].serial);
+}
+
+static void test_ack_range(void) {
+	check_ack_range(IpmEa01InProgress);
+	check_ack_range(IpmEa01IssuedUnknown);
+}
+
 static void test_key_retirement_under_load(void) {
 	struct test_scope test = {0};
 	bind(&test, (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone});
@@ -333,6 +378,7 @@ int main(void) {
 	RunTest(test_retransmission_and_retirement);
 	RunTest(test_unknown_and_storage_exhaustion);
 	RunTest(test_reply_requires_the_bound_endpoint);
+	RunTest(test_ack_range);
 	RunTest(test_key_retirement_under_load);
 	RunTest(test_invalid_outcomes_stay_unknown);
 	RunTest(test_control_requires_current_reply_endpoint);

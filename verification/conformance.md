@@ -97,7 +97,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T32 | 命令と制御フロー | 部分（boot_policy_test）。未知命令、分岐先、型の不一致、未初期化の読み取りを拒否 |
 | T33 | 実行上限 | boot_policy_test で無限ループの燃料切れ、相互再帰・未使用関数の循環の拒否、深さ32と33の境界を確認。boot_registry_test で集合走査中の停止と隔離、modules-budget-limit で上限到達後の停止、modules-budget-stop で評価中に待機していた停止要求の処理を確認 |
 | T34–T35 | 参照、権限、HOST の失敗 | 部分（boot_policy_test、modules-state、modules-state-range、modules-budget-fault）。異なる型の参照、整数からの参照偽造、未登録型、変更命令、範囲外取得を拒否 |
-| T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
+| T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
 | T39–T40 | 変換の無効化、他主体からのアクセス | 部分（range、revoke、service）。Intel EPT は未確認 |
 | T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。実機での遅延 DMA は未確認 |
@@ -403,6 +403,25 @@ ACK で記録を回収しない。停止証拠は受領の証明には使わな�
 
 VM の query は期限のない試験専用の照会を登録する。通常起動のメモリ共有スコープに
 照会は追加しない。通常起動での代理実行、非同期の分割転送には未接続。
+
+### 照会の送出と記録回収の順序（EA-T36、T37）
+
+IPM は通常要求の処理中に同じスコープへ再入した ACK を NO_RESULT とし、
+処理の終了後に再提示を受け付ける。委任元と代理先は同じ受付枠を使う。
+CONTROL_STOP と CONTROL_STATUS はこの枠を待たない。照会の送出に使う先頭部分は
+一時領域で構成し、本文を渡さなかった場合は、認可と時限の検査が戻った後に
+元の通番で応答を組み立てる。
+
+- query_test の ack_waits_for_disclosure は開示認可中の ACK が回収位置を変えず、
+  送出後の ACK が成功し、古い要求を再提示しても送出が1回に留まることを確認する。
+- stop_preempts_disclosure は同じ返信領域を使って開示直前に停止を挟む。
+  停止先の確認に再試行が必要でも、元の通番を維持し、本文を送出しない。
+- ea01_dispatch_test の test_ack_range は3件を通番と異なる順に配置する。
+  IN_PROGRESS または ISSUED_UNKNOWN を含む ACK は範囲全体を維持する。
+  それより前の範囲だけを回収すると、範囲内の未使用番号も新規受理できなくなる。
+
+これらの割込み順序はホストのコールバックで再現した。複数 CPU からの同時停止を
+任意の命令位置で検証したものではない。
 
 ### 保存済みの版の追加開示
 
