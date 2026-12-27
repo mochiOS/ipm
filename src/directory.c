@@ -15,14 +15,34 @@
 static const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
 static const ipm_ea01_result_t success = {IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 
-/* UTF-8 の妥当性は CBOR の文字列読取時に検査する。名前の変換は行わない。 */
-static bool read_name(ipm_cbor_reader_t *reader, ipm_cbor_span_t *name) {
-	if (ipm_cbor_read_text(reader, name) != IpmCborOk || !name->len || name->len > IpmEntryNameMax)
-		return false;
+/* 起動時と作成時で名前の比較規則をそろえる。 */
+static bool valid_name(const ipm_cbor_span_t *name) {
+	if (!name->len || name->len > IpmEntryNameMax) return false;
 	if ((name->len == 1 && name->data[0] == '.') || (name->len == 2 && !memcmp(name->data, "..", 2)))
 		return false;
 	for (size_t i = 0; i < name->len; ++i) {
 		if (!name->data[i] || name->data[i] == '/') return false;
+	}
+	return true;
+}
+
+static bool read_name(ipm_cbor_reader_t *reader, ipm_cbor_span_t *name) {
+	return ipm_cbor_read_text(reader, name) == IpmCborOk && valid_name(name);
+}
+
+/* 起動時の行は IPM 所有の未公開領域にある。重複判定に未検査の長さを使わない。 */
+bool ipm_directory_initial(const ipm_directory_t *directory, size_t index) {
+	if (!directory || !directory->slot || index >= directory->slot->capacity) return false;
+	const ipm_directory_entry_t *entries = directory->slot->entries;
+	const ipm_directory_entry_t *entry = &entries[index];
+	const ipm_cbor_span_t name = {entry->name, entry->length};
+	if (entry->linked || entry->bound || entry->reservation ||
+	    entry->file.id != directory->slot->policy.first_file + index ||
+	    (index && entry->file.generation <= entries[index - 1].file.generation) ||
+	    !valid_name(&name) || !ipm_valid_utf8(name.data, name.len)) return false;
+
+	for (size_t i = 0; i < index; ++i) {
+		if (entries[i].length == name.len && !memcmp(entries[i].name, name.data, name.len)) return false;
 	}
 	return true;
 }

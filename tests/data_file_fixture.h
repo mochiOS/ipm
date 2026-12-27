@@ -7,6 +7,7 @@
 #define IPM_TEST_DATA_FILE_FIXTURE_H
 
 #include "../src/storage.h"
+#include "../src/directory.h"
 #include "../src/wire_write.h"
 #include "ea01.h"
 
@@ -23,6 +24,13 @@ static struct {
 	ipm_storage_t file;
 	ipm_storage_extent_t extent;
 	ipm_storage_registry_t registry;
+	ipm_directory_t parent;
+	ipm_directory_entry_t entry;
+	ipm_directory_slot_t slot;
+	ipm_directory_catalog_t catalog;
+	ipm_ea01_control_record_t parent_stop;
+	ipm_ea01_record_t parent_record;
+	uint8_t parent_envelope[96];
 } sample __attribute__((section(".ipm_devices")));
 
 static bool permit_sample(void *context, ipm_storage_boundary_t boundary,
@@ -61,13 +69,46 @@ static bool transfer_sample(void *context, const ipm_storage_ticket_t *ticket,
 	       transfer_data_file(&sample.file);
 }
 
+/* 試験用の名前は固定し、作成・削除の権限を与えない。 */
+static bool fixed_name(void *context, const ipm_ea01_submit_t *submit, ipm_directory_action_t action,
+		       ipm_ea01_ref_t parent, const ipm_directory_entry_t *entry) {
+	(void)context;
+	(void)submit;
+	(void)action;
+	(void)parent;
+	(void)entry;
+	return false;
+}
+
+static bool keep_name(void *context, ipm_ea01_ref_t file) {
+	(void)context;
+	(void)file;
+	return false;
+}
+
+static bool register_parent(uint64_t epoch) {
+	sample.parent_stop = (ipm_ea01_control_record_t){
+		.target = {5, 1}, .id = {14, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+	const ipm_directory_policy_t policy = {
+		.directory = {5, 1}, .first_file = 3, .authorize = fixed_name, .can_unlink = keep_name};
+	const ipm_ea01_scope_config_t config = {
+		.scope = {13, epoch}, .owner = {1, 1}, .recipient = {17, 1},
+		.records = &sample.parent_record, .count = 1, .envelopes = sample.parent_envelope,
+		.envelope_capacity = sizeof(sample.parent_envelope),
+		.controls = {.records = &sample.parent_stop, .count = 1}};
+	sample.catalog = (ipm_directory_catalog_t){.slots = &sample.slot, .capacity = 1};
+	sample.entry = (ipm_directory_entry_t){
+		.file = {3, 1}, .owner = {1, 1}, .name = "ipm-write-test", .length = sizeof("ipm-write-test") - 1};
+	return ipm_directory_bind(&sample.catalog, &sample.parent, &policy, &sample.entry, 1, &config);
+}
+
 static bool register_data_file(ipm_data_policy_t *policy) {
 	sample.control = (ipm_ea01_control_record_t){
 		.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1},
 	};
 	sample.file = (ipm_storage_t){
 		.backing = {.space = {1, 1}, .resource = {10, 2}, .blocks = IpmDataSectors},
-		.scope = &sample.scope, .file = {3, 1}, .medium = {6, 2}, .adapter = {2, 1},
+		.directory = &sample.parent, .scope = &sample.scope, .file = {3, 1}, .medium = {6, 2}, .adapter = {2, 1},
 		.buffer = {4, 1}, .first_block = IPM_TEST_FILE_SECTOR, .blocks = 1,
 		.version = 1, .input_version = 2, .input = {sample.input, sizeof(sample.input)},
 		.reader = {.deliver = receive_sample, .measure = measure_sample,
@@ -85,7 +126,8 @@ static bool register_data_file(ipm_data_policy_t *policy) {
 	policy->files = &sample.registry;
 	policy->space = sample.file.backing.space;
 	return ipm_ea01_bind(&sample.scope, &config) &&
-	       ipm_storage_register(&sample.registry, &sample.extent, 1);
+	       register_parent(policy->boot_epoch) &&
+	       ipm_storage_register_initial(&sample.registry, &sample.extent, 1, &sample.parent);
 }
 
 /* 試験用コピーで起動直前に観測した配置を、最初の読み取り完了時に通知する。 */

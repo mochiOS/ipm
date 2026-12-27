@@ -143,6 +143,11 @@ typedef struct ipm_storage {
  * 受付開始から停止後まで表を保持する。再登録、部分登録、共有範囲は認めない。 */
 bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries, size_t count);
 
+/* 起動時専用。空の親に対応する行の名前・所有者・ファイル参照を IPM 内で準備する。
+ * 内容版・封印と全ブロックの照合値は信頼された登録元が与える。媒体の自己申告は使わない。 */
+bool ipm_storage_register_initial(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries,
+				  size_t count, struct ipm_directory *parent);
+
 /* 登録後は受付中でも対応変更を通知できる。対応不明は NULL で通知する。 */
 bool ipm_storage_observe_mapping(ipm_storage_registry_t *registry, size_t slot,
 				 const ipm_storage_mapping_t *observed);

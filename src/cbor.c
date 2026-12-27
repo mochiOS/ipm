@@ -233,7 +233,8 @@ static ipm_cbor_error_t read_argument(ipm_cbor_reader_t *reader,
 	return IpmCborOk;
 }
 
-static int valid_utf8(const uint8_t *data, size_t len) {
+int ipm_valid_utf8(const uint8_t *data, size_t len) {
+	if (!data && len) return 0;
 	size_t pos = 0;
 	while (pos < len) {
 		const uint8_t lead = data[pos++];
@@ -280,7 +281,7 @@ static ipm_cbor_error_t read_string(ipm_cbor_reader_t *reader,
 	if (len > tmp.len - tmp.offset) return IpmCborInvalidLen;
 
 	const ipm_cbor_span_t span = {tmp.buf + tmp.offset, (size_t)len};
-	if (major == 3 && !valid_utf8(span.data, span.len))
+	if (major == 3 && !ipm_valid_utf8(span.data, span.len))
 		return IpmCborInvalidByte;
 
 	reader->offset = tmp.offset + span.len;

@@ -23,6 +23,9 @@ typedef struct ipm_cbor_span {
 	size_t len;
 } ipm_cbor_span_t;
 
+/* CBOR 以外から登録する名前にも同じ UTF-8 の条件を適用する。 */
+int ipm_valid_utf8(const uint8_t *data, size_t len);
+
 typedef enum {
 	IpmCborOk = 0,
 	IpmCborInvalidArgs = 1,

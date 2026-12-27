@@ -96,11 +96,6 @@ static bool available(const ipm_storage_t *file, const ipm_storage_extent_t *ent
 	    file->scope->config.controls.records[0].closed)
 		return false;
 
-	if (file->directory) {
-		const ipm_directory_entry_t *entry = directory_entry(file);
-		if (file->version || file->initialized_blocks || file->sealed || !entry || entry->reservation || entry->bound) return false;
-	}
-
 	for (size_t i = 0; i < count; ++i) {
 		const ipm_storage_t *other = entries[i].storage;
 		if (!disjoint(file, other) || !separate_tables(&file->reader, &other->reader)) return false;
@@ -108,12 +103,29 @@ static bool available(const ipm_storage_t *file, const ipm_storage_extent_t *ent
 	return true;
 }
 
-bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries, size_t count) {
+static bool initial_file(const ipm_storage_t *file, const ipm_directory_t *parent, size_t index) {
+	const ipm_directory_entry_t *entry = &parent->slot->entries[index];
+	return file->directory == parent && file->version && file->sealed <= 1 &&
+	       !file->initialized_blocks && file->reader.digests && !file->reader.fetch &&
+	       same_ref(file->file, entry->file) && same_ref(file->scope->config.owner, entry->owner) &&
+	       ipm_directory_initial(parent, index);
+}
+
+static bool new_file(const ipm_storage_t *file) {
+	const ipm_directory_entry_t *entry = directory_entry(file);
+	return !file->version && !file->initialized_blocks && !file->sealed &&
+	       entry && !entry->reservation && !entry->bound;
+}
+
+static bool register_files(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries,
+			   size_t count, ipm_directory_t *parent) {
 	if (!registry || registry->changed || registry->entries || registry->count || !entries || !count) return false;
 
 	/* 検査中はどの受付先にも公開しない。末尾の候補で失敗しても先頭に予約を残さない。 */
 	for (size_t i = 0; i < count; ++i) {
-		if (!available(entries[i].storage, entries, i)) return false;
+		const ipm_storage_t *file = entries[i].storage;
+		if (!available(file, entries, i)) return false;
+		if (parent ? !initial_file(file, parent, i) : file->directory && !new_file(file)) return false;
 	}
 	for (size_t i = 0; i < count; ++i) {
 		ipm_storage_t *file = entries[i].storage;
@@ -124,13 +136,35 @@ bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t
 			.backing = file->backing, .first_block = file->first_block, .blocks = file->blocks,
 			.authorize = file->authorize, .handoff = file->handoff,
 			.reader = file->reader, .context = file->context};
-		if (file->directory) directory_entry(file)->reservation = file;
+		if (parent) {
+			ipm_directory_entry_t *entry = &parent->slot->entries[i];
+			entry->reservation = file;
+			entry->linked = entry->bound = true;
+			file->unverified_blocks = file->blocks;
+		} else if (file->directory) {
+			directory_entry(file)->reservation = file;
+		}
 		file->scope->ordered_stop = true;
 		file->registry = registry;
 		file->slot = i;
 	}
 	*registry = (ipm_storage_registry_t){.entries = entries, .count = count};
+	if (parent) {
+		parent->version = parent->slot->entries[count - 1].file.generation;
+		__atomic_store_n(&parent->count, count, __ATOMIC_RELEASE);
+	}
 	return true;
+}
+
+bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries, size_t count) {
+	return register_files(registry, entries, count, NULL);
+}
+
+bool ipm_storage_register_initial(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries,
+				  size_t count, ipm_directory_t *parent) {
+	if (!parent || !ipm_directory_registered(parent) || parent->closed || parent->slot->stop->closed ||
+	    parent->count || parent->version || count > parent->slot->capacity) return false;
+	return register_files(registry, entries, count, parent);
 }
 
 /* 登録時の対応だけを照合する。書き込みや公開のたびに媒体全体を走査しない。 */

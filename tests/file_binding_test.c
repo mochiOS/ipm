@@ -107,7 +107,7 @@ static bool media_write(void *context, const ipm_storage_ticket_t *ticket, const
 	return !test->file.lost;
 }
 
-static void prepare_named(struct named_file *test) {
+static void prepare_parent(struct named_file *test) {
 	*test = (struct named_file){.write = true, .link = true, .control = {
 		.target = {5, 1}, .id = {14, 1}, .stopper = {1, 1}, .observer = {1, 1}}};
 	memset(test->media, 0x5a, sizeof(test->media));
@@ -120,6 +120,10 @@ static void prepare_named(struct named_file *test) {
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
 		.envelope_capacity = sizeof(test->envelopes), .controls = {.records = &test->control, .count = 1}};
 	Assert(ipm_directory_bind(&test->catalog, &test->parent, &policy, test->entries, 2, &config));
+}
+
+static void prepare_named(struct named_file *test) {
+	prepare_parent(test);
 	Assert(change_name(test, 1, true));
 	ipm_storage_t *file = &test->file.storage;
 	file->directory = &test->parent;
@@ -163,6 +167,54 @@ static ipm_storage_delivery_t receive_zeroes(void *context, const ipm_storage_ti
 	Assert(!memcmp(bytes.data, zero, sizeof(zero)));
 	test->deliveries++;
 	return IpmStorageDelivered;
+}
+
+static void initial_directory(void) {
+	struct named_file test;
+	prepare_parent(&test);
+	struct fixture next;
+	prepare(&next, 15, 4);
+	next.storage.first_block = 22;
+	next.control.target.generation = next.storage.file.generation = 3;
+	ipm_storage_extent_t entries[] = {{.storage = &test.file.storage}, {.storage = &next.storage}};
+	ipm_storage_registry_t *registry = &test.file.registry;
+	for (size_t i = 0; i < 2; ++i) {
+		ipm_storage_t *file = entries[i].storage;
+		file->directory = &test.parent;
+		file->reader = (ipm_storage_reader_t){.measure = measure_block, .deliver = receive_zeroes,
+			.digests = &test.digests[2 * i], .count = 2};
+		test.entries[i] = (ipm_directory_entry_t){
+			.file = file->file, .owner = {1, 1}, .name = {'x'}, .length = 1};
+	}
+
+	/* 末尾の名前・対応・照合値のどれを拒否しても、先頭の登録は残らない。 */
+	ipm_directory_entry_t *last = &test.entries[1];
+	for (size_t i = 0; i < 5; ++i) {
+		last->name[0] = (uint8_t[]){'x', '/', 0, '.', 0xc2}[i];
+		Assert(!ipm_storage_register_initial(registry, entries, 2, &test.parent));
+	}
+	last->name[0] = 'X';
+	last->owner.generation++;
+	Assert(!ipm_storage_register_initial(registry, entries, 2, &test.parent));
+	last->owner.generation--;
+	last->file.generation--;
+	Assert(!ipm_storage_register_initial(registry, entries, 2, &test.parent));
+	last->file.generation++;
+	next.storage.reader.count--;
+	Assert(!ipm_storage_register_initial(registry, entries, 2, &test.parent));
+	next.storage.reader.count++;
+	Assert(!test.parent.count && !test.parent.version && !test.entries[0].reservation);
+	Assert(!registry->entries && !test.file.storage.registry && !next.storage.registry);
+
+	next.storage.sealed = 1;
+	Assert(ipm_storage_register_initial(registry, entries, 2, &test.parent));
+	Assert(test.parent.count == 2 && test.parent.version == 3);
+	Assert(last->linked && last->bound && last->reservation == &next.storage);
+	Assert(next.storage.sealed && next.storage.unverified_blocks == 2);
+	Assert(!ipm_storage_visible(&next.storage, next.storage.file, 1));
+	Assert(!ipm_storage_register_initial(registry, entries, 2, &test.parent));
+	Assert(submit(&test.file, 1, 8, false, 512, 512).phase == IpmEa01NotIssued);
+	Assert(!test.file.calls);
 }
 
 static void read_published_extent(void) {
@@ -466,6 +518,7 @@ int main(void) {
 	RunTest(changed_reservation_keeps_name);
 	RunTest(stop_during_initialization);
 	RunTest(incomplete_initialization_stays_private);
+	RunTest(initial_directory);
 	RunTest(read_published_extent);
 	RunTest(initialize_before_publication);
 	return ipm_test_end();
