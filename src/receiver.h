@@ -779,6 +779,17 @@ static ipm_memory_capability_t serve(
 		}
 
 		/* 受信済みの本文を上書きせず、停止・回収・次の照会に先立って前回分を確認する。 */
+#ifdef IPM_TEST_QUERY_FAULT
+		/* 受信待ちの一単位を残し、停止要求の処理前に時計ページの書込み保護で停止する。 */
+		if (queries.ticket) {
+			if (queries.ticket != 1 || !queries.grant.uncertain || queries.grant.confirmed ||
+			    queries.grant.issued.deliveries != 1 || queries.grant.issued.bytes != 1) finish(109);
+			static const char message[] = "IPM: fault with unread disclosure 1\n";
+			call(Console, (uintptr_t)message, sizeof(message) - 1);
+			*(volatile uint64_t *)(uintptr_t)&clock_page = 0;
+			finish(55);
+		}
+#endif
 		if (queries.ticket) ipm_query_poll(&queries.scope, 0);
 #endif
 		const uint64_t delivered = ready >> MailboxSizeShift;
