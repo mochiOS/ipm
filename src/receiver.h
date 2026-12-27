@@ -868,7 +868,13 @@ static ipm_memory_capability_t serve(
 						       ipm_read_le64(mailbox + 8)};
 			const uint8_t *frame = mailbox + MailboxPrefix;
 
-			/* This manifest assigns each guest exactly one EA01 channel. */
+#ifdef IPM_TEST_IPC_RETIRE
+			if (port == AppPort && size == 1) {
+				queue_unread_reply(sender, frame[0]);
+				continue;
+			}
+#endif
+			/* この構成では各ゲストに一つずつ EA01 の通信路を割り当てる。 */
 			const ipm_ea01_source_t source = {sender, sender};
 			if (stream.in && port == 11 && size == IpmStreamNotice &&
 			    memcmp(frame, "EAS1", 4) == 0) {

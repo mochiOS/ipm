@@ -95,12 +95,12 @@ static size_t ipc_input(unsigned port) {
 
 /* Buffer の登録用データと EA01 の要求は別の転送。更新はアプリ専用端点からだけ受ける。 */
 static void replace_buffer(bool expected) {
-	if (ipc_input(AppPort) != 1 + sizeof(buffer)) finish(127);
+	if (ipc_input(AppPort) != 9 + sizeof(buffer)) finish(127);
 	const ipm_ea01_ref_t peer = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
 	const ipm_ea01_source_t source = {peer, peer};
 	const ipm_ipc_update_t update = {
-		.buffer = {6, 1}, .authority = {8, 1}, .epoch = channel.source.config.reference_epoch,
-		.previous = mailbox[MailboxPrefix], .bytes = {mailbox + MailboxPrefix + 1, sizeof(buffer)}};
+		.buffer = {6, 1}, .authority = {8, 1}, .epoch = ipm_read_le64(mailbox + MailboxPrefix),
+		.previous = mailbox[MailboxPrefix + 8], .bytes = {mailbox + MailboxPrefix + 9, sizeof(buffer)}};
 	const bool changed = ipm_ipc_replace(&channel, source, update);
 	if (changed != expected) finish(149);
 	mailbox[0] = changed ? (uint8_t)channel.version : 0;
@@ -134,6 +134,15 @@ static void ipc_request(unsigned port) {
 	if (call(Send, port, length)) finish(130);
 }
 
+#ifdef IPM_TEST_IPC_RETIRE
+/* 通常の直接転送を使わず、終了時に未読のまま残る一件を用意する。 */
+static void queue_unread_reply(ipm_ea01_ref_t sender, uint8_t marker) {
+	if (sender.id != 3 || sender.generation != 1 || marker != 0x71 || !channel.closed) finish(154);
+	mailbox[0] = 0x72;
+	if (call(Send, AppPort, 1)) finish(155);
+}
+#endif
+
 static void exercise_ipc(uint64_t epoch) {
 	const ipm_ea01_scope_config_t app = endpoint(&app_side, 3, epoch);
 	const ipm_ea01_scope_config_t system = endpoint(&system_side, 1, epoch);
@@ -152,6 +161,13 @@ static void exercise_ipc(uint64_t epoch) {
 #endif
 
 	ipc_request(AppPort);
+#ifdef IPM_TEST_IPC_PRIOR
+	replace_buffer(false);
+#elif defined(IPM_TEST_IPC_RETIRE)
+	char line[] = "IPM: IPC buffer epoch 0000000000000000\n";
+	for (unsigned i = 0; i < 16; i++) line[sizeof(line) - 3 - i] = "0123456789abcdef"[(epoch >> (4 * i)) & 15];
+	call(Console, (uintptr_t)line, sizeof(line) - 1);
+#endif
 	replace_buffer(true);
 	ipc_request(AppPort);
 	replace_buffer(true);

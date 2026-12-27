@@ -97,6 +97,9 @@ void domain_entry(const struct boot_prefix *info) {
 #endif
 #endif
 	test_submit();
+#ifdef IPM_TEST_IPC_RETIRE
+	leave_unread_reply();
+#endif
 #elif IPM_MBOOT_DOMAIN == 4
 #ifdef IPM_MBOOT_FAIL_BOOT
 	if (call(Ready, 0, 0) != InvalidArgument) finish(44);
