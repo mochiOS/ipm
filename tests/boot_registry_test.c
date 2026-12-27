@@ -11,6 +11,7 @@
 #include "boot_seal_fixture.h"
 #include "boot_pair_fixture.h"
 #include "../src/boot_query.h"
+#include "../src/boot_link.h"
 #include "../src/clock_page.h"
 #include "../src/effect_gate.h"
 #include "../src/wire_write.h"
@@ -59,6 +60,58 @@ static void check_change(uint8_t *field, uint8_t value) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootPolicy);
 	Assert(!rules.query_count && !rules.count);
 	*field = saved;
+}
+
+/* 関数名と命令境界を確認し、指定した入口で BEFORE だけを AFTER に変える。 */
+static uint8_t *before_operand(ipm_cbor_reader_t reader) {
+	const uint8_t before[] = {0x83, 0x18, 0x34, 3, 0x80};
+	uint64_t count;
+	if (ipm_cbor_read_array(&reader, &count) != IpmCborOk) return NULL;
+	for (size_t i = 0; i < count; i++) {
+		const size_t start = reader.offset;
+		if (ipm_cbor_skip_value(&reader) != IpmCborOk) return NULL;
+		if (reader.offset - start == sizeof(before) && !memcmp(reader.buf + start, before, sizeof(before)))
+			return image + (reader.buf - image) + start + 3;
+	}
+	return NULL;
+}
+
+static uint8_t *candidate_operand(const char *name) {
+	ipm_boot_set_t set;
+	if (ipm_link_boot_modules(image, size, &set) != IpmBootOk || set.count != 1) return NULL;
+	ipm_cbor_reader_t reader = set.modules[0].definitions;
+	uint64_t count;
+	if (ipm_cbor_skip_value(&reader) != IpmCborOk ||
+	    ipm_cbor_read_array(&reader, &count) != IpmCborOk) return NULL;
+	for (size_t i = 0; i < count; i++) {
+		ipm_cbor_span_t label;
+		uint64_t fields;
+		if (ipm_cbor_read_array(&reader, &fields) != IpmCborOk || fields != 5 ||
+		    ipm_cbor_read_text(&reader, &label) != IpmCborOk) return NULL;
+		for (size_t field = 0; field < 3; field++)
+			if (ipm_cbor_skip_value(&reader) != IpmCborOk) return NULL;
+		if (label.len == strlen(name) && !memcmp(label.data, name, label.len)) return before_operand(reader);
+		if (ipm_cbor_skip_value(&reader) != IpmCborOk) return NULL;
+	}
+	return NULL;
+}
+
+static void check_premature_candidate(const char *name) {
+	uint8_t *operand = candidate_operand(name);
+	Assert(operand != NULL);
+	if (!operand) return;
+	check_change(operand, 4);
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+}
+
+static void query_candidate(void) {
+	check_premature_candidate("ea_ipm_Queries_count_query");
+	check_premature_candidate("ea_ipm_Queries_within_constraint");
+}
+
+static void effect_candidate(void) {
+	check_premature_candidate("ea_ipm_Ops_set_authorize");
+	check_premature_candidate("ea_ipm_Ops_set_transition");
 }
 
 static void registration(void) {
@@ -2973,6 +3026,7 @@ static void stop_during_scan(void) {
 int main(int argc, char **argv) {
 	if (argc != 13 || !load(argv[1])) return 1;
 	RunTest(registration);
+	RunTest(query_candidate);
 	RunTest(malformed_constraints);
 	RunTest(operation_constraints);
 	RunTest(nested_report);
@@ -2984,6 +3038,7 @@ int main(int argc, char **argv) {
 	RunTest(shifted_instances);
 	if (!load(argv[3])) return 1;
 	RunTest(malformed_effects);
+	RunTest(effect_candidate);
 	RunTest(logical_effects);
 	RunTest(issue_boundary_is_fixed_per_generation);
 	RunTest(effect_gate_after_withdrawal);

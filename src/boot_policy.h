@@ -223,6 +223,7 @@ typedef struct ipm_boot_function {
 	uint16_t arity, length;
 	uint8_t result, height;
 	bool visiting;
+	bool uses_after;
 	ipm_boot_order_t order;
 } ipm_boot_function_t;
 

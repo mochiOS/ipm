@@ -365,6 +365,27 @@ static void test_read_cost_and_view(void) {
 	Assert(ipm_boot_evaluate(entry, 20, &view) == IpmPolicyReject);
 }
 
+/* 呼び出し先の AFTER を二段先の入口にも伝え、同じ署名の別関数とは区別する。 */
+static void test_candidate_calls(void) {
+	const uint8_t bytes[] = {
+		0x81, Context, 0x80, PolicyResult, 0x83, Load(0), Call(2), Return,
+		0x81, Context, 0x80, PolicyResult, 0x85,
+		Load(0), 0x83, 0x18, 0x34, 4, 0x80, DropValue, Pass, Return,
+		0x81, Context, 0x80, PolicyResult, 0x83, Load(0), Call(1), Return,
+		0x81, Context, 0x80, PolicyResult, 0x85,
+		Load(0), 0x83, 0x18, 0x34, 3, 0x80, DropValue, Pass, Return,
+	};
+	ipm_boot_function_t functions[4];
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	for (size_t i = 0; i < 4; i++) Assert(ipm_boot_declare(&reader, &functions[i]));
+	Assert(ipm_cbor_finish(&reader) == IpmCborOk);
+	Assert(ipm_boot_verify_typed(functions, 4, &pool, &exposed_types));
+	Assert(functions[0].uses_after && functions[1].uses_after && functions[2].uses_after);
+	Assert(!functions[3].uses_after);
+}
+
 static void test_child_fault(void) {
 	/* 親も子も結果を捨てて成功を返す。列挙の範囲外は上位の評価に残す。 */
 	const uint8_t bytes[] = {
@@ -874,6 +895,7 @@ int main(void) {
 	RunTest(test_verification_view);
 	RunTest(test_read_cost_and_view);
 	RunTest(test_typed_host_failures);
+	RunTest(test_candidate_calls);
 	RunTest(test_child_fault);
 	return ipm_test_end();
 }

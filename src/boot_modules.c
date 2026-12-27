@@ -591,6 +591,8 @@ static bool query_entry(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types
 	    ipm_cbor_read_uint(reader, &action) != IpmCborOk || action >= count) return false;
 
 	const ipm_boot_function_t *check = &functions[auth], *read = &functions[action];
+	/* 認可と遷移本体は候補の完成前に実行し、照会は候補を作らない。 */
+	if (check->uses_after || read->uses_after) return false;
 	uint64_t declared = 0;
 	if (!query_signature(check, request) || check->result != PolicyResult ||
 	    check->writes || !declared_reads(reader, types, check->reads | read->reads, &declared)) return false;
@@ -709,7 +711,7 @@ static bool bind_constraint(struct registry *registry, const ipm_boot_types_t *t
 	const size_t query = find_query(registry, target);
 	if (kind != 1 || query == registry->queries) return false;
 	ipm_boot_query_t *entry = &registry->program->queries[query];
-	if (!query_signature(function, entry->request)) return false;
+	if (!query_signature(function, entry->request) || (!entry->effect && function->uses_after)) return false;
 	if (function->reads & BootLedgerReads) {
 		if (entry->effect || entry->modes != BootSelf) return false;
 		entry->reads |= BootLedgerDependency;

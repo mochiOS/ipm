@@ -1269,6 +1269,7 @@ static bool link_calls(ipm_boot_function_t *functions, size_t index, unsigned re
 	uint8_t height = 1;
 	for (size_t i = 0; i < function->length; i++) {
 		ipm_instruction_t *ins = &function->entry[i];
+		if (ins->op == Host && ins->arg == After) function->uses_after = true;
 		if (ins->op == Host && ins->arg >= BootCreate) function->writes |= 1u << ins->source;
 		if (ins->op != Call) continue;
 		if (!link_calls(functions, ins->target, remaining - 1)) return false;
@@ -1276,6 +1277,7 @@ static bool link_calls(ipm_boot_function_t *functions, size_t index, unsigned re
 		const ipm_boot_function_t *target = &functions[ins->target];
 		function->reads |= target->reads;
 		function->writes |= target->writes;
+		function->uses_after |= target->uses_after;
 		ins->operand.callee = target->entry;
 		if (target->height >= height) height = (uint8_t)(target->height + 1);
 	}
@@ -1321,6 +1323,8 @@ bool ipm_boot_verify_typed(ipm_boot_function_t *functions, size_t count, ipm_boo
 		function->entry = program.code;
 		function->length = (uint16_t)program.count;
 		function->reads = program.reads;
+		function->writes = 0;
+		function->uses_after = false;
 		function->height = 0;
 		function->visiting = false;
 		next += program.count;
