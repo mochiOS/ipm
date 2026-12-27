@@ -3,6 +3,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+#ifdef IPM_TEST_CONCURRENCY
+#define _GNU_SOURCE
+#include <sched.h>
+#endif
+
 #include "query.h"
 #include "../src/clock_page.h"
 #include "ea01.h"
@@ -187,7 +192,8 @@ static bool interleave_stop(void *context, const ipm_query_grant_t *grant, ipm_q
 
 	const uint8_t stop[] = {0x81, 0x82, 8, 1};
 	Assert(send(test, IpmEa01ControlStop, stop, sizeof(stop)) == 28 && test->reply[25] == 1);
-	Assert(test->scope.query_closed && grant->cancelled);
+	/* 再入した停止側は使用中の枠には触れず、送出確定だけを禁止する。 */
+	Assert(!test->sends && !grant->issued.deliveries);
 	return true;
 }
 
@@ -197,6 +203,7 @@ static void stop_preempts_disclosure(void) {
 	test.query.authorize = interleave_stop;
 	Assert(send(&test, IpmEa01Submit, submit, sizeof(submit)) == 36);
 	Assert(test.reply[16] == 1 && test.reply[35] == 0xf6);
+	Assert(test.scope.query_closed && test.grant.cancelled);
 	Assert(!test.sends && !test.grant.issued.deliveries && test.closes == 1);
 	const uint8_t stop[] = {0x81, 0x82, 8, 1};
 	Assert(send(&test, IpmEa01ControlStop, stop, sizeof(stop)) && test.control.closed);
@@ -567,6 +574,10 @@ static void cut_off_at_every_byte(void) {
 	}
 }
 
+#ifdef IPM_TEST_CONCURRENCY
+#include "query_stop.h"
+#endif
+
 #include "query_reservation.h"
 
 #include "query_disclosure.h"
@@ -584,6 +595,7 @@ int main(void) {
 	RunTest(reservation_mismatch);
 	RunTest(reservation_cutoff);
 #ifdef IPM_TEST_CONCURRENCY
+	RunTest(parallel_query_stop);
 	RunTest(parallel_materialization);
 	RunTest(parallel_disclosure);
 #endif

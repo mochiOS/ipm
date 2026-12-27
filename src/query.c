@@ -196,8 +196,9 @@ static bool can_repeat(const ipm_query_grant_t *grant) {
 	       grant->issued.bytes <= limit.bytes && grant->value.size <= limit.bytes - grant->issued.bytes;
 }
 
-bool ipm_query_send(const ipm_ea01_scope_config_t *config, ipm_query_grant_t *grant,
+bool ipm_query_send(ipm_ea01_scope_t *scope, ipm_query_grant_t *grant,
 		    const uint8_t *reply, size_t length) {
+	const ipm_ea01_scope_config_t *config = &scope->config;
 	const bool repeat = grant->value.budget.deliveries != 0;
 	if (repeat && !can_repeat(grant)) return false;
 
@@ -221,6 +222,14 @@ bool ipm_query_send(const ipm_ea01_scope_config_t *config, ipm_query_grant_t *gr
 	const ipm_query_t *query = config->query;
 	if (!permitted(config, grant, IpmQueryDisclose) || grant->cancelled ||
 	    !ipm_time_permits(query->limit) || !delegated_value(config, grant, IpmDelegatePayload)) {
+		ipm_query_cancel(grant);
+		return false;
+	}
+
+	/* 停止の受付と送出を順序付ける。確定後は送出結果を記録するまで枠を保持する。 */
+	uint8_t active = IpmQueryActive;
+	if (!__atomic_compare_exchange_n(&scope->receiving, &active, IpmQueryActive | IpmQuerySending,
+					 false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 		ipm_query_cancel(grant);
 		return false;
 	}

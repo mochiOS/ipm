@@ -420,8 +420,27 @@ CONTROL_STOP と CONTROL_STATUS はこの枠を待たない。照会の送出に
   IN_PROGRESS または ISSUED_UNKNOWN を含む ACK は範囲全体を維持する。
   それより前の範囲だけを回収すると、範囲内の未使用番号も新規受理できなくなる。
 
-これらの割込み順序はホストのコールバックで再現した。複数 CPU からの同時停止を
-任意の命令位置で検証したものではない。
+照会では、停止要求の記録と送出の確定を同じアトミック変数で順序付ける。
+認証済みの停止要求が先なら、送出枠を消費せずに本文を取り消す。送出が先なら
+その結果を記録してから遮断を引き継ぐ。使用中の停止要求には NO_RESULT を返し、
+確定済みの停止結果は再試行で取得する。停止先が応答しない場合に停止完了を推定しない。
+この処理の対象は、一つの停止予約が全開示を管理する照会スコープに限る。
+
+Linux ホストの parallel_query_stop は論理 CPU 0 と 1 に二つのスレッドを固定し、
+送出確定前、確定後、送出結果不明、旧端点からの停止、両者の同時開始を検査した。
+最後の条件は1回の試験で16回繰り返す。CPU が一つしかない環境では同一 CPU で実行する。
+今回の通常版は query_test を100回連続で通過し、ThreadSanitizer でも1回通過した。
+
+```sh
+taskset -c 0,1 ctest --test-dir out/host-debug -R '^query_test$' --repeat until-fail:100 --output-on-failure
+cmake --preset host-debug -B out/host-tsan -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
+cmake --build out/host-tsan --target ipm_query_test
+ctest --test-dir out/host-tsan -R '^query_test$' --output-on-failure
+```
+
+KVM での照会、範囲指定、署名済み照会、送出拒否、時限、委任、状態変更は
+既存の受信処理の回帰試験である。複数の IPM vCPU が同時に同じ停止予約を処理する
+構成や、送出先が永久に応答しない場合の停止時間の上界は未検証。
 
 ### 保存済みの版の追加開示
 

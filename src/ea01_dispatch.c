@@ -168,6 +168,37 @@ static void close_queries(ipm_ea01_scope_t *scope) {
 	}
 }
 
+/* 停止側は使用中の記録を書き換えず、受付担当が解放前に遮断を引き取る。 */
+static void finish_query(ipm_ea01_scope_t *scope) {
+	uint8_t expected = __atomic_load_n(&scope->receiving, __ATOMIC_RELAXED) & ~IpmQueryStopping;
+	if (__atomic_compare_exchange_n(&scope->receiving, &expected, 0, false,
+					__ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
+
+	const ipm_ea01_controls_t *controls = &scope->config.controls;
+	ipm_ea01_control_record_t *record = &controls->records[0];
+	if (!scope->query_closed) {
+		close_queries(scope);
+		record->closed = controls->close(controls->context, record->target);
+	}
+	__atomic_store_n(&scope->receiving, 0, __ATOMIC_RELEASE);
+}
+
+static bool apply_control(ipm_ea01_scope_t *scope, ipm_ea01_control_record_t *record, bool stop) {
+	const ipm_ea01_controls_t *controls = &scope->config.controls;
+	if (!record->closed && stop) {
+		close_queries(scope);
+		record->closed = controls->close(controls->context, record->target);
+	}
+	if (!record->closed) return false;
+	if (record->phase == IpmEa01ControlStopped) return true;
+
+	const ipm_ea01_control_phase_t observed = controls->observe(controls->context, record->target);
+	if ((unsigned)observed <= IpmEa01ControlQuarantined &&
+	    (observed > record->phase || observed == IpmEa01ControlStopped))
+		record->phase = observed;
+	return true;
+}
+
 static size_t receive_control(ipm_ea01_scope_t *scope,
 			      const ipm_ea01_ref_t sender,
 			      const ipm_frame_header_t *header,
@@ -185,18 +216,16 @@ static size_t receive_control(ipm_ea01_scope_t *scope,
 		if (!same_ref(requested, stop ? record->target : record->id) ||
 		    !same_ref(sender, stop ? record->stopper : record->observer))
 			continue;
-		if (!record->closed && stop) {
-			close_queries(scope);
-			record->closed = controls->close(controls->context, record->target);
+		if (scope->config.query) {
+			const uint8_t flags = stop ? IpmQueryActive | IpmQueryStopping : IpmQueryActive;
+			if (__atomic_fetch_or(&scope->receiving, flags, __ATOMIC_ACQ_REL)) break;
+			const bool confirmed = apply_control(scope, record, stop);
+			const size_t length = confirmed ? control_reply(reply, header->sequence, record)
+							: no_result(reply, header->sequence);
+			finish_query(scope);
+			return length;
 		}
-		if (!record->closed) break;
-		if (record->phase != IpmEa01ControlStopped) {
-			const ipm_ea01_control_phase_t observed =
-				controls->observe(controls->context, record->target);
-			if ((unsigned)observed <= IpmEa01ControlQuarantined &&
-			    (observed > record->phase || observed == IpmEa01ControlStopped))
-				record->phase = observed;
-		}
+		if (!apply_control(scope, record, stop)) break;
 		return control_reply(reply, header->sequence, record);
 	}
 	return no_result(reply, header->sequence);
@@ -375,7 +404,7 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 		if (want_payload && record->result.outcome == IpmEa01OutcomeSuccess) {
 			uint8_t prefix[IpmEa01ReplyCapacity];
 			const size_t length = operation_reply(prefix, header.sequence, requested_scope, record, NULL);
-			if (ipm_query_send(&scope->config, value, prefix, length)) return 0;
+			if (ipm_query_send(scope, value, prefix, length)) return 0;
 		}
 
 		/* 本文のない状態応答にも同じ時限を適用する。 */
@@ -419,11 +448,17 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 	/* 発行・開示中の記録を再入した ACK で回収させない。停止制御は先に処理する。
 	 * 委任元と代理先は同じ委任の受付枠を共有する。 */
 	ipm_delegation_t *grant = scope->config.delegation;
-	bool *busy = grant ? &grant->receiving : &scope->resolving;
-	if (__atomic_test_and_set(busy, __ATOMIC_ACQUIRE))
+	if (grant && __atomic_test_and_set(&grant->receiving, __ATOMIC_ACQUIRE))
 		return no_result(reply, header.sequence);
 
+	if (__atomic_fetch_or(&scope->receiving, IpmQueryActive, __ATOMIC_ACQUIRE)) {
+		if (grant) __atomic_clear(&grant->receiving, __ATOMIC_RELEASE);
+		return no_result(reply, header.sequence);
+	}
+
 	const size_t length = receive_operation(scope, source, header, reader, reply, capacity);
-	__atomic_clear(busy, __ATOMIC_RELEASE);
+	if (scope->config.query) finish_query(scope);
+	else __atomic_store_n(&scope->receiving, 0, __ATOMIC_RELEASE);
+	if (grant) __atomic_clear(&grant->receiving, __ATOMIC_RELEASE);
 	return length;
 }

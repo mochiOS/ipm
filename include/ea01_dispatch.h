@@ -141,7 +141,8 @@ typedef struct ipm_ea01_scope {
 	size_t envelope_stride;
 	uint64_t retired_through;
 	bool query_closed;
-	bool resolving;
+	/* 受付中の照会、送出の確定、停止要求を同じ順序で扱う。 */
+	uint8_t receiving;
 } ipm_ea01_scope_t;
 
 /* One serialized receiver owns the protected record and envelope buffers. */
