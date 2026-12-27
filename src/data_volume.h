@@ -25,7 +25,8 @@ typedef struct ipm_data_policy {
 typedef struct ipm_data_volume {
 	ipm_data_policy_t policy;
 	const ipm_device_lease_t *lease;
-	uint64_t sequence, issued;
+	ipm_device_lease_t original;
+	uint64_t last_time, issued;
 	ipm_data_request_t pending;
 	bool stopped;
 } ipm_data_volume_t;

@@ -33,6 +33,19 @@ static bool same_contract(const ipm_device_contract_t *a, const ipm_device_contr
 	       a->expires == b->expires;
 }
 
+bool ipm_device_unchanged(const ipm_device_lease_t *saved, const ipm_device_lease_t *current) {
+	if (!saved || !current || saved->phase != IpmDeviceIssued || current->phase != IpmDeviceIssued ||
+	    !saved->sequence || saved->sequence != current->sequence ||
+	    saved->window_requester != current->window_requester || saved->cleared_after != current->cleared_after ||
+	    !same_contract(&saved->contract, &current->contract))
+		return false;
+
+	for (size_t i = 0; i < IpmDeviceWords; ++i) {
+		if (saved->contract.members.words[i] != current->contract.members.words[i]) return false;
+	}
+	return true;
+}
+
 /* 返却番号は表全体で単調増加する。対象のどれかが再返却されれば最大値が変わる。 */
 static uint64_t last_retirement(const ipm_device_table_t *table, const ipm_device_set_t *members) {
 	if (!table->retirement) return 0;
@@ -40,7 +53,7 @@ static uint64_t last_retirement(const ipm_device_table_t *table, const ipm_devic
 	uint64_t latest = 0;
 	for (unsigned i = 0; i < IpmDeviceWords; i++) {
 		for (uint64_t bits = members->words[i]; bits; bits &= bits - 1) {
-			const uint64_t at = table->retired_at[64 * i + __builtin_ctzll(bits)];
+			const uint64_t at = table->retired_at[64 * i + (unsigned)__builtin_ctzll(bits)];
 			if (at > latest) latest = at;
 		}
 	}
@@ -422,7 +435,7 @@ bool ipm_device_retire(ipm_device_table_t *table, ipm_resource_ref_t group, uint
 	for (unsigned i = 0; i < IpmDeviceWords; ++i) {
 		const uint64_t members = lease->contract.members.words[i];
 		for (uint64_t bits = members; bits; bits &= bits - 1)
-			table->retired_at[64 * i + __builtin_ctzll(bits)] = table->retirement;
+			table->retired_at[64 * i + (unsigned)__builtin_ctzll(bits)] = table->retirement;
 		table->occupied.words[i] &= ~members;
 	}
 	lease->phase = IpmDeviceIdle;

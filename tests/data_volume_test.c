@@ -144,23 +144,66 @@ static void delayed_completion_after_regrouping(void) {
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 4));
 	Assert(volume.stopped && volume.pending.serial == write_last.serial);
 	Assert(!ipm_device_retire(&table, previous.group, 1, true, true, true));
-	Assert(ipm_device_quarantine(&table, policy.group, volume.sequence));
+	Assert(ipm_device_quarantine(&table, policy.group, volume.original.sequence));
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 5));
 	Assert(!ipm_data_issue(&volume, policy.client, write_last, 6));
 	Assert(volume.issued == 1 && volume.pending.lba == write_last.lba &&
 	       volume.pending.sectors == write_last.sectors && volume.pending.operation == write_last.operation);
 }
 
+static void changed_assignment_stays_closed(void) {
+	setup();
+	ipm_device_lease_t *current = &table.leases[0];
+	const ipm_device_lease_t saved = *current;
+	current->window_requester++;
+	Assert(!ipm_data_issue(&volume, policy.client, write_last, 2));
+	*current = saved;
+	Assert(volume.stopped && !volume.issued && !ipm_data_issue(&volume, policy.client, write_last, 3));
+
+	setup();
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
+	current->contract.members.words[IpmDeviceWords - 1] |= UINT64_C(1) << 63;
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 3));
+	*current = saved;
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 4));
+	Assert(volume.stopped && volume.pending.serial == 1 && volume.issued == 1);
+}
+
+static void changed_conditions_stop_delivery(void) {
+	setup();
+	ipm_device_lease_t *current = &table.leases[0];
+	uint64_t *changes[] = {&current->contract.access.dma_bytes, &current->contract.expires,
+			       &current->cleared_after, &current->sequence, &current->contract.group.generation};
+	for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); ++i) {
+		setup();
+		Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
+		++*changes[i];
+		Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 3));
+		Assert(volume.stopped && volume.pending.serial == 1);
+	}
+}
+
+static void clock_rollback_stops_delivery(void) {
+	setup();
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 98));
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 97));
+	Assert(volume.stopped && volume.pending.serial == 1);
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 99));
+}
+
 static void lease_lifetime(void) {
 	setup();
 	Assert(!ipm_data_issue(&volume, policy.client, write_last, 100));
+	Assert(volume.stopped && !ipm_data_issue(&volume, policy.client, write_last, 99));
+
+	setup();
 	Assert(ipm_data_issue(&volume, policy.client, write_last, 99));
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 100));
 	Assert(volume.stopped);
 
 	setup();
 	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
-	Assert(ipm_device_stop(&table, policy.group, volume.sequence));
+	Assert(ipm_device_stop(&table, policy.group, volume.original.sequence));
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 3));
 	Assert(volume.stopped);
 }
@@ -195,6 +238,9 @@ int main(void) {
 	RunTest(extent_and_rights);
 	RunTest(owner_and_sequence);
 	RunTest(uncertain_result);
+	RunTest(changed_assignment_stays_closed);
+	RunTest(changed_conditions_stop_delivery);
+	RunTest(clock_rollback_stops_delivery);
 	RunTest(lease_lifetime);
 	RunTest(delayed_completion_after_regrouping);
 #ifdef IPM_TEST_POSIX

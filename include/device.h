@@ -62,6 +62,9 @@ typedef struct ipm_device_lease {
 	uint64_t cleared_after;
 } ipm_device_lease_t;
 
+/* 取得時の割当と照合する。停止後の再発行や同じ番号の別機器を認めない。 */
+bool ipm_device_unchanged(const ipm_device_lease_t *saved, const ipm_device_lease_t *current);
+
 /* A single IPM writer owns this table for one boot epoch. Group IDs are
  * dense indices starting at one. A lease survives a lost handoff reply. */
 enum { IpmDeviceGroups = IpmDeviceWords * 64 };
