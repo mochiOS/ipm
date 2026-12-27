@@ -116,16 +116,17 @@ static bool matches_status(const ipm_status_template_t *status, ipm_ea01_source_
 	       ipm_stream_expect(stream, ticket, status->request, status->size, &budget);
 }
 
-static void checks_stopped_template(void) {
+static void check_stopped_template(uint8_t epoch) {
 	ipm_ea01_control_record_t record = {
 		.target = {10, 1}, .id = {9, 1}, .observer = {1, 1},
 		.closed = true, .phase = IpmEa01ControlStopped};
 	ipm_ea01_scope_t scope = {.config = {
-		.scope = {11, 1}, .recipient = {1, 1}, .controls = {.records = &record, .count = 1}}};
+		.scope = {11, 1}, .recipient = {1, 1}, .reference_epoch = epoch,
+		.controls = {.records = &record, .count = 1}}};
 	ipm_ea01_source_t source = {{1, 1}, {1, 1}};
 	ipm_status_template_t status = {0};
 	uint8_t request[IpmFrameHeaderSize + 4], reply[IpmEa01ReplyCapacity];
-	const uint8_t body[] = {0x81, 0x82, 9, 1};
+	const uint8_t body[] = {0x81, 0x82, 9, epoch ? epoch : 1};
 	ipm_write_frame_header(request, '0', IpmEa01ControlStatus, sizeof(body), 1);
 	memcpy(request + IpmFrameHeaderSize, body, sizeof(body));
 
@@ -149,6 +150,10 @@ static void checks_stopped_template(void) {
 		Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
 		request[i] ^= 1;
 	}
+
+	scope.config.reference_epoch = 2;
+	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
+	scope.config.reference_epoch = epoch;
 
 	scope.config.scope.generation++;
 	Assert(!matches_status(&status, source, request, sizeof(request), UINT64_MAX));
@@ -198,6 +203,11 @@ static void checks_stopped_template(void) {
 	ipm_status_template_t pending = {0};
 	remember_status(&pending, &scope, source, request, sizeof(request), reply, n);
 	Assert(pending.scope == NULL);
+}
+
+static void checks_stopped_template(void) {
+	check_stopped_template(0);
+	check_stopped_template(23);
 }
 
 int main(void) {

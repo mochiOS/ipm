@@ -657,6 +657,7 @@ static ipm_memory_capability_t serve(
 	/* 初回の状態応答も、mBoot が読取り専用ページに固定した起動番号と照合する。 */
 	session->boot_epoch = clock_page.boot_epoch;
 	if (!session->boot_epoch) finish(49);
+	config.reference_epoch = session->boot_epoch;
 #ifdef IPM_RECOVERY
 	recovery_epoch = clock_page.recovery_epoch;
 	if (!recovery_epoch) finish(49);

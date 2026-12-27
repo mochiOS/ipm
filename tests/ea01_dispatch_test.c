@@ -334,6 +334,15 @@ static void test_boot_reference_retirement(void) {
 	send(&test, owner, IpmEa01Submit, 1, body, sizeof(body), reply);
 	Assert(reply[25] == 1 && !test.issues && !test.records[0].serial);
 	body[20] = 9;
+
+	/* 本文の世代が正しくても、別の送信者や返信先には発行しない。 */
+	const ipm_ea01_source_t foreign = {{3, 2}, recipient};
+	const ipm_ea01_source_t wrong_endpoint = {owner, {17, 4}};
+	send_from(&test, foreign, IpmEa01Submit, 2, body, sizeof(body), reply);
+	Assert(reply[25] == 1 && !test.issues && !test.records[0].serial);
+	send_from(&test, wrong_endpoint, IpmEa01Submit, 2, body, sizeof(body), reply);
+	Assert(reply[25] == 1 && !test.issues && !test.records[0].serial);
+
 	send(&test, owner, IpmEa01Submit, 2, body, sizeof(body), reply);
 	Assert(reply[25] == 0 && reply[30] == 10 && test.issues == 1 && test.records[0].serial == 7);
 

@@ -38,7 +38,8 @@ static bool matches_range(ipm_cbor_reader_t *reader, const ipm_query_disclosure_
 }
 
 /* 引数は元のスコープと通番、対象、版。別世代や別の版への読み替えを許さない。 */
-static bool matches_origin(const ipm_query_grant_t *grant, const ipm_query_disclosure_t *rule) {
+static bool matches_origin(const ipm_query_grant_t *grant, const ipm_query_disclosure_t *rule,
+			   uint64_t epoch) {
 	const ipm_ea01_submit_t *request = &grant->request;
 	ipm_cbor_reader_t reader = {request->arguments.data, request->arguments.len, 0};
 	ipm_ea01_ref_t scope, target;
@@ -48,7 +49,7 @@ static bool matches_origin(const ipm_query_grant_t *grant, const ipm_query_discl
 	       request->serial > rule->origin &&
 	       same_ref(request->authority, rule->authority) &&
 	       ipm_cbor_read_array(&reader, &count) == IpmCborOk && count == (rule->units ? 6u : 4u) &&
-	       read_ref(&reader, &scope) && same_ref(scope, grant->scope) &&
+	       read_ref(&reader, &scope) && same_ref(scope, wire_ref(grant->scope, epoch)) &&
 	       ipm_cbor_read_uint(&reader, &serial) == IpmCborOk && serial == rule->origin &&
 	       read_ref(&reader, &target) && same_ref(target, rule->target) &&
 	       ipm_cbor_read_uint(&reader, &version) == IpmCborOk && version == rule->version &&
@@ -96,7 +97,7 @@ static bool select_units(const ipm_query_disclosure_t *rule, const ipm_query_val
 static ipm_ea01_reason_t saved_value(const ipm_ea01_scope_config_t *config, ipm_query_grant_t *grant) {
 	const ipm_query_disclosure_t *rule = config->disclosure;
 	grant->origin = rule->origin;
-	if (rule->consumed || !matches_origin(grant, rule)) return IpmEa01ReasonDenied;
+	if (rule->consumed || !matches_origin(grant, rule, config->reference_epoch)) return IpmEa01ReasonDenied;
 
 	for (size_t i = 0; i < config->count; i++) {
 		if (!completed_origin(config, i)) continue;
@@ -115,7 +116,7 @@ static bool permitted(const ipm_ea01_scope_config_t *config, const ipm_query_gra
 	if (!grant->origin) return config->query->authorize(config->context, grant, boundary);
 
 	const ipm_query_disclosure_t *rule = config->disclosure;
-	return rule && rule->origin == grant->origin && matches_origin(grant, rule) &&
+	return rule && rule->origin == grant->origin && matches_origin(grant, rule, config->reference_epoch) &&
 	       rule->authorize(config->context, grant, boundary) && !config->controls.records[0].closed;
 }
 

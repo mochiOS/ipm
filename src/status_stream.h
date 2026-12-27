@@ -15,6 +15,7 @@
 typedef struct {
 	const ipm_ea01_scope_t *scope;
 	ipm_ea01_ref_t scope_id;
+	uint64_t reference_epoch;
 	size_t index;
 	ipm_ea01_ref_t id;
 	ipm_ea01_ref_t target;
@@ -38,6 +39,7 @@ static inline void remember_status(ipm_status_template_t *status, const ipm_ea01
 	if (ipm_cbor_read_array(&reader, &fields) != IpmCborOk || fields != 1 || !read_ref(&reader, &id))
 		return;
 
+	id = local_ref(id, scope->config.reference_epoch);
 	const ipm_ea01_controls_t *controls = &scope->config.controls;
 	for (size_t i = 0; i < controls->count; i++) {
 		const ipm_ea01_control_record_t *record = &controls->records[i];
@@ -48,6 +50,7 @@ static inline void remember_status(ipm_status_template_t *status, const ipm_ea01
 
 		status->scope = scope;
 		status->scope_id = scope->config.scope;
+		status->reference_epoch = scope->config.reference_epoch;
 		status->index = i;
 		status->id = id;
 		status->target = record->target;
@@ -63,7 +66,8 @@ static inline void remember_status(ipm_status_template_t *status, const ipm_ea01
 static inline bool status_is_current(const ipm_status_template_t *status, ipm_ea01_source_t source) {
 	if (!status->scope) return false;
 	const ipm_ea01_scope_config_t *config = &status->scope->config;
-	if (!same_ref(config->scope, status->scope_id) || !same_ref(config->recipient, source.reply_endpoint) ||
+	if (status->reference_epoch != config->reference_epoch ||
+	    !same_ref(config->scope, status->scope_id) || !same_ref(config->recipient, source.reply_endpoint) ||
 	    status->index >= config->controls.count)
 		return false;
 

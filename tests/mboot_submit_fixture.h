@@ -410,12 +410,13 @@ static const uint8_t *checked_reply(uint64_t received, uint64_t sequence, size_t
 
 static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 				     size_t size, size_t expected_size) {
-#if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
+#if IPM_MBOOT_DOMAIN == 1
+#ifdef IPM_TEST_SIGNED_QUERY
 	const unsigned port = 17;
-	const size_t length = system_frame(kind, sequence, payload, size);
-#elif IPM_MBOOT_DOMAIN == 1
+#else
 	const unsigned port = 11;
-	const size_t length = memory_frame(kind, sequence, payload, size);
+#endif
+	const size_t length = system_frame(kind, sequence, payload, size);
 #else
 	const unsigned port = 12;
 	const size_t length = IpmFrameHeaderSize + size;
@@ -439,7 +440,7 @@ static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uin
 #ifdef IPM_TEST_BUDGET_STOP
 /* 先の要求を IPM が取り込むまでポートは満杯。停止要求が受理されたら再送しない。 */
 static uint64_t queue_stop(const uint8_t *stop, size_t size) {
-	const size_t length = memory_frame(IpmEa01ControlStop, 2, stop, size);
+	const size_t length = system_frame(IpmEa01ControlStop, 2, stop, size);
 
 	const uint64_t mask = UINT64_C(1) << 11;
 	for (unsigned attempt = 0; attempt < 4096; attempt++) {
@@ -458,7 +459,7 @@ static uint64_t queue_stop(const uint8_t *stop, size_t size) {
 
 static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 		    size_t size, const uint8_t *expected, size_t expected_size) {
-#if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
+#if IPM_MBOOT_DOMAIN == 1
 	uint8_t encoded[MailboxLimit];
 	expected_size = system_body(IpmEa01Reply, expected, expected_size, encoded);
 	expected = encoded;
@@ -485,34 +486,49 @@ static inline void request_summary(uint64_t sequence, const uint8_t status[6],
 
 static uint64_t grant_start;
 
-/* Mirror the fixture's confirmed stopped record in this guest. The reference
- * path decodes the same EA01 frames without a cross-domain transfer. */
+/* ローカル測定と共有ページ測定には同じ符号化済みの要求と応答を使う。 */
+struct status_packet {
+	uint8_t frame[IpmStreamBytes];
+	uint8_t stopped[IpmStreamBytes];
+	size_t size, length;
+};
+
+static struct status_packet status_packet(const uint8_t *control, const uint8_t *stopped) {
+	struct status_packet packet = {0};
+	const size_t size = system_body(IpmEa01ControlStatus, control, 4, packet.frame + IpmFrameHeaderSize);
+	ipm_write_frame_header(packet.frame, '0', IpmEa01ControlStatus, (uint32_t)size, 1);
+	packet.size = IpmFrameHeaderSize + size;
+	packet.length = system_body(IpmEa01Reply, stopped, 8, packet.stopped);
+	return packet;
+}
+
 static void measure_local(const uint8_t *control, const uint8_t *stopped, bool reuse) {
+	struct status_packet packet = status_packet(control, stopped);
 	ipm_ea01_control_record_t record = {
 		.target = {10, 1}, .id = {9, 1}, .stopper = {1, 1}, .observer = {1, 1},
 		.closed = true, .phase = IpmEa01ControlStopped};
 	ipm_ea01_scope_t scope = {.config = {
-		.scope = {11, 1}, .recipient = {1, 1}, .controls = {.records = &record, .count = 1}}};
+		.scope = {11, 1}, .reference_epoch = system_generation(1), .recipient = {1, 1}, .controls = {.records = &record, .count = 1}}};
 	const ipm_ea01_source_t source = {{1, 1}, {1, 1}};
-	uint8_t input[IpmFrameHeaderSize + 4], output[IpmEa01ReplyCapacity];
-	uint8_t previous[IpmFrameHeaderSize + 8];
+	uint8_t output[IpmEa01ReplyCapacity];
+	uint8_t previous[IpmStreamBytes];
 	bool confirmed = false;
 
 	for (unsigned round = 0; round < 10; round++) {
 		const uint64_t start = timestamp();
 		for (unsigned i = 1; i <= 2048; i++) {
 			const uint64_t ticket = 1 + round * 2048 + i;
-			ipm_write_frame_header(input, '0', IpmEa01ControlStatus, 4, ticket);
-			memcpy(input + IpmFrameHeaderSize, control, 4);
-			const size_t n = ipm_ea01_receive(&scope, source, input, sizeof(input),
+			ipm_write_frame_header(packet.frame, '0', IpmEa01ControlStatus,
+					       (uint32_t)(packet.size - IpmFrameHeaderSize), ticket);
+			const size_t n = ipm_ea01_receive(&scope, source, packet.frame, packet.size,
 							 output, sizeof(output));
 			if (reuse && confirmed &&
-			    ipm_stream_matches(output, n, previous, sizeof(previous), ticket))
+			    ipm_stream_matches(output, n, previous, IpmFrameHeaderSize + packet.length, ticket))
 				continue;
 			ipm_frame_header_t header;
-			if (n != sizeof(previous) ||
+			if (n != IpmFrameHeaderSize + packet.length ||
 			    ipm_decode_frame(IpmFrameEa01Reply, output, n, &header) != IpmFrameOk ||
-			    header.sequence != ticket || memcmp(output + IpmFrameHeaderSize, stopped, 8))
+			    header.sequence != ticket || memcmp(output + IpmFrameHeaderSize, packet.stopped, packet.length))
 				finish(74);
 			if (reuse) {
 				memcpy(previous, output, n);
@@ -528,7 +544,7 @@ static void measure_local(const uint8_t *control, const uint8_t *stopped, bool r
 	}
 }
 
-static bool check_stream_reply(ipm_stream_t stream, uint64_t ticket, const uint8_t *stopped,
+static bool check_stream_reply(ipm_stream_t stream, uint64_t ticket, const struct status_packet *packet,
 			       bool stale, uint8_t *previous, bool *confirmed) {
 	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
 	uint8_t frame[IpmStreamBytes];
@@ -536,7 +552,7 @@ static bool check_stream_reply(ipm_stream_t stream, uint64_t ticket, const uint8
 	unsigned budget = FirstWait;
 
 	if (*confirmed && !stale &&
-	    ipm_stream_expect(stream, ticket, previous, IpmFrameHeaderSize + 8, &budget))
+	    ipm_stream_expect(stream, ticket, previous, IpmFrameHeaderSize + packet->length, &budget))
 		return true;
 
 	const volatile ipm_stream_slot_t *slot = &stream.in[ticket % IpmStreamSlots];
@@ -548,11 +564,11 @@ static bool check_stream_reply(ipm_stream_t stream, uint64_t ticket, const uint8
 	const size_t n = ipm_stream_read(stream, ticket, frame, &budget);
 	if (!n && !budget) return false;
 	ipm_frame_header_t header;
-	const size_t length = stale ? sizeof(denied) : 8;
+	const size_t length = stale ? sizeof(denied) : packet->length;
 	if (n != IpmFrameHeaderSize + length ||
 	    ipm_decode_frame(IpmFrameEa01Reply, frame, n, &header) != IpmFrameOk ||
 	    header.sequence != ticket ||
-	    memcmp(frame + IpmFrameHeaderSize, stale ? denied : stopped, length))
+	    memcmp(frame + IpmFrameHeaderSize, stale ? denied : packet->stopped, length))
 		finish(73);
 	if (!stale) {
 		memcpy(previous, frame, n);
@@ -595,11 +611,11 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 	}
 
 	const ipm_stream_t stream = ipm_stream_pages(grant_start);
-	uint8_t previous[IpmFrameHeaderSize + 8];
+	uint8_t previous[IpmStreamBytes];
 	bool confirmed = false;
-	uint8_t frame[IpmFrameHeaderSize + 4];
-	ipm_write_frame_header(frame, '0', IpmEa01ControlStatus, 4, 1);
-	memcpy(frame + IpmFrameHeaderSize, control, 4);
+	const uint8_t old[] = {0x81, 0x82, 9, 2};
+	struct status_packet current = status_packet(control, stopped);
+	const struct status_packet stale_packet = status_packet(old, stopped);
 
 	enum { Samples = 9 };
 	struct sample {
@@ -616,9 +632,8 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 			for (unsigned i = 0; i < IpmStreamBurst; i += width) {
 				for (unsigned k = 0; !fallback && k < width; k++) {
 					const uint64_t ticket = first + i + k;
-					if (!round)
-						frame[sizeof(frame) - 1] = i + k == 1 ? 2 : control[3];
-					if (!ipm_stream_repeat(stream, ticket, frame, sizeof(frame)))
+					const struct status_packet *packet = !round && i + k == 1 ? &stale_packet : &current;
+					if (!ipm_stream_repeat(stream, ticket, packet->frame, packet->size))
 						finish(71);
 				}
 				if (!i && !notify_stream(first, IpmStreamBurst, registers && round != 0))
@@ -628,14 +643,13 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 				for (unsigned k = 0; k < width; k++) {
 					const uint64_t ticket = first + i + k;
 					const bool stale = !round && i + k == 1;
-					if (!fallback && check_stream_reply(stream, ticket, stopped, stale,
+					if (!fallback && check_stream_reply(stream, ticket, &current, stale,
 									    previous, &confirmed))
 						continue;
 
 					/* Retire the whole ticket range. Only read-only status
 					 * requests can be retried after an uncertain delivery. */
 					const uint8_t denied[] = {0x83, 1, 0, 0xf6};
-					const uint8_t old[] = {0x81, 0x82, 9, 2};
 					fallback = true;
 					request(IpmEa01ControlStatus, ticket + IpmStreamBurst,
 						stale ? old : control, 4, stale ? denied : stopped,
@@ -698,13 +712,13 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 		const uint64_t split = timestamp();
 
 		const uint64_t ticket = first++;
-		ipm_write_frame_header(frame, '0', IpmEa01ControlStatus, 4, ticket);
-		memcpy(frame + IpmFrameHeaderSize, control, 4);
+		ipm_write_frame_header(current.frame, '0', IpmEa01ControlStatus,
+				       (uint32_t)(current.size - IpmFrameHeaderSize), ticket);
 		confirmed = false;
-		if (!ipm_stream_publish(stream, ticket, frame, sizeof(frame)) ||
+		if (!ipm_stream_publish(stream, ticket, current.frame, current.size) ||
 		    !notify_stream(ticket, 1, registers))
 			finish(72);
-		if (!check_stream_reply(stream, ticket, stopped, false, previous, &confirmed))
+		if (!check_stream_reply(stream, ticket, &current, false, previous, &confirmed))
 			finish(81);
 		const uint64_t end = timestamp();
 		if (!round) continue;
@@ -1205,11 +1219,14 @@ static uint64_t request_after_stop(uint8_t *submit, size_t size, uint8_t expecte
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 	for (uint8_t serial = 8; serial < 24; serial++) {
 		submit[4] = expected[7] = serial;
-		const uint8_t *reply = exchange_frame(IpmEa01Submit, sequence++, submit, size, 12);
-		if (!memcmp(reply, expected, 12)) return sequence;
+		uint8_t encoded[MailboxLimit];
+		const size_t length = system_body(IpmEa01Reply, expected, 12, encoded);
+		const uint8_t *reply = exchange_frame(IpmEa01Submit, sequence++, submit, size, length);
+		if (!memcmp(reply, encoded, length)) return sequence;
 
 		const uint8_t conflict[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, serial, 0, 2, 3, 0xf6};
-		if (memcmp(reply, conflict, sizeof(conflict))) finish(67);
+		if (system_body(IpmEa01Reply, conflict, sizeof(conflict), encoded) != length ||
+		    memcmp(reply, encoded, length)) finish(67);
 		if (!matches_window(PrivateWitness, PrivateWitness)) finish(68);
 
 		const uint8_t ack[] = {0x82, 0x82, 11, 1, serial};
@@ -1428,14 +1445,17 @@ static void test_submit(void) {
 	const uint8_t rejected[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 0, 2, IPM_EXPECT_POLICY_REASON, 0xf6};
 	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
 #ifdef IPM_TEST_BUDGET_STOP
-	const size_t length = memory_frame(IpmEa01Submit, 1, submit, sizeof(submit));
+	const size_t length = system_frame(IpmEa01Submit, 1, submit, sizeof(submit));
 	if (call(Send, 11, length) != 0) finish(2);
 	uint64_t received = queue_stop(stop, sizeof(stop));
-	if (memcmp(checked_reply(received, 1, sizeof(rejected)), rejected, sizeof(rejected))) finish(4);
+	uint8_t expected[MailboxLimit];
+	size_t bytes = system_body(IpmEa01Reply, rejected, sizeof(rejected), expected);
+	if (memcmp(checked_reply(received, 1, bytes), expected, bytes)) finish(4);
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
 
 	while ((received = call(Receive, 11, 0)) == 0) call(Yield, 0, 0);
-	if (memcmp(checked_reply(received, 2, sizeof(stopped)), stopped, sizeof(stopped))) finish(4);
+	bytes = system_body(IpmEa01Reply, stopped, sizeof(stopped), expected);
+	if (memcmp(checked_reply(received, 2, bytes), expected, bytes)) finish(4);
 	report("EA01 CONTROL: queued stop confirmed after evaluation limit\n");
 #else
 	request(IpmEa01Submit, 1, submit, sizeof(submit), rejected, sizeof(rejected));
@@ -1531,7 +1551,7 @@ static void test_submit(void) {
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 
 	/* 現在の要求と同じ本文・通番を、異なる起動番号で先に送る。 */
-	const size_t stale_length = memory_frame(IpmEa01Submit, 1, submit, sizeof(submit));
+	const size_t stale_length = system_frame(IpmEa01Submit, 1, submit, sizeof(submit));
 	mailbox[MailboxPrefix - 1] ^= 0x80;
 	if (call(Send, 11, stale_length) != InvalidArgument) finish(7);
 #ifdef IPM_MBOOT_SERVICE
@@ -1549,6 +1569,20 @@ static void test_submit(void) {
 	    call3(SendWait, 11, stale_length, UINT64_C(1) << MailboxSizeShift) != InvalidArgument)
 		finish(7);
 #endif
+	/* 先頭の起動番号は正しいまま、スコープと権限を一つずつ別世代にする。 */
+	submit[3] = 2;
+	request(IpmEa01Submit, 1, submit, sizeof(submit), denied, sizeof(denied));
+	submit[3] = 1;
+
+	ipm_cbor_reader_t input = {submit, sizeof(submit), 1};
+	if (ipm_cbor_skip_value(&input) != IpmCborOk || seek_authority(&input)) finish(7);
+	const size_t generation = input.offset + 2;
+	if (generation >= sizeof(submit) || submit[generation] != 1) finish(7);
+	submit[generation] = 2;
+	request(IpmEa01Submit, 1, submit, sizeof(submit), denied, sizeof(denied));
+	submit[generation] = 1;
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(7);
+
 	request(IpmEa01Submit, 1, submit, sizeof(submit), done, sizeof(done));
 #ifdef IPM_MBOOT_SERVICE
 	for (size_t i = 0; i < WordsPerPage; i++) {
@@ -1587,6 +1621,13 @@ static void test_submit(void) {
 	submit[38] = 1;
 	submit[sizeof(submit) - 1] = IpmMemoryWrite;
 	request(IpmEa01Submit, 4, submit, sizeof(submit), denied, sizeof(denied));
+	const uint8_t stale_status[] = {0x83, 0x82, 11, 2, 7, 0xf4};
+	const uint8_t stale_ack[] = {0x82, 0x82, 11, 2, 7};
+	const uint8_t stale_stop[] = {0x81, 0x82, 10, 2};
+	request(IpmEa01Status, 5, stale_status, sizeof(stale_status), denied, sizeof(denied));
+	request(IpmEa01Ack, 5, stale_ack, sizeof(stale_ack), denied, sizeof(denied));
+	request(IpmEa01ControlStop, 5, stale_stop, sizeof(stale_stop), denied, sizeof(denied));
+	report("EA01 MAP: stale references rejected\n");
 	request(IpmEa01Status, 5, status, sizeof(status), done, sizeof(done));
 	report("EA01 SUBMIT: mapped page observed; replay and STATUS match\n");
 	submit[4] = 8;

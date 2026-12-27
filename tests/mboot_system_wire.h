@@ -16,7 +16,6 @@ static void save_system_session(void) {
 	if (ipm_read_le64(system_session) != 1 || !ipm_read_le64(system_session + 8)) finish(2);
 }
 
-#ifdef IPM_TEST_SIGNED_QUERY
 /* 世代 0 を飛ばして巡回する。復旧後も停止照会は発行当時の世代を使う。 */
 static uint64_t system_generation(uint64_t local) {
 	const uint64_t epoch = ipm_read_le64(system_session + 8);
@@ -34,15 +33,32 @@ static size_t system_reference(ipm_cbor_reader_t *input, uint8_t *out, size_t st
 	const size_t length = input->offset - start;
 	memcpy(out, input->buf + start, length);
 	if (ipm_cbor_read_uint(input, &generation) != IpmCborOk || !generation) finish(2);
+#ifdef IPM_TEST_SIGNED_QUERY
 	if (id >= 19 && id <= 24) generation = system_generation(generation);
+#else
+	generation = system_generation(generation);
+#endif
 	return length + ipm_write_cbor_uint(out + length, generation);
 }
 
+/* 通番、実行方法、操作名、版、主体を読み飛ばして権限の先頭に進める。 */
+static bool seek_authority(ipm_cbor_reader_t *input) {
+	ipm_cbor_span_t operation;
+	if (ipm_cbor_skip_value(input) != IpmCborOk || ipm_cbor_skip_value(input) != IpmCborOk ||
+	    ipm_cbor_read_text(input, &operation) != IpmCborOk ||
+	    ipm_cbor_skip_value(input) != IpmCborOk || ipm_cbor_skip_value(input) != IpmCborOk) finish(2);
+
+	return operation.len == 12 && !memcmp(operation.data, "::ea::return", 12);
+}
+
 static size_t system_body(uint16_t kind, const uint8_t *body, size_t size, uint8_t *out) {
-	/* 各世代の符号化で最大 8 バイト増える。要求は先頭参照と権限、応答は先頭参照だけ。 */
+	/* 参照ごとに最大 8 バイト増える。保存値の取得では引数内の元スコープも変換する。 */
+	bool saved = false;
 	const size_t extra = kind == IpmEa01Submit ? 16 : 8;
 	if (size < 4 || size > MailboxLimit - IpmFrameHeaderSize - extra) finish(2);
-	if (kind == IpmEa01Reply && size == 4) {
+	/* 委任用の別スコープはメモリ操作の世代変換に含めない。 */
+	const bool delegated = kind != IpmEa01Reply && (body[2] == 14 || body[2] == 15);
+	if ((kind == IpmEa01Reply && size == 4) || delegated) {
 		memcpy(out, body, size);
 		return size;
 	}
@@ -51,9 +67,15 @@ static size_t system_body(uint16_t kind, const uint8_t *body, size_t size, uint8
 	size_t length = system_reference(&input, out, 0);
 	if (kind == IpmEa01Submit) {
 		const size_t start = input.offset;
-		/* 通番、実行方法、操作名、版、主体の直後に権限がある。 */
-		for (unsigned i = 0; i < 5; ++i)
-			if (ipm_cbor_skip_value(&input) != IpmCborOk) finish(2);
+		saved = seek_authority(&input);
+		if (saved && size > MailboxLimit - IpmFrameHeaderSize - 24) finish(2);
+		length += system_reference(&input, out + length, start);
+	}
+	if (saved) {
+		const size_t start = input.offset;
+		uint64_t fields;
+		if (ipm_cbor_skip_value(&input) != IpmCborOk || ipm_cbor_skip_value(&input) != IpmCborOk ||
+		    ipm_cbor_read_array(&input, &fields) != IpmCborOk || (fields != 4 && fields != 6)) finish(2);
 		length += system_reference(&input, out + length, start);
 	}
 	memcpy(out + length, body + input.offset, size - input.offset);
@@ -67,15 +89,5 @@ static size_t system_frame(uint16_t kind, uint64_t sequence, const uint8_t *body
 	memcpy(mailbox, system_session, MailboxPrefix);
 	return MailboxPrefix + IpmFrameHeaderSize + length;
 }
-#else
-static size_t memory_frame(uint16_t kind, uint64_t sequence, const uint8_t *body, size_t size) {
-	if (size > MailboxLimit - IpmFrameHeaderSize) finish(2);
-	memcpy(mailbox, system_session, MailboxPrefix);
-	uint8_t *frame = mailbox + MailboxPrefix;
-	ipm_write_frame_header(frame, '0', kind, (uint32_t)size, sequence);
-	memcpy(frame + IpmFrameHeaderSize, body, size);
-	return MailboxPrefix + IpmFrameHeaderSize + size;
-}
-#endif
 
 #endif
