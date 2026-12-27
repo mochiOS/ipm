@@ -6,11 +6,14 @@
 #ifndef IPM_SYSTEM_EFFECT_H
 #define IPM_SYSTEM_EFFECT_H
 
+#include "effect_gate.h"
+
 /* 照会と変更は同じ受信ループで直列化される。旧版の回答を受信箱に残して次の版を公開しない。 */
 static bool settle_before_change(struct system_queries *queries) {
-	if (!queries->grant.uncertain) return true;
+	if (!queries->grant.uncertain) return !queries->ticket;
 	if (!queries->ticket) return false;
 
+	const ipm_effect_gate_t gate = ipm_effect_gate(&queries->effects);
 	queries->withdrawing = true;
 	const bool settled = ipm_query_poll(&queries->scope, 0);
 	queries->withdrawing = false;
@@ -21,7 +24,8 @@ static bool settle_before_change(struct system_queries *queries) {
 	static const char message[] = "IPM: unread disclosure withdrawn before commit\n";
 	call(Console, (uintptr_t)message, sizeof(message) - 1);
 #endif
-	return settled;
+	return settled && !queries->ticket && !queries->grant.uncertain &&
+	       ipm_effect_gate_current(&queries->effects, gate) && current_projection(queries);
 }
 
 static ipm_policy_result_t apply_system_effect(struct system_queries *queries,

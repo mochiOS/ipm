@@ -12,6 +12,7 @@
 #include "boot_pair_fixture.h"
 #include "../src/boot_query.h"
 #include "../src/clock_page.h"
+#include "../src/effect_gate.h"
 #include "../src/wire_write.h"
 #include "abi/frame.h"
 #include "ea01.h"
@@ -1303,6 +1304,44 @@ static ipm_policy_result_t repair_at(ipm_effect_store_t *store, uint64_t epoch, 
 		.query_boundary = {2, 2, IpmStopRequested}, .effect_boundary = {5, 5, IpmStopRequested},
 		.query_ack = binding->queries->retired_through, .effect_ack = binding->effects->retired_through};
 	return ipm_boot_repair(store, epoch, &stop, request);
+}
+
+static void effect_gate_after_withdrawal(void) {
+	ipm_ea01_control_record_t record = {.target = {19, 2}, .id = {20, 3}, .boundary = {.issued = 4}};
+	ipm_ea01_scope_t scope = {.config = {
+		.scope = {21, 2}, .owner = {1, 1}, .recipient = {2, 1},
+		.controls = {.records = &record, .count = 1}}};
+	const ipm_effect_gate_t gate = ipm_effect_gate(&scope);
+	Assert(ipm_effect_gate_current(&scope, gate));
+
+	ipm_ea01_ref_t *refs[] = {&scope.config.scope, &scope.config.owner, &scope.config.recipient,
+				  &record.id, &record.target};
+	for (size_t i = 0; i < sizeof(refs) / sizeof(refs[0]); i++) {
+		refs[i]->generation++;
+		Assert(!ipm_effect_gate_current(&scope, gate));
+		refs[i]->generation--;
+	}
+
+	ipm_ea01_control_record_t replacement = record;
+	scope.config.controls.records = &replacement;
+	replacement.id.generation++;
+	Assert(!ipm_effect_gate_current(&scope, gate));
+	scope.config.controls.records = &record;
+	Assert(ipm_effect_gate_current(&scope, gate));
+
+	scope.query_closed = true;
+	Assert(!ipm_effect_gate_current(&scope, gate));
+	scope.query_closed = false;
+	record.closed = true;
+	Assert(!ipm_effect_gate_current(&scope, gate));
+	record.closed = false;
+
+	Assert(ipm_issue_record(&record.boundary));
+	Assert(!ipm_effect_gate_current(&scope, gate));
+	const ipm_effect_gate_t next = ipm_effect_gate(&scope);
+	Assert(ipm_effect_gate_current(&scope, next));
+	ipm_issue_cutoff(&record.boundary, IpmStopRequested);
+	Assert(!ipm_effect_gate_current(&scope, next));
 }
 
 static void issue_boundary_is_fixed_per_generation(void) {
@@ -2862,6 +2901,7 @@ int main(int argc, char **argv) {
 	RunTest(malformed_effects);
 	RunTest(logical_effects);
 	RunTest(issue_boundary_is_fixed_per_generation);
+	RunTest(effect_gate_after_withdrawal);
 	RunTest(repair_registration);
 	RunTest(repair_binding_after_selection);
 	RunTest(repair_forbids_creation_and_removal);
