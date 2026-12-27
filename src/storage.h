@@ -89,6 +89,13 @@ typedef struct ipm_storage_extent {
 	void *context;
 } ipm_storage_extent_t;
 
+/* 区画内の位置は区画先頭からの相対値。識別子が同じでも再割当てを区別する。 */
+typedef struct ipm_storage_mapping {
+	ipm_storage_backing_t backing;
+	ipm_ea01_ref_t file, medium;
+	uint64_t first_block, blocks;
+} ipm_storage_mapping_t;
+
 typedef struct ipm_storage_registry {
 	const ipm_storage_extent_t *entries;
 	size_t count;
@@ -96,7 +103,7 @@ typedef struct ipm_storage_registry {
 
 	bool changed, conflict_ready, unknown;
 	size_t conflict_slot;
-	ipm_storage_backing_t conflict;
+	ipm_storage_mapping_t conflict;
 } ipm_storage_registry_t;
 
 /* 一つの排他的な連続領域を一つの受信処理が管理する。登録後は対応を変更しない。
@@ -134,6 +141,8 @@ typedef struct ipm_storage {
 bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries, size_t count);
 
 /* 登録後は受付中でも対応変更を通知できる。対応不明は NULL で通知する。 */
+bool ipm_storage_observe_mapping(ipm_storage_registry_t *registry, size_t slot,
+				 const ipm_storage_mapping_t *observed);
 bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
 				 const ipm_storage_backing_t *observed);
 

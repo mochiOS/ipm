@@ -213,6 +213,42 @@ static void unresolved_partition_is_never_published(void) {
 	Assert(test.storage.phase == IpmStorageQuarantined);
 }
 
+static void changed_file_mapping_blocks_publication(void) {
+	for (unsigned change = 0; change < 7; ++change) {
+		struct fixture test;
+		setup(&test);
+		ipm_storage_t *file = &test.storage;
+		const ipm_storage_mapping_t original = {
+			.backing = file->backing, .file = file->file, .medium = file->medium,
+			.first_block = file->first_block, .blocks = file->blocks,
+		};
+		Assert(ipm_storage_observe_mapping(&test.registry, 0, &original));
+		Assert(submit(&test, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+		Assert(complete(&test, 512, true));
+
+		ipm_storage_mapping_t moved = original;
+		switch (change) {
+		case 0: moved.first_block++; break;
+		case 1: moved.blocks--; break;
+		case 2: moved.file.generation++; break;
+		case 3: moved.medium.generation++; break;
+		case 4: moved.first_block = UINT64_MAX; break;
+		case 5: moved.blocks = 0; break;
+		case 6: moved.file.id = 0; break;
+		}
+		Assert(!ipm_storage_observe_mapping(&test.registry, 0, &moved));
+		Assert(!ipm_storage_observe_mapping(&test.registry, 0, &moved));
+		Assert(!ipm_storage_observe_mapping(&test.registry, 0, &original));
+		Assert(!ipm_storage_observe_backing(&test.registry, 0, &original.backing));
+		Assert(test.registry.changed && test.registry.unknown == (change >= 4));
+		Assert(test.registry.conflict.first_block == moved.first_block);
+		Assert(!ipm_storage_publish(file) && file->version == 1 && file->closed);
+		Assert(file->phase == IpmStorageQuarantined);
+		Assert(submit(&test, 2, 8, false, 512, 512).phase == IpmEa01NotIssued);
+		Assert(test.calls == 1);
+	}
+}
+
 static void remap_stops_the_whole_space(void) {
 	struct fixture a, b;
 	prepare(&a, 11, 3);
@@ -230,7 +266,7 @@ static void remap_stops_the_whole_space(void) {
 	Assert(!ipm_storage_observe_backing(&a.registry, 1, &moved));
 	Assert(!ipm_storage_observe_backing(&a.registry, 1, &b.storage.backing));
 	Assert(a.registry.changed && !a.registry.unknown && a.registry.conflict_slot == 1);
-	Assert(a.registry.conflict.base == 0 && entries[1].backing.base == 128);
+	Assert(a.registry.conflict.backing.base == 0 && entries[1].backing.base == 128);
 	Assert(b.storage.sealed && !ipm_storage_visible(&b.storage, b.storage.file, 1));
 	Assert(ipm_storage_stop_status(&b.storage, b.storage.file) == IpmEa01ControlQuarantined);
 	Assert(ipm_storage_stop_status(&a.storage, a.storage.file) == IpmEa01ControlDraining);
@@ -243,7 +279,7 @@ static void remap_stops_the_whole_space(void) {
 	Assert(a.calls == 1 && a.storage.version == 1 && !ipm_storage_publish(&a.storage));
 	moved.base++;
 	Assert(!ipm_storage_observe_backing(&a.registry, 1, &moved));
-	Assert(a.registry.unknown && a.registry.conflict.base == 0);
+	Assert(a.registry.unknown && a.registry.conflict.backing.base == 0);
 }
 
 #ifdef IPM_TEST_CONCURRENCY
@@ -327,7 +363,7 @@ static void competing_remaps(void) {
 		move_partition(&b);
 		Assert(!pthread_join(observer, NULL));
 		Assert(test.registry.changed && test.registry.conflict_ready && test.registry.unknown);
-		Assert(test.registry.conflict.base == 1 || test.registry.conflict.base == 2);
+		Assert(test.registry.conflict.backing.base == 1 || test.registry.conflict.backing.base == 2);
 		check_stopped_scope(&test, IpmEa01ControlQuarantined);
 	}
 	Assert(!pthread_barrier_destroy(&start));
@@ -838,6 +874,7 @@ int main(void) {
 	RunTest(registration_must_survive_until_publication);
 	RunTest(aliases_use_canonical_blocks);
 	RunTest(unresolved_partition_is_never_published);
+	RunTest(changed_file_mapping_blocks_publication);
 	RunTest(remap_stops_the_whole_space);
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(remap_while_writing);

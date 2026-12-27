@@ -379,25 +379,53 @@ static void invalidate_extent(ipm_storage_t *storage) {
 	if (record) record->result = unknown_write;
 }
 
+static ipm_storage_mapping_t registered_mapping(const ipm_storage_extent_t *entry) {
+	return (ipm_storage_mapping_t){
+		.backing = entry->backing, .file = entry->file, .medium = entry->medium,
+		.first_block = entry->first_block, .blocks = entry->blocks,
+	};
+}
+
+static bool same_mapping(const ipm_storage_mapping_t *a, const ipm_storage_mapping_t *b) {
+	return same_backing(&a->backing, &b->backing) && same_ref(a->file, b->file) &&
+	       same_ref(a->medium, b->medium) && a->first_block == b->first_block && a->blocks == b->blocks;
+}
+
+/* 区画だけの通知では、既に観測したファイルの移動を取り消せない。 */
 bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
 				 const ipm_storage_backing_t *observed) {
 	if (!registry || !registry->entries || !registry->count) return false;
+	if (!observed || slot >= registry->count)
+		return ipm_storage_observe_mapping(registry, slot, NULL);
+
+	ipm_storage_mapping_t map = registered_mapping(&registry->entries[slot]);
+	map.backing = *observed;
+	return ipm_storage_observe_mapping(registry, slot, &map);
+}
+
+bool ipm_storage_observe_mapping(ipm_storage_registry_t *registry, size_t slot,
+				 const ipm_storage_mapping_t *observed) {
+	if (!registry || !registry->entries || !registry->count) return false;
 	const ipm_storage_extent_t *entry = slot < registry->count ? &registry->entries[slot] : NULL;
-	if (entry && observed && same_backing(&entry->backing, observed))
-		return !__atomic_load_n(&registry->changed, __ATOMIC_ACQUIRE);
+	if (entry && observed) {
+		const ipm_storage_mapping_t expected = registered_mapping(entry);
+		if (same_mapping(&expected, observed))
+			return !__atomic_load_n(&registry->changed, __ATOMIC_ACQUIRE);
+	}
 
 	/* 最初の観測だけが記録する。記録中に別の通知が来ても待たずに範囲不明とする。 */
 	if (__atomic_exchange_n(&registry->changed, true, __ATOMIC_ACQ_REL)) {
 		if (!__atomic_load_n(&registry->conflict_ready, __ATOMIC_ACQUIRE) ||
-		    !observed || slot != registry->conflict_slot || !same_backing(&registry->conflict, observed))
+		    !observed || slot != registry->conflict_slot || !same_mapping(&registry->conflict, observed))
 			__atomic_store_n(&registry->unknown, true, __ATOMIC_RELEASE);
 		return false;
 	}
 
 	registry->conflict_slot = slot;
 	if (observed) registry->conflict = *observed;
-	if (!entry || !observed || !covers(observed, entry->first_block, entry->blocks) ||
-	    !same_resource(entry->backing.space, observed->space))
+	if (!entry || !observed || !valid_ref(observed->file) || !valid_ref(observed->medium) ||
+	    !observed->blocks || !covers(&observed->backing, observed->first_block, observed->blocks) ||
+	    !same_resource(entry->backing.space, observed->backing.space))
 		__atomic_store_n(&registry->unknown, true, __ATOMIC_RELEASE);
 	__atomic_store_n(&registry->conflict_ready, true, __ATOMIC_RELEASE);
 

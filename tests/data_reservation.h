@@ -290,6 +290,34 @@ static void competing_file_writes(void) {
 }
 #endif
 
+/* 旧位置への発行後は、移動先だけでなく未同期の旧位置も記録に残す。 */
+static void moved_file_during_transfer(void) {
+	for (unsigned stage = 0; stage < 2; ++stage) {
+		struct fixture file;
+		prepare(&file, 11, 3);
+		register_file(&file);
+		ipm_device_table_t table = {0};
+		ipm_data_volume_t disk = {0};
+		const ipm_data_policy_t policy = raw_policy(&file.registry);
+		const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+		Assert(ipm_data_open(&disk, &policy, lease, 0));
+		Assert(submit(&file, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+		if (stage) Assert(ipm_data_complete(&disk, policy.adapter, disk.pending, true, 0));
+
+		const ipm_storage_mapping_t moved = {
+			.backing = file.storage.backing, .file = file.storage.file, .medium = file.storage.medium,
+			.first_block = 24, .blocks = file.storage.blocks,
+		};
+		Assert(!ipm_storage_observe_mapping(&file.registry, 0, &moved));
+		Assert(!ipm_data_complete(&disk, policy.adapter, disk.pending, true, 0));
+		Assert(disk.stopped && disk.pending.operation == (stage ? IpmDataFlush : IpmDataWrite));
+		Assert(!disk.flushed_write && ipm_data_unflushed_word(&disk, 0) == (UINT64_C(1) << 21));
+		Assert(file.registry.conflict.first_block == 24 && file.extent.first_block == 20);
+		Assert(!complete(&file, 512, true) && !ipm_storage_publish(&file.storage));
+		Assert(file.storage.version == 1 && file.storage.phase == IpmStorageQuarantined);
+	}
+}
+
 static void failed_file_sync(void) {
 	struct fixture file;
 	prepare(&file, 11, 3);

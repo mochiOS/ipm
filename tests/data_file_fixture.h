@@ -62,6 +62,17 @@ static bool register_data_file(ipm_data_policy_t *policy) {
 	       ipm_storage_register(&sample.registry, &sample.extent, 1);
 }
 
+/* 試験用コピーで起動直前に観測した配置を、最初の読み取り完了時に通知する。 */
+static void observe_data_file(void) {
+#ifdef IPM_TEST_OBSERVED_SECTOR
+	const ipm_storage_mapping_t observed = {
+		.backing = sample.file.backing, .file = sample.file.file, .medium = sample.file.medium,
+		.first_block = IPM_TEST_OBSERVED_SECTOR, .blocks = 1,
+	};
+	ipm_storage_observe_mapping(&sample.registry, 0, &observed);
+#endif
+}
+
 static bool write_data_file(void) {
 	/* file_write の通常の受付を通す。入力は一セクター、書き込み位置は先頭。 */
 	const uint8_t payload[] = {

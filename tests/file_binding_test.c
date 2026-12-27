@@ -457,6 +457,7 @@ int main(void) {
 	RunTest(data_registration_and_stop);
 	RunTest(paired_file_transfer);
 	RunTest(final_file_reports);
+	RunTest(moved_file_during_transfer);
 	RunTest(failed_file_sync);
 	RunTest(reservation_needs_owner_and_exclusivity);
 	RunTest(binding_requires_both_rights_and_exact_range);

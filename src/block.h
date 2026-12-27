@@ -342,6 +342,9 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 #endif
 			result = review_windows(&review);
 		} else if (result == DataSubmit && data_volume.lease) {
+#ifdef IPM_TEST_FILE_SECTOR
+			if (data_volume.pending.serial == 1) observe_data_file();
+#endif
 			const bool allowed = ipm_data_dispatch(&data_volume, page, IpmDataFrameSize);
 			result = call3(DataDecide, allowed ? 1 : 0, boot_epoch, data_volume.exchange);
 #ifdef IPM_TEST_FILE_SECTOR
