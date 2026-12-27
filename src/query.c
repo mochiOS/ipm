@@ -236,9 +236,12 @@ bool ipm_query_settle(const ipm_ea01_scope_config_t *config, size_t index) {
 	if (!config->records[index].serial || !grant->uncertain ||
 	    config->records[index].serial != grant->request.serial) return false;
 
-	/* 未受信なら転送担当に取消を求める。受信済みの証拠は失効後も回収する。 */
+	/* 同期送出済みの委任は受領票だけを待つ。非同期転送では権限の変化も調べる。 */
+	if (!grant->cancelled && transport->handoff && !permitted(config, grant, IpmQueryPending))
+		ipm_query_cancel(grant);
 	if (!grant->cancelled && !ipm_time_permits(config->query->limit)) ipm_query_cancel(grant);
 
+	/* 取消後も受信済みの証拠を回収し、確定するまで送出枠を保持する。 */
 	const ipm_query_transfer_t expected = transfer(transport, grant);
 	ipm_query_transfer_t receipt = {0};
 	const ipm_query_delivery_t result = transport->poll(config->context, expected.serial, &receipt);

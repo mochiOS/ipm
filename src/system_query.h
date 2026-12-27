@@ -111,8 +111,13 @@ static bool allow_system_query(void *context, const ipm_query_grant_t *grant,
 	if (query_control(queries)->closed || !current_projection(queries) || !same_ref(grant->value.target, query_control(queries)->target))
 		return false;
 
+#ifdef IPM_TEST_QUERY_REVOKED
+	/* 初回の発行後、停止要求を処理する前の再検査だけで失効を模擬する。 */
+	if (boundary == IpmQueryPending) return false;
+#endif
 	const uint64_t version = grant->value.version;
-	if (boundary == IpmQueryAccept) {
+	/* 転送中は発行済みの版と登録を照合する。発行枠の残数は次の送出時に調べる。 */
+	if (boundary == IpmQueryAccept || boundary == IpmQueryPending) {
 		return ipm_boot_system_query_current(policy, &grant->request) &&
 		       ipm_boot_query_current(&queries->store, version);
 	}
@@ -198,6 +203,11 @@ static bool close_system_query(void *context, ipm_ea01_ref_t target) {
 	/* 受付枠は停止処理が保持する。確認を失った場合は観測時に停止完了としない。 */
 #ifdef IPM_TEST_QUERY_CANCEL
 	if (!queries->ticket || !queries->grant.uncertain) finish(109);
+#elif defined(IPM_TEST_QUERY_REVOKED)
+	if (queries->ticket || queries->grant.uncertain || queries->grant.confirmed ||
+	    queries->grant.issued.deliveries != 1 || queries->grant.issued.bytes != 1) finish(109);
+	static const char message[] = "IPM: pending disclosure withdrawn before stop without refund\n";
+	call(Console, (uintptr_t)message, sizeof(message) - 1);
 #endif
 	if (queries->ticket) ipm_query_settle(&queries->scope.config, 0);
 #ifdef IPM_TEST_QUERY_CANCEL

@@ -115,6 +115,41 @@ static void delayed_unit_deadline(void) {
 	}
 }
 
+static void pending_revocation(bool repeat, bool received) {
+	struct transfer_fixture queue;
+	setup_transport(&queue, repeat);
+	struct fixture *test = &queue.test;
+
+	/* 受信の有無が分からない間に開示権限だけを失効させる。 */
+	test->revoked = true;
+	Assert(!ipm_query_poll(&test->scope, 0));
+	Assert(queue.cancel_requested && test->grant.cancelled && test->grant.uncertain);
+	Assert(test->record.serial == 7 && !test->grant.confirmed);
+	Assert(send(test, IpmEa01Ack, ack, sizeof(ack)) == 28 && test->reply[27] == 1);
+
+	/* 権限が戻っても取消を継続し、以前の受領票では確定しない。 */
+	test->revoked = false;
+	queue.result = received ? IpmQueryDelivered : IpmQueryNotDelivered;
+	queue.receipt = queue.queued;
+	queue.receipt.epoch--;
+	Assert(!ipm_query_poll(&test->scope, 0));
+	Assert(queue.cancel_requested && test->grant.uncertain);
+	queue.receipt = queue.queued;
+	Assert(ipm_query_poll(&test->scope, 0));
+	Assert(!test->grant.uncertain && test->grant.cancelled);
+	Assert(test->grant.confirmed == (received ? 3u : 0u));
+	Assert(send(test, IpmEa01Status, status, sizeof(status)) == 36);
+	Assert(test->sends == 1 && test->reads == 1 && test->disclosures == 1);
+	Assert(test->grant.issued.deliveries == 1 && test->grant.issued.bytes == 3);
+}
+
+static void delayed_unit_revocation(void) {
+	for (unsigned received = 0; received < 2; received++) {
+		pending_revocation(false, received);
+		pending_revocation(true, received);
+	}
+}
+
 static void delayed_unit_identity(void) {
 	struct transfer_fixture queue;
 	setup_transport(&queue, false);

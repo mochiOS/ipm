@@ -80,6 +80,10 @@ static bool authorize(void *context, const ipm_query_grant_t *grant, ipm_query_b
 		return true;
 	}
 	if (test->hide_on_denial && test->revoked) test->hide = true;
+	if (boundary == IpmQueryPending) {
+		Assert(grant->uncertain);
+		return !test->revoked;
+	}
 	if (boundary == IpmQueryMaterialize) {
 		test->materializations++;
 		return !test->revoked;
@@ -661,6 +665,7 @@ int main(void) {
 	RunTest(uncertain_middle_unit_stays_reserved);
 	RunTest(delayed_unit_identity);
 	RunTest(delayed_unit_deadline);
+	RunTest(delayed_unit_revocation);
 	RunTest(delayed_repeat_identity);
 	RunTest(delayed_unit_cutoff);
 	RunTest(validate_tail_before_first_delivery);

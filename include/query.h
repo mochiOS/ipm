@@ -30,6 +30,8 @@ typedef enum ipm_query_boundary {
 	IpmQueryObserve,
 	IpmQueryDisclose,
 	IpmQueryMaterialize,
+	/* 転送中の一単位を維持できるかを確認する。追加の送出枠は使わない。 */
+	IpmQueryPending,
 } ipm_query_boundary_t;
 
 typedef enum ipm_query_resolution {
