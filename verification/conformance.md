@@ -2635,8 +2635,10 @@ boot_link_test は一覧の上限超過と項目不足を、boot_registry_test �
 版の型不正と未対応の版、宣言外の読み取り、初期状態の不成立などを区別する。
 
 VM 外部に返す停止理由は従来どおり依存関係が 48、その他の登録失敗が 47 となる。
-関数名や状態の値は出力しない。mBoot 側の鍵識別子と署名の不一致はともに
-ModuleSignature で、命令検証中の個別上限超過も IPM では命令検証エラーに含まれる。
+関数名や状態の値は出力しない。mBoot は EAM の版の不一致を Version、
+一覧の件数やファイルサイズの上限超過を Limit とする。鍵識別子が認可表の公開鍵に
+対応しない場合は UntrustedKey、対応する鍵で署名検証に失敗した場合は ModuleSignature とする。
+IPM の命令検証中の個別上限超過は命令検証エラーに含まれる。
 第28.6節の全分類を区別できる段階には達していない。
 
 第27.4節の未到達関数の検査では、呼び出しの循環を拒否し、読み書きと候補参照を
@@ -2664,11 +2666,13 @@ ModuleSignature を返して起動を拒否することを確認する。
 
 | 試験名の接頭辞 | 末尾 | 期待する拒否理由 |
 | --- | --- | --- |
-| modules-import-header- | magic、version、size、reserved | Format |
+| modules-import-header- | magic、size、reserved | Format |
+| modules-import-header- | version | Version |
 | modules-import-header- | hash | ModuleDigest |
 | modules-import-file- | missing、extra | MissingOrExtraModule |
 | modules-import-file- | digest（同じ版と鍵で別の内容を署名） | ModuleDigest |
-| modules-import-file- | key（同じ内容を別の鍵で署名）、signature（署名をゼロ化） | ModuleSignature |
+| modules-import-file- | key（同じ内容を別の鍵で署名） | UntrustedKey |
+| modules-import-file- | signature（署名をゼロ化） | ModuleSignature |
 
 ヘッダー試験では2件目の指定フィールドの先頭1バイトの下位ビットを反転する。
 size はヘッダー長を指す。署名用バッファは一式の照合とファイル境界の検査後に
