@@ -10,6 +10,7 @@
 
 #include "device.h"
 #include "device_review.h"
+#include "exec_review.h"
 #include "data_volume.h"
 #include "display.h"
 #include "input.h"
@@ -156,34 +157,14 @@ static bool check_boot_code(void) {
 enum { DataSubmit = 0x45410120, DataDecide = 0x45410121 };
 enum { ExecSubmit = 0x45410119, ExecRead = 0x4541011a, ExecDecide = 0x4541011b };
 
-static bool check_exec_rows(size_t cursor, size_t count, uint64_t *next) {
-	for (size_t i = 0; i < count; i++) {
-		const uint8_t *row = page + 16 + i * 80;
-		uint64_t address = ipm_read_le64(row);
-		uint64_t frame = ipm_read_le64(row + 40);
-		if (!frame || (frame | address) & 4095 || address < 0x400000 ||
-		    address >= (UINT64_C(1) << 47) || ((cursor || i) && address != *next) ||
-		    memcmp(row + 8, row + 48, 32))
-			return false;
-		*next = address + 4096;
-	}
-	return true;
+static uint64_t read_exec_batch(void *context, uint64_t cursor, uint64_t epoch, uint64_t serial) {
+	(void)context;
+	return call3(ExecRead, cursor, epoch, serial);
 }
 
-/* mBoot が署名を確認した一覧と、書込みを止めた実ページの測定値を照合する。 */
-static bool check_exec_pages(void) {
-	uint64_t next = 0, total = 0;
-	size_t cursor = 0;
-	do {
-		uint64_t count = call(ExecRead, cursor, 0);
-		if (count == 0 || count > 50 || ipm_read_le64(page + 8) != cursor) return false;
-		if (!cursor) total = ipm_read_le64(page);
-		if (total > 2048 || total != ipm_read_le64(page) || cursor + count > total ||
-		    !check_exec_rows(cursor, count, &next))
-			return false;
-		cursor += count;
-	} while (cursor < total);
-	return true;
+static uint64_t decide_exec(ipm_exec_review_t *review) {
+	const bool valid = ipm_exec_review(review, page, read_exec_batch, NULL);
+	return call3(ExecDecide, valid ? 1 : 0, review->boot_epoch, review->serial);
 }
 
 /* 予約表が所有者を参照する間、両方の管理情報を受信ループで保持する。 */
@@ -275,7 +256,8 @@ static uint64_t review_windows(ipm_device_review_t *last) {
 }
 
 static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *frames,
-			   struct desktop_memory *desktop_memory, uint64_t boot_epoch) {
+			   struct desktop_memory *desktop_memory, uint64_t boot_epoch, ipm_exec_review_t *exec) {
+	*exec = (ipm_exec_review_t){.boot_epoch = boot_epoch};
 	ipm_device_review_t review = {.boot_epoch = boot_epoch};
 	if (!bind_devices(boot_epoch)) return false;
 	if (display_lease && !approve_display(info, frames, &desktop_memory->display)) return false;
@@ -288,7 +270,7 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 		result = call(CodeDecide, check_boot_code() ? 1 : 0, 0);
 	while (!block_lease) {
 		if (result == ExecSubmit)
-			result = call(ExecDecide, check_exec_pages() ? 1 : 0, 0);
+			result = decide_exec(exec);
 		else if (result == WindowReview && display_lease)
 			result = review_windows(&review);
 		else if (result == DataSubmit && data_volume.lease) {

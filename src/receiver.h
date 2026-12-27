@@ -680,8 +680,9 @@ static ipm_memory_capability_t serve(
 	struct delegated_document document = {0};
 	if (!policy.rules || !bind_document(&document, &rules, &policy.registry, &clock_page)) finish(47);
 #endif
+	ipm_exec_review_t exec;
 	if (!state.gate_closed || state.permanent_closed || state.published ||
-	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop, clock_page.boot_epoch))
+	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop, clock_page.boot_epoch, &exec))
 		finish(42);
 
 	/* mBoot の Ready 応答後に限り、初期準備からの遷移を観測できる。 */
@@ -718,7 +719,7 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_SYSTEM_QUERY
 		/* mBoot からの起床理由。メールボックスのペイロードとしては受理しない。 */
 		if (ready == ExecSubmit && !isolated.count && !block_lease) {
-			if (call(ExecDecide, check_exec_pages() ? 1 : 0, 0) != 0) finish(42);
+			if (decide_exec(&exec) != 0) finish(42);
 			continue;
 		}
 #endif
