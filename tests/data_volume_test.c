@@ -130,8 +130,10 @@ static void delayed_completion_after_regrouping(void) {
 	peer.group.id++;
 	peer.driver.id++;
 	peer.members.words[0] = 6;
-	Assert(ipm_device_issue(&table, &peer, &peer, 2));
-	const ipm_device_lease_t *lease = ipm_device_issue(&table, &contract, &contract, 2);
+	ipm_device_clearance_t proof = {.destination = peer, .after_retirement = 1, .complete = true};
+	Assert(ipm_device_reissue(&table, &peer, &peer, &proof, 2));
+	proof.destination = contract;
+	const ipm_device_lease_t *lease = ipm_device_reissue(&table, &contract, &contract, &proof, 2);
 	Assert(ipm_data_open(&volume, &policy, lease, 2));
 	Assert(ipm_data_issue(&volume, policy.client, write_last, 3));
 

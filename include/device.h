@@ -38,6 +38,13 @@ typedef struct ipm_device_contract {
 	uint64_t expires;
 } ipm_device_contract_t;
 
+/* 認証済みの強制経路が、直近の返却後に今回の公開範囲全体を初期化した記録。 */
+typedef struct ipm_device_clearance {
+	ipm_device_contract_t destination;
+	uint64_t after_retirement;
+	bool complete;
+} ipm_device_clearance_t;
+
 typedef enum ipm_device_phase {
 	IpmDeviceIdle,
 	IpmDeviceIssued,
@@ -51,6 +58,8 @@ typedef struct ipm_device_lease {
 	ipm_device_phase_t phase;
 	/* PCI 機能を予約した場合の Requester ID。列挙位置だけの契約では 0。 */
 	uint16_t window_requester;
+	/* 非ゼロなら、この契約に照合して消費した初期化証拠の基準。 */
+	uint64_t cleared_after;
 } ipm_device_lease_t;
 
 /* A single IPM writer owns this table for one boot epoch. Group IDs are
@@ -62,6 +71,9 @@ typedef struct ipm_device_table {
 	ipm_device_set_t invalidated;
 	/* 同じ停止・消去範囲に属した機能の代表番号。0 は独立、他は番号に1を加えた値。 */
 	uint16_t cleared_with[IpmDeviceGroups];
+	/* 同一起動内で返却順を固定する。グループの組み替えでも履歴を引き継ぐ。 */
+	uint64_t retirement;
+	uint64_t retired_at[IpmDeviceGroups];
 	unsigned high_water;
 	ipm_device_lease_t leases[IpmDeviceGroups];
 } ipm_device_table_t;
@@ -72,6 +84,11 @@ typedef struct ipm_device_table {
 const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
 		uint64_t now);
+
+/* 再利用には旧割り当ての停止記録とは別に、今回の公開先に対する証拠が必要。 */
+const ipm_device_lease_t *ipm_device_reissue(ipm_device_table_t *table,
+		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
+		const ipm_device_clearance_t *clearance, uint64_t now);
 
 /* Version 1 registers only the disposable block adapter for this boot. */
 const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,

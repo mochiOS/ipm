@@ -27,18 +27,48 @@ static ipm_device_lease_t *lookup(ipm_device_table_t *table, ipm_resource_ref_t 
 
 static void link_group(ipm_device_table_t *table, const ipm_device_set_t *members);
 
+static bool same_contract(const ipm_device_contract_t *a, const ipm_device_contract_t *b) {
+	return matches(a->group, b->group) && matches(a->driver, b->driver) &&
+	       matches(a->profile, b->profile) && same_access(&a->access, &b->access) &&
+	       a->expires == b->expires;
+}
+
+/* 返却番号は表全体で単調増加する。対象のどれかが再返却されれば最大値が変わる。 */
+static uint64_t last_retirement(const ipm_device_table_t *table, const ipm_device_set_t *members) {
+	if (!table->retirement) return 0;
+
+	uint64_t latest = 0;
+	for (unsigned i = 0; i < IpmDeviceWords; i++) {
+		for (uint64_t bits = members->words[i]; bits; bits &= bits - 1) {
+			const uint64_t at = table->retired_at[64 * i + __builtin_ctzll(bits)];
+			if (at > latest) latest = at;
+		}
+	}
+	return latest;
+}
+
+static bool check_clearance(ipm_device_table_t *table, const ipm_device_contract_t *contract,
+			    const ipm_device_clearance_t *proof, uint64_t latest) {
+	if (!latest) return !proof;
+	if (!proof || proof->after_retirement != latest || !same_contract(contract, &proof->destination))
+		return false;
+	for (unsigned i = 0; i < IpmDeviceWords; i++) {
+		if (proof->destination.members.words[i] != contract->members.words[i]) return false;
+	}
+
+	/* 他の割り当ての報告と、今回の初期化が未完了という報告を区別する。 */
+	if (!proof->complete) ipm_device_invalidate(table, &contract->members);
+	return proof->complete;
+}
+
 static const ipm_device_lease_t *issue(ipm_device_table_t *table,
 		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
-		uint64_t now, uint16_t requester) {
+		uint64_t now, uint16_t requester, const ipm_device_clearance_t *proof) {
 	if (!registered || !observed) return NULL;
 
 	ipm_device_lease_t *lease = lookup(table, registered->group);
 	if (!lease || lease->phase != IpmDeviceIdle || lease->sequence == UINT64_MAX ||
-	    !matches(registered->group, observed->group) ||
-	    !matches(registered->driver, observed->driver) ||
-	    !matches(registered->profile, observed->profile) ||
-	    !same_access(&registered->access, &observed->access) ||
-	    registered->expires != observed->expires || registered->expires <= now ||
+	    !same_contract(registered, observed) || registered->expires <= now ||
 	    registered->group.generation <= lease->contract.group.generation)
 		return NULL;
 
@@ -64,6 +94,9 @@ static const ipm_device_lease_t *issue(ipm_device_table_t *table,
 			return NULL;
 	}
 
+	const uint64_t latest = last_retirement(table, &registered->members);
+	if (!check_clearance(table, registered, proof, latest)) return NULL;
+
 	/* 停止完了前の遅延書き込みにも備え、受理した時点で過去の消去範囲と結ぶ。 */
 	if (multiple) link_group(table, &registered->members);
 	if (registered->group.id > table->high_water)
@@ -71,6 +104,7 @@ static const ipm_device_lease_t *issue(ipm_device_table_t *table,
 	lease->contract = *registered;
 	lease->sequence++;
 	lease->window_requester = requester;
+	lease->cleared_after = latest;
 	lease->phase = IpmDeviceIssued;
 	for (unsigned i = 0; i < IpmDeviceWords; ++i)
 		table->occupied.words[i] |= lease->contract.members.words[i];
@@ -80,7 +114,14 @@ static const ipm_device_lease_t *issue(ipm_device_table_t *table,
 const ipm_device_lease_t *ipm_device_issue(ipm_device_table_t *table,
 		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
 		uint64_t now) {
-	return issue(table, registered, observed, now, 0);
+	return issue(table, registered, observed, now, 0, NULL);
+}
+
+const ipm_device_lease_t *ipm_device_reissue(ipm_device_table_t *table,
+		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
+		const ipm_device_clearance_t *clearance, uint64_t now) {
+	if (!clearance) return NULL;
+	return issue(table, registered, observed, now, 0, clearance);
 }
 
 /* 各方式で照合済みの PCI 識別番号を、列挙位置と同時に予約する。 */
@@ -94,7 +135,7 @@ static const ipm_device_lease_t *bind_function(ipm_device_table_t *table, const 
 	observed.driver.generation = ipm_read_le64(frame + 16);
 	observed.access = access;
 	observed.expires = expires;
-	return issue(table, &registered, &observed, 0, ipm_read_le16(frame + 4));
+	return issue(table, &registered, &observed, 0, ipm_read_le16(frame + 4), NULL);
 }
 
 const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
@@ -369,14 +410,21 @@ bool ipm_device_retire(ipm_device_table_t *table, ipm_resource_ref_t group, uint
 	ipm_device_lease_t *lease = current(table, group, sequence);
 	if (!lease || lease->phase != IpmDeviceStopping) return false;
 
-	if (!stopped || !reset || !cleared ||
+	/* 起動時の PCI 割り当ては再利用せず、機能番号を隔離したままにする。 */
+	if (lease->window_requester || table->retirement == UINT64_MAX ||
+	    !stopped || !reset || !cleared ||
 	    intersects(&lease->contract.members, &table->invalidated)) {
 		ipm_device_quarantine(table, group, sequence);
 		return false;
 	}
 
-	for (unsigned i = 0; i < IpmDeviceWords; ++i)
-		table->occupied.words[i] &= ~lease->contract.members.words[i];
+	table->retirement++;
+	for (unsigned i = 0; i < IpmDeviceWords; ++i) {
+		const uint64_t members = lease->contract.members.words[i];
+		for (uint64_t bits = members; bits; bits &= bits - 1)
+			table->retired_at[64 * i + __builtin_ctzll(bits)] = table->retirement;
+		table->occupied.words[i] &= ~members;
+	}
 	lease->phase = IpmDeviceIdle;
 	return true;
 }
