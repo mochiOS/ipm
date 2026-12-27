@@ -22,6 +22,11 @@ static inline bool ipm_ea01_begin_handoff(ipm_ea01_scope_t *scope) {
 					   false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
+/* 受付枠を保持して次の引き渡しに移る。途中で受けた停止要求は消さない。 */
+static inline void ipm_ea01_end_handoff(ipm_ea01_scope_t *scope) {
+	__atomic_fetch_and(&scope->receiving, (uint8_t)~IpmReceiveSending, __ATOMIC_RELEASE);
+}
+
 static inline bool ipm_ea01_begin_observation(ipm_ea01_scope_t *scope) {
 	uint8_t idle = 0;
 	return scope->ordered_stop &&

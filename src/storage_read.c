@@ -4,6 +4,7 @@
  */
 
 #include "storage_internal.h"
+#include "ea01_gate.h"
 #include "clock_page.h"
 #include "ea01_ref.h"
 
@@ -85,7 +86,8 @@ static ipm_ea01_result_t disclose(ipm_storage_t *storage, ipm_time_limit_t *limi
 		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
 	}
 
-	if (!permitted(storage, limit, IpmStorageDisclose, submit, ticket)) return denied;
+	if (!permitted(storage, limit, IpmStorageDisclose, submit, ticket) ||
+	    !ipm_ea01_begin_handoff(storage->scope)) return denied;
 	return deliver(storage, submit, ticket);
 }
 
@@ -96,10 +98,12 @@ ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit
 	    !read_range(reader, &ticket) || !same_ref(ticket.recipient, storage->scope->config.recipient))
 		return denied;
 
+	ipm_ea01_scope_t *const scope = storage->scope;
 	ipm_time_limit_t *const limit = storage->limit;
 	ticket.serial = submit->serial;
 	storage->phase = IpmStorageReading;
-	if (!permitted(storage, limit, IpmStorageRead, submit, &ticket)) {
+	if (!permitted(storage, limit, IpmStorageRead, submit, &ticket) ||
+	    storage->scope != scope || !ipm_ea01_begin_handoff(scope)) {
 		if (storage->phase == IpmStorageReading) storage->phase = IpmStorageReady;
 		return denied;
 	}
@@ -107,8 +111,10 @@ ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit
 	const size_t size = (size_t)ticket.blocks * IpmStorageBlock;
 	memset(storage->snapshot, 0, size);
 	const size_t received = storage->reader.fetch(storage->context, &ticket, storage->snapshot, size);
+	ipm_ea01_end_handoff(scope);
+
 	ipm_ea01_result_t result = {IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
-	if (received == size) result = disclose(storage, limit, submit, &ticket);
+	if (received == size && storage->scope == scope) result = disclose(storage, limit, submit, &ticket);
 
 	clear_snapshot(storage, size);
 	if (storage->phase == IpmStorageReading || storage->phase == IpmStorageDelivering)

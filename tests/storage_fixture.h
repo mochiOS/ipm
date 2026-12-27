@@ -210,6 +210,22 @@ static inline ipm_ea01_result_t read_request(struct fixture *test, uint8_t seria
 	return (ipm_ea01_result_t){result[0], result[1], result[2]};
 }
 
+/* 受付中は停止要求だけを保持する。完了の確認では再度停止を要求しない。 */
+static inline void request_pending_stop(struct fixture *test) {
+	const uint8_t stop[] = {0x81, 0x82, 3, 1};
+	uint8_t reply[IpmEa01ReplyCapacity];
+	Assert(exchange(test, IpmEa01ControlStop, stop, sizeof(stop), reply) == 28);
+	Assert(reply[25] == 1 && !test->control.closed);
+}
+
+static inline void check_stopped_scope(struct fixture *test, ipm_ea01_control_phase_t phase) {
+	const uint8_t status[] = {0x81, 0x82, 12, 1};
+	uint8_t reply[IpmEa01ReplyCapacity];
+	Assert(test->control.closed && test->storage.closed);
+	Assert(exchange(test, IpmEa01ControlStatus, status, sizeof(status), reply) > 28);
+	Assert(test->control.phase == phase);
+}
+
 static inline void expect_stop(struct fixture *test, ipm_ea01_control_phase_t phase) {
 	const uint8_t stop[] = {0x81, 0x82, 3, 1};
 	uint8_t reply[IpmEa01ReplyCapacity];

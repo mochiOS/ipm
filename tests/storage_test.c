@@ -729,7 +729,14 @@ static void seal_after_file_sync(void) {
 }
 #endif
 
+#ifdef IPM_TEST_CONCURRENCY
+#include "storage_stop.h"
+#endif
+
 int main(void) {
+#ifdef IPM_TEST_CONCURRENCY
+	RunTest(stop_at_write_boundary);
+#endif
 #ifdef IPM_TEST_POSIX
 	RunTest(interrupted_media_write);
 	RunTest(closed_media_write);

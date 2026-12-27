@@ -11,7 +11,7 @@
 #include <unistd.h>
 #endif
 
-enum change { None, Revoke, Stop, Remap, NewVersion, NewRecipient, ShortRead, Expire, RemoveLimit, ReplaceReader, StopOnDelivery };
+enum change { None, Revoke, Stop, Remap, NewVersion, NewRecipient, ShortRead, Expire, RemoveLimit, ReplaceReader, DetachedScope, StopOnDelivery };
 
 struct reader {
 	struct fixture file;
@@ -59,10 +59,11 @@ static size_t fetch(void *context, const ipm_storage_ticket_t *ticket, uint8_t *
 	memcpy(out, test->media + start, size);
 	switch (test->change) {
 	case Revoke: file->revoked = true; break;
-	case Stop: expect_stop(file, IpmEa01ControlDraining); break;
+	case Stop: request_pending_stop(file); break;
 	case Remap: Assert(!ipm_storage_observe_backing(&file->registry, 0, NULL)); break;
 	case NewVersion: file->storage.version++; break;
 	case RemoveLimit: file->storage.limit = NULL; break;
+	case DetachedScope: file->storage.scope = NULL; break;
 	case ReplaceReader: file->storage.reader.deliver = NULL; break;
 	case ShortRead: return size - 1;
 	case Expire:
@@ -82,7 +83,7 @@ static ipm_storage_delivery_t deliver(void *context, const ipm_storage_ticket_t 
 	test->deliveries++;
 	test->file.ticket = *ticket;
 	test->size = bytes.len;
-	if (test->change == StopOnDelivery) expect_stop(&test->file, IpmEa01ControlDraining);
+	if (test->change == StopOnDelivery) request_pending_stop(&test->file);
 	if (test->result != IpmStorageNotDelivered) memcpy(test->received, bytes.data, bytes.len);
 	return test->result;
 }
@@ -148,7 +149,7 @@ static void ranges_and_authority(void) {
 }
 
 static void recheck_before_disclosure(void) {
-	const enum change changes[] = {Revoke, Stop, Remap, NewVersion, NewRecipient, ShortRead, Expire, RemoveLimit, ReplaceReader};
+	const enum change changes[] = {Revoke, Stop, Remap, NewVersion, NewRecipient, ShortRead, Expire, RemoveLimit, ReplaceReader, DetachedScope};
 	static const uint8_t zero[sizeof(((ipm_storage_t *)0)->snapshot)];
 	for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); ++i) {
 		struct reader test;
@@ -161,7 +162,11 @@ static void recheck_before_disclosure(void) {
 		Assert(read_request(&test.file, 1, 7, 11, 32, 1).outcome == IpmEa01OutcomeFailure);
 		Assert(test.reads == 1 && !test.deliveries);
 		Assert(!memcmp(test.file.storage.snapshot, zero, sizeof(zero)));
-		if (test.change == Stop) expect_stop(&test.file, IpmEa01ControlStopped);
+		if (test.change == DetachedScope) {
+			Assert(!test.file.scope.receiving);
+			Assert(test.file.storage.phase == IpmStorageQuarantined);
+		}
+		if (test.change == Stop) check_stopped_scope(&test.file, IpmEa01ControlStopped);
 		if (test.change == Remap) expect_stop(&test.file, IpmEa01ControlQuarantined);
 		if (test.change == Expire) Assert(limit.closed);
 	}
@@ -267,6 +272,7 @@ static void lost_delivery_is_not_repeated(void) {
 	test.result = IpmStorageUncertain;
 	test.change = StopOnDelivery;
 	Assert(read_request(&test.file, 1, 7, 2, 3, 1).phase == IpmEa01IssuedUnknown);
+	check_stopped_scope(&test.file, IpmEa01ControlDraining);
 	Assert(read_request(&test.file, 1, 7, 2, 3, 1).phase == IpmEa01IssuedUnknown);
 	Assert(test.deliveries == 1 && test.reads == 1);
 	acknowledge(&test.file, 1, false);

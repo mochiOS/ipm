@@ -248,6 +248,44 @@ static void binding_requires_both_rights_and_exact_range(void) {
 	Assert(!file->calls && !test.entries[0].bound && !file->storage.version);
 }
 
+static bool stop_at_extent_check(void *context, ipm_storage_boundary_t action,
+				 const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
+	struct named_file *test = context;
+	const bool permitted = extent_permission(context, action, submit, ticket);
+	if (test->file.revoked) request_pending_stop(&test->file);
+	return permitted;
+}
+
+static void stop_before_initialization_commit(void) {
+	for (unsigned stage = 0; stage < 3; ++stage) {
+		struct named_file test;
+		prepare_named(&test);
+		struct fixture *file = &test.file;
+		ipm_storage_t *storage = &file->storage;
+		storage->authorize = stop_at_extent_check;
+		register_file(file);
+
+		file->revoked = stage == 0;
+		const ipm_ea01_result_t start = bind_request(file, 1, 2, 20, 9);
+		Assert(start.phase == (stage ? IpmEa01InProgress : IpmEa01NotIssued));
+		if (stage) {
+			Assert(complete(file, 4096, true));
+			file->revoked = stage == 1;
+			Assert(ipm_storage_initialize_next(storage) == (stage == 2));
+		}
+		if (stage == 2) {
+			Assert(complete(file, 512, true));
+			file->revoked = true;
+			Assert(!ipm_storage_publish(storage));
+		}
+
+		check_stopped_scope(file, stage ? IpmEa01ControlQuarantined : IpmEa01ControlStopped);
+		Assert(!test.entries[0].bound && !storage->version && file->calls == stage);
+		Assert(!ipm_storage_initialize_next(storage) && !ipm_storage_publish(storage));
+		Assert(!ipm_storage_visible(storage, storage->file, 1));
+	}
+}
+
 static void stop_during_initialization(void) {
 	struct named_file test;
 	for (unsigned stage = 0; stage < 3; ++stage) {
@@ -354,6 +392,7 @@ int main(void) {
 #endif
 	RunTest(reservation_needs_owner_and_exclusivity);
 	RunTest(binding_requires_both_rights_and_exact_range);
+	RunTest(stop_before_initialization_commit);
 	RunTest(stop_during_initialization);
 	RunTest(incomplete_initialization_stays_private);
 	RunTest(read_published_extent);
