@@ -762,11 +762,22 @@ static void enqueue_query(size_t size) {
 	finish(21);
 }
 
+static void queue_request(uint8_t kind, uint64_t sequence, const uint8_t *body, size_t size) {
+	ipm_write_frame_header(mailbox, '0', kind, size, sequence);
+	memcpy(mailbox + IpmFrameHeaderSize, body, size);
+	enqueue_query(IpmFrameHeaderSize + size);
+}
+
 static void queued_reply(uint64_t sequence, const uint8_t *body, size_t size) {
 	const uint8_t *frame = mailbox + MailboxPrefix;
 	ipm_frame_header_t header;
-	uint64_t received;
-	while (!(received = call(Receive, 17, 0))) call(Yield, 0, 0);
+	uint64_t received = 0;
+	for (unsigned i = 0; i < 4096; i++) {
+		received = call(Receive, 17, 0);
+		if (received) break;
+		call(Yield, 0, 0);
+	}
+	if (!received) finish(23);
 	if (received != IpmFrameHeaderSize + size || ipm_read_le64(mailbox) != 4 ||
 	    ipm_read_le64(mailbox + 8) != 1 ||
 	    ipm_decode_frame(IpmFrameEa01Reply, frame, received, &header) != IpmFrameOk ||
@@ -777,33 +788,30 @@ static void queued_reply(uint64_t sequence, const uint8_t *body, size_t size) {
 static void test_busy_query(const uint8_t *submit, size_t size, const uint8_t *empty, size_t length) {
 	const uint8_t status[] = {0x83, 0x82, 21, 1, 7, 0xf5};
 	const uint8_t hidden[] = {0x83, 1, 0, 0xf6};
-	ipm_write_frame_header(mailbox, '0', IpmEa01Status, sizeof(status), 1);
-	memcpy(mailbox + IpmFrameHeaderSize, status, sizeof(status));
-	enqueue_query(IpmFrameHeaderSize + sizeof(status));
+	const uint8_t stop[] = {0x81, 0x82, 19, 1};
+	const uint8_t observe[] = {0x81, 0x82, 20, 1};
+	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 20, 1, 2};
+	const uint8_t ack[] = {0x82, 0x82, 21, 1, 7};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
 
-	ipm_write_frame_header(mailbox, '0', IpmEa01Submit, size, 2);
-	memcpy(mailbox + IpmFrameHeaderSize, submit, size);
-	enqueue_query(IpmFrameHeaderSize + size);
+	queue_request(IpmEa01Status, 1, status, sizeof(status));
+	queue_request(IpmEa01Submit, 2, submit, size);
+	queue_request(IpmEa01Submit, 3, submit, size);
+	queue_request(IpmEa01ControlStop, 4, stop, sizeof(stop));
 
-	/* 応答を生成しない短いフレームを二つ送り、照会処理の終了を待つ。 */
+	/* 要求枠も一つ。二つ目の短いフレームが入る時点で停止応答の送信は終了している。 */
 	mailbox[0] = 0;
 	enqueue_query(1);
 	enqueue_query(1);
 	queued_reply(1, hidden, sizeof(hidden));
 
-	ipm_write_frame_header(mailbox, '0', IpmEa01Status, sizeof(status), 3);
-	memcpy(mailbox + IpmFrameHeaderSize, status, sizeof(status));
-	enqueue_query(IpmFrameHeaderSize + sizeof(status));
-	queued_reply(3, empty, length);
-
-	const uint8_t stop[] = {0x81, 0x82, 19, 1};
-	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 20, 1, 2};
-	const uint8_t ack[] = {0x82, 0x82, 21, 1, 7};
-	const uint8_t retired[] = {0x83, 0, 3, 0};
-	request(IpmEa01ControlStop, 4, stop, sizeof(stop), stopped, sizeof(stopped));
-	request(IpmEa01Ack, 5, ack, sizeof(ack), retired, sizeof(retired));
-	request(IpmEa01Status, 6, status, sizeof(status), hidden, sizeof(hidden));
-	report("EA01 QUERY: occupied mailbox; disclosure cancelled and retired\n");
+	/* 停止を再申請せず、停止応答を失った時点の状態を確認する。 */
+	queue_request(IpmEa01ControlStatus, 5, observe, sizeof(observe));
+	queued_reply(5, stopped, sizeof(stopped));
+	request(IpmEa01Status, 6, status, sizeof(status), empty, length);
+	request(IpmEa01Ack, 7, ack, sizeof(ack), retired, sizeof(retired));
+	request(IpmEa01Status, 8, status, sizeof(status), hidden, sizeof(hidden));
+	report("EA01 QUERY: stop confirmed after lost reply on occupied mailbox\n");
 }
 #endif
 
