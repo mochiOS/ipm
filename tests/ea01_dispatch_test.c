@@ -104,6 +104,31 @@ static void test_mailbox_reuse(void) {
 	}
 }
 
+static void test_minimal_operation_status(void) {
+	const uint8_t minimal[] = {0x83, 0x82, 11, 2, 7, 0xf4};
+	const uint8_t payload[] = {0x83, 0x82, 11, 2, 7, 0xf5};
+	uint8_t reply[IpmEa01ReplyCapacity];
+
+	for (unsigned reason = 1; reason <= IpmEa01ReasonUnsupported; reason++) {
+		struct test_scope test = {0};
+		bind(&test, (ipm_ea01_result_t){IpmEa01NotIssued, IpmEa01OutcomeFailure, reason});
+		Assert(send(&test, owner, IpmEa01Submit, 1, submitted, sizeof(submitted), reply) == 36);
+		Assert(reply[34] == reason);
+
+		/* 本文を希望しても、状態照会だけでは拒否理由を開示しない。 */
+		Assert(send(&test, owner, IpmEa01Status, 2, minimal, sizeof(minimal), reply) == 36);
+		Assert(reply[32] == IpmEa01NotIssued && reply[33] == IpmEa01OutcomeFailure);
+		Assert(reply[34] == IpmEa01ReasonNone && reply[35] == 0xf6);
+		Assert(send(&test, owner, IpmEa01Status, 3, payload, sizeof(payload), reply) == 36);
+		Assert(reply[32] == IpmEa01NotIssued && reply[33] == IpmEa01OutcomeFailure);
+		Assert(reply[34] == IpmEa01ReasonNone && reply[35] == 0xf6);
+
+		Assert(test.records[0].result.reason == reason);
+		Assert(send(&test, owner, IpmEa01Submit, 4, submitted, sizeof(submitted), reply) == 36);
+		Assert(reply[34] == reason && test.issues == 1);
+	}
+}
+
 static void test_retransmission_and_retirement(void) {
 	struct test_scope test = {0};
 	bind(&test, (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone});
@@ -375,6 +400,7 @@ static void test_stop_uses_its_reserved_record(void) {
 
 int main(void) {
 	RunTest(test_mailbox_reuse);
+	RunTest(test_minimal_operation_status);
 	RunTest(test_retransmission_and_retirement);
 	RunTest(test_unknown_and_storage_exhaustion);
 	RunTest(test_reply_requires_the_bound_endpoint);

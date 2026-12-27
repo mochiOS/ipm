@@ -328,8 +328,10 @@ static void adapter_refusal_does_not_refund(void) {
 
 	const uint8_t status[] = {0x83, Reference(12), 7, 0xf4};
 	send(&test.agent, IpmEa01Status, status, sizeof(status));
-	Assert(test.agent.reply[32] == IpmEa01Completed && test.agent.reply[34] == IpmEa01ReasonConflict);
+	Assert(test.agent.reply[32] == IpmEa01Completed && test.agent.reply[34] == IpmEa01ReasonNone);
+	Assert(test.agent.records[0].result.reason == IpmEa01ReasonConflict);
 	send(&test.agent, IpmEa01Submit, submit, sizeof(submit));
+	Assert(test.agent.reply[34] == IpmEa01ReasonConflict);
 	Assert(test.checks == 1 && test.issued == 1 && test.grant.consumed);
 }
 

@@ -429,6 +429,15 @@ static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 	if (memcmp(reply, expected, expected_size)) finish(4);
 }
 
+/* この試験の操作結果は全フィールドが 1 バイトの CBOR 値。 */
+static inline void request_summary(uint64_t sequence, const uint8_t status[6],
+				   const uint8_t original[12]) {
+	uint8_t expected[12];
+	memcpy(expected, original, sizeof(expected));
+	expected[10] = IpmEa01ReasonNone;
+	request(IpmEa01Status, sequence, status, 6, expected, sizeof(expected));
+}
+
 #if defined(IPM_MEASURE_STATUS) || defined(IPM_TEST_QUERY_BUSY)
 #include "guest_timing.h"
 #endif
@@ -1239,7 +1248,7 @@ static void test_submit(void) {
 	const uint8_t retained[] = {0x83, 0, 3, 1};
 	const uint8_t status[] = {0x83, 0x82, 11, 1, 8, 0xf4};
 	request(IpmEa01Ack, 5, ack, sizeof(ack), retained, sizeof(retained));
-	request(IpmEa01Status, 6, status, sizeof(status), original_second, sizeof(original_second));
+	request_summary(6, status, original_second);
 	request(IpmEa01Submit, 7, second, sizeof(second), original_second, sizeof(original_second));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(67);
 	report("EA recovery: second result unresolved; both pages restored\n");
@@ -1321,7 +1330,7 @@ static void test_submit(void) {
 	request(IpmEa01Submit, 7, submit, sizeof(submit), exhausted, sizeof(exhausted));
 	submit[4] = 12;
 	request(IpmEa01Submit, 8, submit, sizeof(submit), denied, sizeof(denied));
-	request(IpmEa01Status, 9, status, sizeof(status), exhausted, sizeof(exhausted));
+	request_summary(9, status, exhausted);
 	if (window[0][0] || window[2][0]) finish(66);
 
 	request(IpmEa01ControlStop, 10, stop, sizeof(stop), stopped, sizeof(stopped));
@@ -1362,7 +1371,7 @@ static void test_submit(void) {
 	request(IpmEa01Submit, 1, submit, sizeof(submit), rejected, sizeof(rejected));
 	request(IpmEa01Submit, 2, submit, sizeof(submit), rejected, sizeof(rejected));
 #endif
-	request(IpmEa01Status, 3, status, sizeof(status), rejected, sizeof(rejected));
+	request_summary(3, status, rejected);
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
 	request(IpmEa01ControlStop, 4, stop, sizeof(stop), stopped, sizeof(stopped));
 #ifdef IPM_TEST_BUDGET_STOP
@@ -1381,7 +1390,7 @@ static void test_submit(void) {
 	const uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
 	const uint8_t retained[] = {0x83, 0, 3, 1};
 	request(IpmEa01Ack, 4, ack, sizeof(ack), retained, sizeof(retained));
-	request(IpmEa01Status, 5, status, sizeof(status), unknown, sizeof(unknown));
+	request_summary(5, status, unknown);
 	request(IpmEa01Submit, 6, submit, sizeof(submit), unknown, sizeof(unknown));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(6);
 	report("EA MAP: handoff unresolved after stop; private backing retained\n");
@@ -1394,7 +1403,7 @@ static void test_submit(void) {
 	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
 	request(IpmEa01Submit, 1, submit, sizeof(submit), original, sizeof(original));
 	request(IpmEa01Submit, 2, submit, sizeof(submit), original, sizeof(original));
-	request(IpmEa01Status, 3, status, sizeof(status), original, sizeof(original));
+	request_summary(3, status, original);
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
 #ifdef IPM_TEST_RECOVERY
 	if (call(Send, 18, 1) != InvalidArgument) finish(7);
@@ -1409,7 +1418,7 @@ static void test_submit(void) {
 	const uint8_t retry_status[] = {0x83, 0x82, 11, 1, submit[4], 0xf4};
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(8);
 	request(IpmEa01Submit, next, submit, sizeof(submit), failed, sizeof(failed));
-	request(IpmEa01Status, next + 1, retry_status, sizeof(retry_status), failed, sizeof(failed));
+	request_summary(next + 1, retry_status, failed);
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(9);
 	report("EA MAP: second publication closed; private backing retained\n");
 #else

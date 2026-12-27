@@ -198,6 +198,37 @@ static void delegated_query_deadline(void) {
 	}
 }
 
+static void delegated_query_status_only(void) {
+	struct document_read test = {0};
+	if (!bind_read(&test)) {
+		Assert(false);
+		return;
+	}
+
+	struct delegation_peer *agent = &test.doc.system;
+	ipm_delegation_status_t right = {
+		.scope = test.doc.grant.agent_scope,
+		.source = {agent->scope.config.owner, agent->scope.config.recipient},
+		.serial = 7, .epoch = 2, .not_before = 10, .expires_at = 30};
+	test.doc.grant.agent_status = &right;
+	Assert(read_document(&test) == UINT8_MAX);
+	Assert(test.sends == 1 && !test.response.spent);
+
+	/* 状態照会権限が失効したときは、まだ有効な委任へ切り替えない。 */
+	const uint8_t status[] = {0x83, 0x82, 15, 1, 7, 0xf5};
+	right.revoked = true;
+	Assert(deliver_document(agent, IpmEa01Status, status, sizeof(status)) == 0);
+
+	/* 委任が終了しても、独立した照会権限で確認できるのは状態だけ。 */
+	right.revoked = false;
+	test.doc.grant.revoked = true;
+	test.clock.sequence++;
+	test.clock.latest = 21;
+	Assert(deliver_document(agent, IpmEa01Status, status, sizeof(status)) == 1);
+	Assert(test.doc.grant.consumed && test.sends == 1 && !test.response.spent);
+	Assert(test.response.issued.deliveries == 1 && test.response.issued.bytes == 1);
+}
+
 static void delegated_query_status_deadline(void) {
 	const uint8_t status[] = {0x83, 0x82, 15, 1, 7, 0xf4};
 	for (unsigned i = 0; i < 2; i++) {

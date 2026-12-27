@@ -677,7 +677,8 @@ static void exercise_record(ipm_ea01_result_t expected, bool exhaust) {
 		Assert(reply[32] == expected.phase && reply[33] == expected.outcome && reply[34] == expected.reason);
 		const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
 		send_request(&scope, IpmEa01Status, 3, status, sizeof(status), reply);
-		Assert(reply[32] == expected.phase && reply[33] == expected.outcome && reply[34] == expected.reason);
+		Assert(reply[32] == expected.phase && reply[33] == expected.outcome && reply[34] == IpmEa01ReasonNone);
+		Assert(scope.config.records[0].result.reason == expected.reason);
 		Assert(test.issued == (unsigned)accepted && (test.policy.plan_size != 0) == accepted);
 		Assert(test.objects[4].value.capability.remaining == (uint64_t)!accepted);
 		return;

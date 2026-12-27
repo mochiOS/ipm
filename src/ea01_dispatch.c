@@ -415,12 +415,11 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 		ipm_time_limit_t *limit = scope->config.query->limit;
 		if (limit && (value->cancelled || !ipm_time_permits(limit)))
 			return no_result(reply, header.sequence);
-		return want_payload
-			? operation_reply(reply, header.sequence, requested_scope, record, NULL)
-			: minimal_status(reply, header.sequence, requested_scope, record);
 	}
 
-	/* STATUS の返却型は操作結果のみ。委任参照を返すのは DELEGATE に限る。 */
+	/* 本文を渡せなかった場合も、状態照会には詳細な理由や委任参照を含めない。 */
+	if (header.kind == IpmEa01Status)
+		return minimal_status(reply, header.sequence, requested_scope, record);
 	return operation_reply(reply, header.sequence, requested_scope, record, create ? grant : NULL);
 }
 

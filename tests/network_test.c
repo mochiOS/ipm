@@ -351,8 +351,9 @@ static void missing_receipt(struct fixture *test, const struct loopback *local) 
 	Assert(exchange(test, IpmEa01ControlStop, stop, sizeof(stop), reply));
 	Assert(test->control.closed && test->control.phase == IpmEa01ControlDraining);
 	Assert(exchange(test, IpmEa01Status, status, sizeof(status), reply) == 36);
-	Assert(reply[32] == IpmEa01IssuedUnknown && reply[34] == IpmEa01ReasonResultUnavailable);
+	Assert(reply[32] == IpmEa01IssuedUnknown && reply[34] == IpmEa01ReasonNone);
 	Assert(submit(test, 1, 1, 3, reply) == 36 && reply[32] == IpmEa01IssuedUnknown);
+	Assert(reply[34] == IpmEa01ReasonResultUnavailable);
 	Assert(submit(test, 2, 1, 3, reply) == 36 && reply[32] == IpmEa01NotIssued);
 	Assert(local->attempts == 1 && net->uncertain && net->packets == 1 && net->bytes == 3);
 }
