@@ -62,13 +62,12 @@ static bool read_mapping(ipm_cbor_span_t args, ipm_memory_mapping_t *mapping) {
 	       ipm_cbor_finish(&reader) == IpmCborOk;
 }
 
-/* The boot profile reserves a read-only GPA window and an initialized claim.
- * Neither the resource identity nor the sharing decision comes from the caller. */
-static bool resolve_mapping(const ipm_memory_policy_t *policy, ipm_ea01_ref_t principal,
+/* 起動時に固定した読取り専用の窓だけを対象に、受信者と要求範囲を照合する。 */
+static bool resolve_mapping(ipm_memory_policy_t *policy, ipm_ea01_ref_t principal,
 			    ipm_memory_mapping_t *mapping) {
 	const ipm_memory_object_t *space = active(policy, mapping->space, IpmAddressSpace);
 	const ipm_memory_object_t *region = active(policy, mapping->region, IpmMemoryRegion);
-	if (space == NULL || region == NULL || !region->value.region.initialized ||
+	if (space == NULL || region == NULL ||
 	    !same_ref(principal, space->value.space.principal) ||
 	    !same_ref(principal, region->value.region.reader) ||
 	    mapping->rights != IpmMemoryRead ||
@@ -77,9 +76,9 @@ static bool resolve_mapping(const ipm_memory_policy_t *policy, ipm_ea01_ref_t pr
 		return false;
 
 	const ipm_memory_range_t claim = region->value.region.claim;
-	if (!ipm_memory_exclusive(policy, region) ||
-	    !contains(0, claim.length, mapping->offset, mapping->length) ||
-	    (claim.start | mapping->gpa | mapping->offset | mapping->length) % PageSize != 0)
+	if (!contains(0, claim.length, mapping->offset, mapping->length) ||
+	    (claim.start | mapping->gpa | mapping->offset | mapping->length) % PageSize != 0 ||
+	    !ipm_memory_check_window(policy, region))
 		return false;
 
 	mapping->extent = (ipm_memory_range_t){

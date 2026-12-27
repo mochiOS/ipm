@@ -148,6 +148,38 @@ static void changed_window_blocks_issue(void) {
 	ram[12287] = 1;
 	denied(&test);
 	ram[12287] = 0;
+	denied(&test);
+	Assert(test.policy.quarantined && !test.policy.registry.rule);
+}
+
+static void lost_initialization_stops_recovery(void) {
+	for (unsigned i = 0; i < 2; i++) {
+		struct fixture test;
+		setup(&test);
+		test.objects[4].value.capability.remaining = 2;
+		test.expected_remaining = 1;
+		ipm_memory_object_t original[7];
+		memcpy(original, test.objects, sizeof(original));
+		test.policy.registered = original;
+		test.policy.registered_count = 7;
+		test.policy.fallback = test.objects[4].ref;
+		Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+		Assert(ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+
+		/* 公開した先頭ページの外側も同じ固定枠に含む。 */
+		if (i) test.objects[1].value.region.initialized = false;
+		else ram[12287] = 1;
+		Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+		Assert(test.policy.quarantined && test.closes == 1 && !test.policy.gate_closed);
+		Assert(!test.policy.registry.rule && test.policy.plan_size);
+
+		ram[12287] = 0;
+		test.objects[1].value.region.initialized = true;
+		Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+		Assert(ipm_memory_confirm_quarantine(&test.policy));
+		Assert(test.policy.gate_closed && test.closes == 2);
+		Assert(test.issued == 1 && test.objects[4].value.capability.remaining == 1);
+	}
 }
 
 static void checks_types_generations_and_holders(void) {
@@ -1550,6 +1582,25 @@ static void check_sealed_row(struct fixture *test, const ipm_memory_row_t *issue
 	Assert(!memcmp(&batch->rows[0], issued, sizeof(*issued)));
 }
 
+static void changed_window_seals_partial_batch(void) {
+	struct fixture test;
+	ipm_memory_batch_t batch = {.limit = 3};
+	issue_first_row(&test, &batch);
+	test.policy.fallback = test.objects[4].ref;
+	ipm_memory_row_t issued;
+	memcpy(&issued, batch.rows, sizeof(issued));
+
+	ram[12287] = 1;
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	check_sealed_row(&test, &issued);
+	Assert(test.policy.quarantined && test.closes == 1);
+
+	ram[12287] = 0;
+	Assert(ipm_memory_confirm_quarantine(&test.policy));
+	check_sealed_row(&test, &issued);
+	Assert(test.closes == 2 && test.objects[4].value.capability.remaining == 2);
+}
+
 static void parent_cutoff_seals_before_close(void) {
 	struct fixture test;
 	ipm_memory_batch_t batch = {.limit = 3};
@@ -1603,6 +1654,7 @@ static void uncertain_mapping_seals_the_batch(void) {
 int main(void) {
 	RunTest(mapping_batch_refuses_overlap_before_debit);
 	RunTest(rejected_append_preserves_the_committed_plan);
+	RunTest(changed_window_seals_partial_batch);
 	RunTest(parent_cutoff_seals_before_close);
 	RunTest(quarantine_seals_before_close);
 	RunTest(uncertain_mapping_seals_the_batch);
@@ -1633,6 +1685,7 @@ int main(void) {
 	RunTest(stop_survives_exhaustion);
 	RunTest(mapping_replay_keeps_each_outcome);
 	RunTest(changed_window_blocks_issue);
+	RunTest(lost_initialization_stops_recovery);
 	RunTest(checks_types_generations_and_holders);
 	RunTest(checks_claim_and_lineage);
 	RunTest(binds_the_full_window_until_shutdown);

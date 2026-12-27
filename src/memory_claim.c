@@ -160,7 +160,7 @@ bool ipm_exclusive_range(const ipm_memory_policy_t *policy, const ipm_memory_obj
 	return true;
 }
 
-bool ipm_memory_exclusive(const ipm_memory_policy_t *policy, const ipm_memory_object_t *region) {
+bool ipm_memory_check_window(ipm_memory_policy_t *policy, const ipm_memory_object_t *region) {
 	ipm_physical_range_t selected;
 	if (!ipm_exclusive_range(policy, region, &selected)) return false;
 
@@ -179,6 +179,10 @@ bool ipm_memory_exclusive(const ipm_memory_policy_t *policy, const ipm_memory_ob
 	    slot->first != selected.start >> 12 || slot->last != (selected.end - 1) >> 12)
 		return false;
 
-	/* 初回登録後に内容が変わっていれば以前の確認を使わない。 */
-	return ipm_frame_zeroed(slot);
+	if (region->value.region.initialized && ipm_frame_zeroed(slot)) return true;
+
+	/* 確認済みの固定枠に変更を観測した。再びゼロを読んでも停止と再初期化の証拠にはならない。 */
+	policy->quarantined = true;
+	ipm_memory_confirm_quarantine(policy);
+	return false;
 }

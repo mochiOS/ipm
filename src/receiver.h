@@ -286,6 +286,10 @@ static bool read_recovery_stop(ipm_memory_policy_t *policy, ipm_memory_stop_t *s
 	return true;
 }
 
+#ifdef IPM_TEST_DIRTY_WINDOW
+static void test_window_write(uint8_t value);
+#endif
+
 static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool active) {
 	if (recovery_message(RecoveryDomain, size, subscribe, sizeof(subscribe))) {
 		recovery_subscribed = true;
@@ -334,6 +338,12 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool ac
 	call(Console, (uintptr_t)retired, sizeof(retired) - 1);
 #endif
 
+#ifdef IPM_TEST_DIRTY_WINDOW
+	test_window_write(1);
+	static const char dirty[] = "EA recovery: fixed window changed before review\n";
+	call(Console, (uintptr_t)dirty, sizeof(dirty) - 1);
+#endif
+
 	/* 再申請の認証と資源を再利用する権限は別々に検査する。 */
 	if (ipm_memory_reauthorize(policy, &recovery_mapping, recovery_authority)) {
 		retired_length = policy->plan_size;
@@ -346,6 +356,13 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool ac
 		call(Console, (uintptr_t)pending, sizeof(pending) - 1);
 		return;
 	}
+
+#ifdef IPM_TEST_DIRTY_WINDOW
+	/* 内容だけを戻しても失われた初期化の証明は戻らない。 */
+	test_window_write(0);
+	if (!policy->quarantined || ipm_memory_reauthorize(policy, &recovery_mapping, recovery_authority))
+		finish(115);
+#endif
 
 	static const char message[] = "EA recovery: request verified; access denied; mapping remains blocked\n";
 	call(Console, (uintptr_t)message, sizeof(message) - 1);
@@ -980,9 +997,16 @@ static ipm_memory_capability_t serve(
 	if (!parent->time_restricted || parent->closing || parent->remaining != 1 ||
 	    parent->mask != UINT64_MAX || objects[5].version != 3) finish(53);
 #endif
-#if defined(IPM_TEST_CHANGED_STOP) || defined(IPM_TEST_MOVED_BACKING) || defined(IPM_TEST_RETIRED_SPACE)
+#if defined(IPM_TEST_CHANGED_STOP) || defined(IPM_TEST_MOVED_BACKING) || \
+    defined(IPM_TEST_RETIRED_SPACE) || defined(IPM_TEST_DIRTY_WINDOW)
 	if (!recovery_notified || recovery_pending || policy.permit != &permit || retired_length ||
 	    !policy.plan_size || objects[5].value.capability.remaining != 1) finish(93);
+#endif
+#ifdef IPM_TEST_DIRTY_WINDOW
+	if (!policy.quarantined || !policy.gate_closed || policy.registry.rule ||
+	    registration.changed || !ipm_frame_zeroed(policy.allocation)) finish(116);
+	static const char isolated[] = "EA recovery: zeroed window remained quarantined with spare authority\n";
+	call(Console, (uintptr_t)isolated, sizeof(isolated) - 1);
 #endif
 #ifdef IPM_TEST_RETIRED_SPACE
 	if (!policy.quarantined || !policy.gate_closed || policy.registry.rule ||

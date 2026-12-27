@@ -17,6 +17,12 @@
 
 static volatile uint8_t window[WindowSize] __attribute__((section(".ea_mapping"), used));
 
+#ifdef IPM_TEST_DIRTY_WINDOW
+static void test_window_write(uint8_t value) {
+	window[sizeof(window) - 1] = value;
+}
+#endif
+
 static bool measure(const uint8_t *bytes, size_t length, uint8_t digest[32]) {
 	if (length == 0 || length > StatusFrameLimit) return false;
 	memcpy(page, bytes, length);

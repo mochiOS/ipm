@@ -34,6 +34,6 @@ bool ipm_memory_aliases(ipm_observation_t *view, uint64_t source, uint64_t targe
 bool ipm_exclusive_range(const ipm_memory_policy_t *policy, const ipm_memory_object_t *region,
 			 ipm_physical_range_t *selected);
 
-bool ipm_memory_exclusive(const ipm_memory_policy_t *policy, const ipm_memory_object_t *region);
+bool ipm_memory_check_window(ipm_memory_policy_t *policy, const ipm_memory_object_t *region);
 
 #endif

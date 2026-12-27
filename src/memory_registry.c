@@ -31,7 +31,7 @@ static bool matches_contract(const ipm_memory_object_t *object, const ipm_memory
 	case IpmMemoryRegion:
 		return same_ref(object->value.region.reader, base->value.region.reader) &&
 		       same_range(object->value.region.claim, base->value.region.claim) &&
-		       (!object->value.region.initialized || base->value.region.initialized);
+		       object->value.region.initialized == base->value.region.initialized;
 	case IpmCapability:
 		return same_ref(cap->holder, grant->holder) && same_ref(cap->target, grant->target) &&
 		       same_ref(cap->parent, grant->parent) && same_range(cap->range, grant->range) &&
