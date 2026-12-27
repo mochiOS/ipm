@@ -1,0 +1,167 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "directory_internal.h"
+#include "clock_page.h"
+#include "ea01.h"
+#include "ea01_ref.h"
+
+static bool close_directory(void *context, ipm_ea01_ref_t target) {
+	ipm_directory_t *directory = context;
+	if (!same_ref(directory->slot->policy.directory, target)) return false;
+	directory->closed = true;
+	return true;
+}
+
+static ipm_ea01_control_phase_t stop_status(void *context, ipm_ea01_ref_t target) {
+	const ipm_directory_t *directory = context;
+	if (!directory->closed || !same_ref(directory->slot->policy.directory, target)) return IpmEa01ControlBlocked;
+	return IpmEa01ControlStopped;
+}
+
+/* 通常の操作では登録時の一行だけを照合する。 */
+bool ipm_directory_registered(const ipm_directory_t *directory) {
+	const ipm_directory_slot_t *slot = directory->slot;
+	const ipm_ea01_scope_config_t *receiver = &directory->scope.config;
+	if (!slot || !slot->count || slot->directory != directory || directory->count > slot->capacity)
+		return false;
+	if (receiver->query || receiver->delegation || receiver->disclosure) return false;
+
+	return same_ref(slot->scope, receiver->scope) && same_ref(slot->owner, receiver->owner) &&
+	       same_ref(slot->recipient, receiver->recipient) && receiver->context == directory &&
+	       receiver->issue == ipm_directory_issue && receiver->controls.context == directory &&
+	       receiver->controls.close == close_directory && receiver->controls.observe == stop_status &&
+	       slot->records == receiver->records && slot->count == receiver->count &&
+	       slot->envelopes == receiver->envelopes && slot->bytes == receiver->envelope_capacity &&
+	       directory->scope.envelope_stride == slot->bytes / slot->count &&
+	       receiver->controls.count == 1 && slot->stop == receiver->controls.records &&
+	       same_ref(slot->control, slot->stop->id) && same_ref(slot->policy.directory, slot->stop->target) &&
+	       same_ref(slot->stopper, slot->stop->stopper) && same_ref(slot->observer, slot->stop->observer);
+}
+
+struct region {
+	const void *start;
+	size_t bytes;
+};
+
+/* 末尾を含む区間で検査する。UINT64_MAX も最後のファイル番号として使用できる。 */
+static bool separate(uint64_t a, size_t length, uint64_t b, size_t other) {
+	return a < b ? length <= b - a : other <= a - b;
+}
+
+enum { RegionCount = 6 };
+
+static void regions(const ipm_directory_slot_t *slot, struct region out[RegionCount]) {
+	out[0] = (struct region){slot->directory, sizeof(*slot->directory)};
+	out[1] = (struct region){slot->entries, slot->capacity * sizeof(*slot->entries)};
+	out[2] = (struct region){slot->records, slot->count * sizeof(*slot->records)};
+	out[3] = (struct region){slot->envelopes, slot->bytes};
+	out[4] = (struct region){slot->stop, sizeof(*slot->stop)};
+	/* 時刻ページは共有できるが、読み取り履歴と失効状態は親ごとに分ける。 */
+	out[5] = (struct region){slot->policy.limit, slot->policy.limit ? sizeof(*slot->policy.limit) : 0};
+}
+
+static bool disjoint(struct region region, const struct region *others, size_t count) {
+	const uintptr_t start = (uintptr_t)region.start;
+	if (!region.bytes) return !start;
+	if (!start || region.bytes - 1 > UINTPTR_MAX - start) return false;
+	for (size_t i = 0; i < count; ++i) {
+		if (!others[i].bytes) continue;
+		if (!separate(start, region.bytes, (uintptr_t)others[i].start, others[i].bytes)) return false;
+	}
+	return true;
+}
+
+static bool independent(const ipm_directory_slot_t *saved, const ipm_directory_slot_t *slot,
+			const struct region *incoming) {
+	if (saved->policy.directory.id == slot->policy.directory.id || saved->scope.id == slot->scope.id ||
+	    saved->control.id == slot->control.id ||
+	    !separate(saved->policy.first_file, saved->capacity, slot->policy.first_file, slot->capacity))
+		return false;
+
+	struct region reserved[RegionCount];
+	regions(saved, reserved);
+	for (size_t i = 0; i < RegionCount; ++i) {
+		if (!disjoint(incoming[i], reserved, RegionCount)) return false;
+	}
+	return true;
+}
+
+/* 受付の初期化は台帳を消去するため、領域の競合は初期化前にすべて調べる。 */
+static bool available(const ipm_directory_catalog_t *catalog, const ipm_directory_slot_t *slot) {
+	if (catalog->capacity > SIZE_MAX / sizeof(*catalog->slots)) return false;
+	const struct region table[] = {
+		{catalog, sizeof(*catalog)}, {catalog->slots, catalog->capacity * sizeof(*catalog->slots)}};
+	if (!disjoint(table[1], table, 1)) return false;
+
+	struct region incoming[RegionCount];
+	regions(slot, incoming);
+	for (size_t i = 0; i < RegionCount; ++i) {
+		if (!disjoint(incoming[i], incoming, i) || !disjoint(incoming[i], table, 2)) return false;
+	}
+	for (size_t i = 0; i < catalog->count; ++i) {
+		if (!independent(&catalog->slots[i], slot, incoming)) return false;
+	}
+	return true;
+}
+
+bool ipm_directory_bind(ipm_directory_catalog_t *catalog, ipm_directory_t *directory,
+			const ipm_directory_policy_t *policy, ipm_directory_entry_t *entries,
+			size_t capacity, const ipm_ea01_scope_config_t *receiver) {
+	if (!catalog || !catalog->slots || catalog->count >= catalog->capacity ||
+	    !directory || directory->slot || directory->count || directory->version || directory->closed ||
+	    !policy || !valid_ref(policy->directory) ||
+	    !policy->authorize || !policy->can_unlink || !entries || !capacity || !policy->first_file ||
+	    capacity - 1 > UINT64_MAX - policy->first_file || !receiver || receiver->query ||
+	    receiver->delegation || !receiver->records || !receiver->count || !receiver->envelopes ||
+	    receiver->envelope_capacity < receiver->count ||
+	    receiver->controls.count != 1 || !receiver->controls.records || receiver->controls.records->closed ||
+	    capacity > SIZE_MAX / sizeof(*entries) || receiver->count > SIZE_MAX / sizeof(*receiver->records) ||
+	    !same_ref(receiver->controls.records->target, policy->directory))
+		return false;
+
+	const ipm_directory_slot_t slot = {
+		.directory = directory, .policy = *policy, .scope = receiver->scope,
+		.owner = receiver->owner, .recipient = receiver->recipient,
+		.stopper = receiver->controls.records->stopper, .observer = receiver->controls.records->observer,
+		.control = receiver->controls.records->id, .stop = receiver->controls.records,
+		.capacity = capacity, .entries = entries,
+		.records = receiver->records, .count = receiver->count,
+		.envelopes = receiver->envelopes, .bytes = receiver->envelope_capacity};
+	if (!available(catalog, &slot)) return false;
+
+	ipm_ea01_scope_config_t config = *receiver;
+	config.issue = ipm_directory_issue;
+	config.context = directory;
+	config.controls.close = close_directory;
+	config.controls.observe = stop_status;
+	config.controls.context = directory;
+	if (!ipm_ea01_bind(&directory->scope, &config)) return false;
+
+	directory->slot = &catalog->slots[catalog->count];
+	catalog->slots[catalog->count++] = slot;
+	return true;
+}
+
+size_t ipm_directory_receive(const ipm_directory_catalog_t *catalog, ipm_ea01_source_t source,
+			     const uint8_t *frame, size_t size, uint8_t *reply, size_t capacity) {
+	ipm_frame_header_t header;
+	ipm_ea01_ref_t ref;
+	if (!catalog || !catalog->slots || catalog->count > catalog->capacity ||
+	    !request_reference(frame, size, &header, &ref))
+		return 0;
+
+	/* 停止は親、停止状態の照会は制御番号、それ以外は受付番号で選択する。 */
+	for (size_t i = 0; i < catalog->count; ++i) {
+		const ipm_directory_slot_t *slot = &catalog->slots[i];
+		ipm_ea01_ref_t target = slot->scope;
+		if (header.kind == IpmEa01ControlStop) target = slot->policy.directory;
+		if (header.kind == IpmEa01ControlStatus) target = slot->control;
+		if (!same_ref(target, ref)) continue;
+		if (slot->directory->slot != slot || !ipm_directory_registered(slot->directory)) return 0;
+		return ipm_ea01_receive(&slot->directory->scope, source, frame, size, reply, capacity);
+	}
+	return 0;
+}

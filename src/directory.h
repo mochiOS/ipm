@@ -36,17 +36,39 @@ typedef struct ipm_directory_policy {
 } ipm_directory_policy_t;
 
 typedef struct ipm_directory {
-	ipm_directory_policy_t policy;
+	const struct ipm_directory_slot *slot;
 	ipm_ea01_scope_t scope;
-	ipm_directory_entry_t *entries;
-	size_t count, capacity;
+	size_t count;
 	uint64_t version;
 	bool closed;
 } ipm_directory_t;
 
-/* 一つの親に一つの受付を割り当てる。ファイル番号の範囲は登録元が排他的に予約する。
- * 名前を外してもファイルと割当は消去しない。起動中は使用済みの番号を再利用しない。 */
-bool ipm_directory_bind(ipm_directory_t *directory, const ipm_directory_policy_t *policy,
-			ipm_directory_entry_t *entries, size_t capacity, const ipm_ea01_scope_config_t *receiver);
+/* 登録時の予約。停止や名前の削除では番号も受付台帳も再利用しない。 */
+typedef struct ipm_directory_slot {
+	ipm_directory_t *directory;
+	ipm_directory_policy_t policy;
+	ipm_ea01_ref_t scope, owner, recipient;
+	ipm_ea01_ref_t control, stopper, observer;
+	size_t capacity;
+	ipm_directory_entry_t *entries;
+	ipm_ea01_record_t *records;
+	size_t count;
+	uint8_t *envelopes;
+	size_t bytes;
+	ipm_ea01_control_record_t *stop;
+} ipm_directory_slot_t;
+
+typedef struct ipm_directory_catalog {
+	ipm_directory_slot_t *slots;
+	size_t count, capacity;
+} ipm_directory_catalog_t;
+
+/* 同一管理領域の親を一つの表に登録する。表と各受付の領域は IPM が保持する。 */
+bool ipm_directory_bind(ipm_directory_catalog_t *catalog, ipm_directory_t *directory,
+			const ipm_directory_policy_t *policy, ipm_directory_entry_t *entries,
+			size_t capacity, const ipm_ea01_scope_config_t *receiver);
+
+size_t ipm_directory_receive(const ipm_directory_catalog_t *catalog, ipm_ea01_source_t source,
+			     const uint8_t *frame, size_t size, uint8_t *reply, size_t capacity);
 
 #endif

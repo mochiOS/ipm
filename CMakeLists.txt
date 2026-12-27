@@ -28,6 +28,7 @@ set(IPM_CORE_SOURCES
         src/memory_registry.c
         src/transition.c
         src/directory.c
+        src/directory_catalog.c
         src/storage.c
         src/data_volume.c
         src/display.c

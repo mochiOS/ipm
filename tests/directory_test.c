@@ -12,6 +12,11 @@
 #include <string.h>
 
 struct fixture {
+	ipm_directory_slot_t slots[2];
+	ipm_directory_catalog_t catalog;
+	ipm_directory_catalog_t *table;
+	uint8_t parent, scope;
+	ipm_time_limit_t *limit;
 	ipm_directory_t directory;
 	ipm_directory_entry_t entries[8];
 	ipm_ea01_control_record_t control;
@@ -27,15 +32,15 @@ static bool authorize(void *context, const ipm_ea01_submit_t *request, ipm_direc
 	struct fixture *test = context;
 	test->calls++;
 	if (test->stop) {
-		const uint8_t stop[] = {0x81, 0x82, 3, 1};
+		const uint8_t stop[] = {0x81, 0x82, test->parent, 1};
 		uint8_t frame[IpmFrameHeaderSize + sizeof(stop)], reply[IpmEa01ReplyCapacity];
 		const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
 		ipm_write_frame_header(frame, '0', IpmEa01ControlStop, sizeof(stop), ++test->sequence);
 		memcpy(frame + IpmFrameHeaderSize, stop, sizeof(stop));
-		Assert(ipm_ea01_receive(&test->directory.scope, source, frame, sizeof(frame), reply, sizeof(reply)));
+		Assert(ipm_directory_receive(test->table, source, frame, sizeof(frame), reply, sizeof(reply)));
 		Assert(test->control.closed && test->control.phase == IpmEa01ControlStopped);
 	}
-	if (parent.id != 3 || parent.generation != 1 || request->authority.generation != 1) return false;
+	if (parent.id != test->parent || parent.generation != 1 || request->authority.generation != 1) return false;
 	if (entry->owner.id != request->principal.id || entry->owner.generation != request->principal.generation)
 		return false;
 	if (action == IpmFileCreate) return request->authority.id == 8;
@@ -48,19 +53,38 @@ static bool can_unlink(void *context, ipm_ea01_ref_t file) {
 	return !test->dependent && file.generation == test->generation;
 }
 
-static bool bind_directory(struct fixture *test, uint64_t first, size_t count) {
-	const ipm_directory_policy_t policy = {.directory = {3, 1}, .first_file = first,
-		.authorize = authorize, .can_unlink = can_unlink, .context = test};
-	const ipm_ea01_scope_config_t receiver = {
-		.scope = {11, 1}, .owner = {1, 1}, .recipient = {17, 1},
+static ipm_ea01_scope_config_t receiver_for(struct fixture *test) {
+	return (ipm_ea01_scope_config_t){
+		.scope = {test->scope, 1}, .owner = {1, 1}, .recipient = {17, 1},
 		.records = test->records, .count = 16, .envelopes = test->envelopes,
 		.envelope_capacity = sizeof(test->envelopes), .controls = {.records = &test->control, .count = 1}};
-	return ipm_directory_bind(&test->directory, &policy, test->entries, count, &receiver);
+}
+
+static bool bind_with(struct fixture *test, uint64_t first, size_t count, ipm_directory_entry_t *entries,
+		      ipm_ea01_scope_config_t receiver) {
+	const ipm_directory_policy_t policy = {.directory = test->control.target, .first_file = first,
+		.authorize = authorize, .can_unlink = can_unlink, .context = test, .limit = test->limit};
+	return ipm_directory_bind(test->table, &test->directory, &policy, entries, count, &receiver);
+}
+
+static bool bind_directory(struct fixture *test, uint64_t first, size_t count) {
+	return bind_with(test, first, count, test->entries, receiver_for(test));
 }
 
 static void prepare(struct fixture *test) {
 	*test = (struct fixture){.control = {
-		.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}}, .generation = 1};
+		.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}}, .generation = 1, .scope = 11, .parent = 3};
+	test->catalog = (ipm_directory_catalog_t){.slots = test->slots, .capacity = 2};
+	test->table = &test->catalog;
+}
+
+static void prepare_neighbor(struct fixture *owner, struct fixture *neighbor) {
+	prepare(neighbor);
+	neighbor->table = owner->table;
+	neighbor->parent = 4;
+	neighbor->scope = 13;
+	neighbor->control.target.id = neighbor->parent;
+	neighbor->control.id.id = 14;
 }
 
 enum { InvalidFrame = 254, NoRecord = 255 };
@@ -70,9 +94,9 @@ static unsigned submit(struct fixture *test, uint8_t serial, uint8_t authority, 
 	const char *operation = owner ? "::ea::core::file_create" : "::ea::core::file_unlink";
 	uint8_t frame[IpmFrameHeaderSize + 320], reply[IpmEa01ReplyCapacity];
 	uint8_t *body = frame + IpmFrameHeaderSize;
-	const uint8_t head[] = {0x8a, 0x82, 11, 1, serial, 0, (uint8_t)(0x60 + strlen(operation))};
+	const uint8_t head[] = {0x8a, 0x82, test->scope, 1, serial, 0, (uint8_t)(0x60 + strlen(operation))};
 	const uint8_t args[] = {1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 17, 1,
-				owner ? 0x83 : 0x82, 0x82, 3, parent_generation};
+				owner ? 0x83 : 0x82, 0x82, test->parent, parent_generation};
 	Assert(serial < 24 && length <= 256 && strlen(operation) < 24);
 	memcpy(body, head, sizeof(head));
 	memcpy(body + sizeof(head), operation, strlen(operation));
@@ -92,7 +116,7 @@ static unsigned submit(struct fixture *test, uint8_t serial, uint8_t authority, 
 
 	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)at, ++test->sequence);
 	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
-	const size_t size = ipm_ea01_receive(&test->directory.scope, source, frame, IpmFrameHeaderSize + at,
+	const size_t size = ipm_directory_receive(test->table, source, frame, IpmFrameHeaderSize + at,
 					     reply, sizeof(reply));
 	if (!size) return InvalidFrame;
 	const uint8_t *result = reply + IpmFrameHeaderSize;
@@ -203,15 +227,177 @@ static void last_version_cannot_wrap(void) {
 static void expired_unlink_keeps_the_name(void) {
 	struct fixture test;
 	prepare(&test);
+	ipm_clock_page_t page = {
+		.version = IpmClockVersion, .epoch = 2, .sequence = 1,
+		.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
+	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
+	test.limit = &limit;
 	Assert(bind_directory(&test, 20, 1));
 	Assert(!submit(&test, 1, 8, 1, "x", 1, 1));
-	ipm_time_limit_t limit = {.closed = true};
-	test.directory.policy.limit = &limit;
+	page.sequence++;
+	page.latest = 20;
 	Assert(submit(&test, 2, 9, 1, "x", 1, 0) == IpmEa01ReasonDenied);
 	Assert(test.entries[0].linked && test.directory.version == 1);
 }
 
+static void parents_have_separate_names_and_receipts(void) {
+	struct fixture a, b;
+	prepare(&a);
+	prepare_neighbor(&a, &b);
+	Assert(bind_directory(&a, 22, 2));
+	Assert(bind_directory(&b, 20, 2));
+	Assert(!submit(&a, 1, 8, 1, "x", 1, 1));
+	Assert(!submit(&b, 1, 8, 1, "x", 1, 1));
+	Assert(a.entries[0].file.id == 22 && b.entries[0].file.id == 20);
+	Assert(!submit(&a, 2, 9, 1, "x", 1, 0));
+	Assert(!a.entries[0].linked && b.entries[0].linked);
+
+	b.stop = true;
+	Assert(submit(&b, 2, 9, 1, "x", 1, 0) == IpmEa01ReasonDenied);
+	Assert(b.control.closed && !a.control.closed && b.entries[0].linked);
+	Assert(!submit(&a, 3, 8, 1, "x", 1, 1));
+	Assert(a.entries[1].file.id == 23 && a.entries[1].file.generation == 3);
+	Assert(!submit(&b, 1, 8, 1, "x", 1, 1));
+	Assert(b.calls == 2 && b.directory.count == 1);
+}
+
+static unsigned control_request(struct fixture *test, uint16_t kind, uint8_t id, uint8_t generation,
+				ipm_ea01_source_t source) {
+	const uint8_t body[] = {0x81, 0x82, id, generation};
+	uint8_t frame[IpmFrameHeaderSize + sizeof(body)], reply[IpmEa01ReplyCapacity];
+	ipm_write_frame_header(frame, '0', kind, sizeof(body), ++test->sequence);
+	memcpy(frame + IpmFrameHeaderSize, body, sizeof(body));
+	const size_t size = ipm_directory_receive(test->table, source, frame, sizeof(frame), reply, sizeof(reply));
+	if (!size) return InvalidFrame;
+	if (size == IpmFrameHeaderSize + 4) return NoRecord;
+	Assert(size == IpmFrameHeaderSize + 8 && reply[IpmFrameHeaderSize + 2] == 2);
+	return reply[IpmFrameHeaderSize + 5];
+}
+
+static void control_routes_by_kind_and_generation(void) {
+	struct fixture a, b;
+	prepare(&a);
+	prepare_neighbor(&a, &b);
+	/* a の受付番号と b の停止確認番号を同じ値にする。 */
+	b.control.id.id = a.scope;
+	Assert(bind_directory(&a, 20, 2));
+	Assert(bind_directory(&b, 22, 2));
+	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
+	const ipm_ea01_source_t stale = {{1, 2}, {17, 1}};
+	Assert(control_request(&a, IpmEa01ControlStop, 4, 2, source) == InvalidFrame);
+	Assert(control_request(&a, IpmEa01ControlStop, 4, 1, stale) == NoRecord);
+	Assert(!a.control.closed && !b.control.closed);
+	Assert(control_request(&a, IpmEa01ControlStop, 4, 1, source) == 11);
+	Assert(!a.control.closed && b.control.closed);
+	Assert(control_request(&a, IpmEa01ControlStatus, 11, 1, stale) == NoRecord);
+	Assert(control_request(&a, IpmEa01ControlStatus, 11, 1, source) == 11);
+	Assert(!submit(&a, 1, 8, 1, "x", 1, 1));
+	Assert(submit(&b, 1, 8, 1, "x", 1, 1) == IpmEa01ReasonDenied);
+}
+
+static void reserved_numbers_survive_stop(void) {
+	struct fixture a, b;
+	prepare(&a);
+	prepare_neighbor(&a, &b);
+	Assert(bind_directory(&a, UINT64_MAX - 2, 3));
+	a.stop = true;
+	Assert(submit(&a, 1, 8, 1, "x", 1, 1) == IpmEa01ReasonDenied);
+	Assert(!bind_directory(&b, UINT64_MAX, 1));
+	Assert(!bind_directory(&b, UINT64_MAX - 3, 2));
+	Assert(!bind_directory(&b, UINT64_MAX - 4, 5));
+	Assert(a.catalog.count == 1 && !b.directory.slot);
+	Assert(bind_directory(&b, UINT64_MAX - 4, 2));
+	Assert(!submit(&b, 1, 8, 1, "x", 1, 1));
+}
+
+static void routing_ids_must_be_distinct(void) {
+	struct fixture a, b;
+	prepare(&a);
+	Assert(bind_directory(&a, 20, 2));
+	prepare_neighbor(&a, &b);
+	b.control.target = (ipm_ea01_ref_t){3, 2};
+	Assert(!bind_directory(&b, 22, 2));
+	prepare_neighbor(&a, &b);
+	b.scope = a.scope;
+	Assert(!bind_directory(&b, 22, 2));
+	prepare_neighbor(&a, &b);
+	b.control.id = a.control.id;
+	Assert(!bind_directory(&b, 22, 2));
+	Assert(a.catalog.count == 1 && !b.directory.slot);
+}
+
+static void overlapping_tables_preserve_receipts(void) {
+	struct fixture a, b;
+	prepare(&a);
+	prepare_neighbor(&a, &b);
+	Assert(bind_directory(&a, 20, 2));
+	Assert(!submit(&a, 1, 8, 1, "x", 1, 1));
+	Assert(!submit(&a, 2, 8, 1, "y", 1, 1));
+
+	ipm_ea01_scope_config_t config = receiver_for(&b);
+	config.records = &a.records[1];
+	config.count = 1;
+	Assert(!bind_with(&b, 22, 2, b.entries, config));
+	config = receiver_for(&b);
+	config.envelopes = a.envelopes + sizeof(a.envelopes) - 1;
+	config.envelope_capacity = 1;
+	config.count = 1;
+	Assert(!bind_with(&b, 22, 2, b.entries, config));
+	config = receiver_for(&b);
+	Assert(!bind_with(&b, 22, 2, &a.entries[1], config));
+	config.envelopes = (uint8_t *)b.entries;
+	config.envelope_capacity = sizeof(b.entries);
+	Assert(!bind_with(&b, 22, 2, b.entries, config));
+	Assert(a.catalog.count == 1 && !b.directory.slot);
+	Assert(!submit(&a, 2, 8, 1, "y", 1, 1));
+	Assert(a.calls == 2 && a.directory.version == 2);
+	Assert(bind_directory(&b, 22, 2));
+}
+
+static void clock_history_is_private(void) {
+	struct fixture a, b;
+	prepare(&a);
+	prepare_neighbor(&a, &b);
+	ipm_clock_page_t page = {
+		.version = IpmClockVersion, .epoch = 2, .sequence = 1,
+		.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
+	ipm_time_limit_t first = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
+	ipm_time_limit_t second = first;
+	a.limit = b.limit = &first;
+	Assert(bind_directory(&a, 20, 2));
+	Assert(!bind_directory(&b, 22, 2));
+	b.limit = &second;
+	Assert(bind_directory(&b, 22, 2));
+	Assert(!submit(&a, 1, 8, 1, "x", 1, 1));
+	Assert(!submit(&b, 1, 8, 1, "x", 1, 1));
+	Assert(!first.closed && !second.closed);
+}
+
+static void moved_reservation_is_rejected(void) {
+	struct fixture a, b;
+	prepare(&a);
+	prepare_neighbor(&a, &b);
+	Assert(bind_directory(&a, 20, 2));
+	Assert(bind_directory(&b, 22, 2));
+	a.directory.slot = b.directory.slot;
+	Assert(submit(&a, 1, 8, 1, "x", 1, 1) == InvalidFrame);
+	Assert(!a.calls && !a.directory.count);
+	a.directory.slot = &a.slots[0];
+	a.directory.scope.config.records = b.records;
+	Assert(submit(&a, 1, 8, 1, "x", 1, 1) == InvalidFrame);
+	Assert(!a.calls && !b.records[0].serial);
+	Assert(!submit(&b, 1, 8, 1, "x", 1, 1));
+	Assert(b.entries[0].file.id == 22);
+}
+
 int main(void) {
+	RunTest(parents_have_separate_names_and_receipts);
+	RunTest(control_routes_by_kind_and_generation);
+	RunTest(reserved_numbers_survive_stop);
+	RunTest(routing_ids_must_be_distinct);
+	RunTest(overlapping_tables_preserve_receipts);
+	RunTest(clock_history_is_private);
+	RunTest(moved_reservation_is_rejected);
 	RunTest(names_are_exact_bytes);
 	RunTest(invalid_names_never_reach_policy);
 	RunTest(unlink_preserves_the_file);
