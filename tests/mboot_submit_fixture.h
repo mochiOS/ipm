@@ -1492,6 +1492,9 @@ static void test_submit(void) {
 	((void (*)(void))(uintptr_t)&window[FirstPage][0])();
 	finish(8);
 #endif
+#ifdef IPM_TEST_ALIAS_CHANGE
+	report("EA MAP: shared page observed before alias update\n");
+#endif
 	request(IpmEa01Submit, 2, submit, sizeof(submit), done, sizeof(done));
 #ifdef IPM_TEST_ALIAS_CHANGE
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(90);

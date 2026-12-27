@@ -234,8 +234,19 @@ static bool close_mapping(void *context, ipm_ea01_ref_t target) {
 #ifdef IPM_TEST_CAPACITY
 	fill_control_slots(context);
 #endif
+#ifdef IPM_TEST_ALIAS_REQUEST_LOSS
+	/* 停止前に通信が途絶え、共有が残ったまま監視元が終了する場合。 */
+	static const char lost[] = "EA MAP: stop request lost\n";
+	call(Console, (uintptr_t)lost, sizeof(lost) - 1);
+	return false;
+#endif
 	const bool closed = close_gate(context, MappingRevoked);
-#ifdef IPM_TEST_ALIAS_CHANGE
+#ifdef IPM_TEST_ALIAS_REPLY_LOSS
+	if (!closed) finish(92);
+	static const char lost[] = "EA MAP: stop reply lost\n";
+	call(Console, (uintptr_t)lost, sizeof(lost) - 1);
+	return false;
+#elif defined(IPM_TEST_ALIAS_CHANGE)
 	/* mBoot で停止が成立した後の最初の完了通知だけを破棄する。 */
 	static bool dropped;
 	if (closed && !dropped) {
