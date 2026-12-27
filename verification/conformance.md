@@ -142,7 +142,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T39–T40 | 変換の無効化、他主体からのアクセス | 部分（range、revoke、service）。Intel EPT は未確認 |
 | T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。実機での遅延 DMA は未確認 |
 | T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限および IPM 応答途絶での停止を確認（system-window-timeout-test、system-window-stall-test）。AMD-Vi の設定やコード除外の不一致による更新拒否はホスト試験。実時刻の上界は未証明 |
-| T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。書き込み中の両隣の領域は封印・読み戻しが可能。対応変更時は同じ表の封印を保持し、遅延完了後も公開しない。実機の電源断と通常起動でのファイル操作は未検証 |
+| T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。書き込み中の両隣の領域は封印・読み戻しが可能。対応変更時は同じ表の封印を保持し、遅延完了後も公開しない。保護起動では Data の同期成功後の再起動と同期失敗時の隔離を確認。実機の電源断と通常起動でのファイル単位の封印は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
 | T45 | 旧別名の停止 | 部分（frame_access_test、modules-alias-change）。CPU 停止後も DMA と仲介書込みを別々に追跡。停止証拠が不足する7通りで再割当を拒否。固定枠の確保前と権限発行前に別名を照合。range で CPU 停止後の DMA・仲介予約、DMA 停止後の仲介予約、全停止後の残存1バイトを順に拒否。停止報告は試験用で実機未確認 |
 | T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。handoff-loss-replay で応答喪失から共有解除と次回起動の旧番号拒否まで、handoff-proof-loss で解除確認喪失時の停止を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。system-data-replay-test で前回の Data 読み取り承認を転送前に拒否。system-window-replay-test で別起動の機器更新を拒否。system-exec-replay-test で初期プロセスと追加サービスの旧承認を拒否。system-code-test でコード規則の取得と承認に異なる起動番号を指定して拒否を確認。isolated-nvme-release-test で停止対象の照会と隔離確認の起動番号違い、未照会の確認を拒否。再起動をまたぐ全要求の拒否は未確認 |
@@ -2211,6 +2211,26 @@ mBoot は System の私有ページから指定された矩形を転送する。
 Linux の通知は権限の根拠には使わない。QMP は試験用で、起動に必要な権限を持たない。
 この段階では最初のクライアントの描画は確認しない。
 
+### Data の同期と同期失敗
+
+開発用アカウント付きの初期イメージと表示 VM を使用する。試験用 Data のコピーに限り
+`/var/config/account/settings.conf` のモードを 0664 にして旧設定を再現する。
+通常の user.service はこの設定を置換し、書き込み後に sync_all を呼ぶ。
+両試験とも QEMU の Data には cache=writeback,werror=report を指定する。
+
+- `make system-data-flush-test` は書き込み完了と user.service の実行許可後、
+  secure-ui の実行許可前に IPM が同期完了を確認したことを調べる。同じコピーを
+  続けて起動し、各回でログイン画面、設定内容（自動ログイン無効、利用者名は空）、
+  モード 0644、ext4 の整合性とアクセス時刻の更新を確認する。
+- `make system-data-flush-failure-test` は QEMU の blkdebug で flush_to_disk に
+  入出力エラーを返す。読み書きの成功後、表示共有の解除、両機器の DMA 遮断と再利用禁止、
+  同期完了の拒否、操作 4 の保留、表示と Data の隔離を確認する。
+  同期成功や secure-ui の実行許可があれば失敗とする。先行する書き込みがあるため、
+  媒体の内容が変わらないことは要求しない。
+
+ログで確認できるのは媒体単位の同期である。IPM にファイル名は渡らないため、
+ファイル版の確定や封印、物理媒体の電源断後の復元は検査しない。
+
 ### 認証画面とデスクトップ
 
 同じ環境変数で、開発用アカウント付きの初期 System イメージ
@@ -2504,6 +2524,8 @@ EA_EVIDENCE_DIR=output/evidence make system-window-replay-test
 EA_EVIDENCE_DIR=output/evidence make system-data-replay-test
 EA_EVIDENCE_DIR=output/evidence make system-data-readonly-test
 EA_EVIDENCE_DIR=output/evidence make system-peer-failure-test
+EA_EVIDENCE_DIR=output/evidence make system-data-flush-test
+EA_EVIDENCE_DIR=output/evidence make system-data-flush-failure-test
 EA_EVIDENCE_DIR=output/evidence make system-window-event-test
 EA_EVIDENCE_DIR=output/evidence make system-window-idle-test
 EA_EVIDENCE_DIR=output/evidence make system-window-timeout-test
