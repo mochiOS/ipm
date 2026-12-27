@@ -108,6 +108,22 @@ static void review_time(uint8_t *request, uint64_t ms) {
 	for (size_t i = 0; i < 8; ++i) request[8 + i] = (uint8_t)(ms >> (8 * i));
 }
 
+/* 新しい申請と実測が一致しても、初回の契約から変わった条件では更新しない。 */
+static void changed_window(uint8_t *request, size_t offset, const ipm_device_lease_t *display,
+			   size_t bytes) {
+	const size_t span = IpmDeviceWindowBytes;
+	ipm_device_review_t last = {.serial = 1, .elapsed_ms = 5000};
+
+	for (size_t i = 0; i < span; ++i) {
+		request[offset + i] ^= 1;
+		request[offset + span + i] ^= 1;
+		Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
+		Assert(last.serial == 1 && last.elapsed_ms == 5000);
+		request[offset + i] ^= 1;
+		request[offset + span + i] ^= 1;
+	}
+}
+
 static void review(void) {
 	/* 表示・入力ともに 20,000 ms で失効する。 */
 	uint8_t request[256] = {
@@ -184,6 +200,15 @@ static void review(void) {
 	}
 
 	review_time(request, 14999);
+	changed_window(request, 16, display, bytes);
+	changed_window(request, 16 + 2 * span, display, bytes);
+
+	/* 両機器の申請と実測で同時に 1 ms 延長しても、署名済みの期限を維持する。 */
+	for (size_t i = 0; i < 4; ++i) request[24 + i * span]++;
+	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+	Assert(last.serial == 1 && last.elapsed_ms == 5000);
+	for (size_t i = 0; i < 4; ++i) request[24 + i * span]--;
+
 	for (size_t i = 16; i < sizeof(request); ++i) {
 		request[i] ^= 1;
 		Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
