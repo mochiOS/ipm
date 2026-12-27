@@ -119,6 +119,13 @@ static bool consistent(ipm_observation_t *view, const ipm_fact_t *fact) {
 		return fact->ref.id >= LogicalFirst && fact->ref.id <= LogicalLast &&
 		       fact->ref.generation == 1 && !fact->exhausted &&
 		       !fact->links[0].id && !fact->links[1].id && !fact->links[2].id;
+	/* 退役で利用を止めても、空間の破棄が完了するまで所有者の論理情報を保持する。 */
+	if (fact->kind == IpmAddressSpace && fact->state == IpmRetiring) {
+		const ipm_fact_t *owner = ipm_observe(view, fact->links[0]);
+		return owner && owner->kind == IpmPrincipal &&
+		       (owner->state == IpmActive || owner->state == IpmRetiring);
+	}
+
 	if (fact->state != IpmActive || fact->kind == IpmPrincipal) return true;
 	if (!active_target(ipm_observe(view, fact->links[0]), IpmPrincipal)) return false;
 	if (fact->kind != IpmCapability) return true;

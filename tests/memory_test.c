@@ -559,6 +559,66 @@ static void cutoff_survives_lost_reply_and_retirement(void) {
 	Assert(test.closes == 3);
 }
 
+/* アドレス空間の破棄が完了するまで、停止中の所有者の世代も保持する。 */
+static void retiring_space_holds_owner(void) {
+	ipm_memory_object_t objects[] = {
+		{.ref = {1, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
+		{.ref = {3, 1}, .version = 1, .type = IpmAddressSpace, .state = IpmRetiring,
+		 .value.space = {{1, 1}, 0x32000, 4096}}};
+	ipm_memory_policy_t policy = {.objects = objects, .count = 2};
+	Assert(ipm_memory_certify(&policy));
+	Assert(policy.registry.dependencies[1] == 3);
+
+	objects[0].state = IpmRetiring;
+	Assert(ipm_memory_certify(&policy));
+	Assert(policy.registry.dependencies[1] == 3);
+	objects[0].state = IpmDestroyed;
+	Assert(!ipm_memory_certify(&policy));
+	Assert(!policy.registry.rule && !policy.registry.count);
+
+	objects[0].state = IpmActive;
+	objects[0].ref.generation++;
+	Assert(!ipm_memory_certify(&policy));
+	objects[0].ref.generation--;
+	objects[0].type = IpmMemoryRegion;
+	objects[0].state = IpmRetiring;
+	Assert(!ipm_memory_certify(&policy));
+
+	objects[0].type = IpmPrincipal;
+	objects[1].state = IpmDestroyed;
+	Assert(ipm_memory_certify(&policy));
+	Assert(policy.registry.dependencies[1] == 2);
+	objects[0].state = IpmDestroyed;
+	Assert(ipm_memory_certify(&policy));
+}
+
+static void premature_owner_collection_closes_gate(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_object_t original[7];
+	memcpy(original, test.objects, sizeof(original));
+	test.policy.registered = original;
+	test.policy.registered_count = 7;
+	test.policy.fallback = test.objects[4].ref;
+	Assert(ipm_memory_certify(&test.policy));
+
+	/* 全利用を停止しても、空間3から所有者1への保持は残る。 */
+	for (size_t i = 0; i < test.policy.count; i++) test.objects[i].state = IpmRetiring;
+	denied(&test);
+	Assert(!test.policy.quarantined && test.policy.registry.dependencies[2] == 5);
+
+	test.objects[0].state = IpmDestroyed;
+	Assert(!ipm_memory_certify(&test.policy));
+	Assert(test.policy.quarantined && !test.policy.registry.rule);
+	Assert(test.closes == 1 && !test.policy.gate_closed);
+
+	/* 早期回収の後で登録時の状態に戻っても、新規発行は再開しない。 */
+	memcpy(test.objects, original, sizeof(original));
+	Assert(ipm_memory_confirm_quarantine(&test.policy));
+	Assert(test.closes == 2 && test.policy.gate_closed);
+	denied(&test);
+}
+
 static void registry_tracks_live_relations(void) {
 	struct fixture test;
 	setup(&test);
@@ -1509,6 +1569,8 @@ int main(void) {
 	RunTest(pending_cutoff_survives_reordering_before_recovery);
 	RunTest(exhausted_version_still_allows_cutoff);
 	RunTest(cutoff_survives_lost_reply_and_retirement);
+	RunTest(retiring_space_holds_owner);
+	RunTest(premature_owner_collection_closes_gate);
 	RunTest(registry_tracks_live_relations);
 	RunTest(parent_range_cannot_reopen_a_child);
 	RunTest(child_can_use_the_surviving_intersection);
