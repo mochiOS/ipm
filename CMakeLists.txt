@@ -280,6 +280,16 @@ endif()
 
 set(IPM_TEST_FILE_SECTOR "" CACHE STRING "First sector of the disposable Data test file")
 set(IPM_TEST_OBSERVED_SECTOR "" CACHE STRING "Extent observed on the Data copy before boot")
+set(IPM_TEST_OBSERVED_NAME "" CACHE STRING "Root entry observed on the disposable Data copy")
+set(IPM_TEST_OBSERVED_LINKS "" CACHE STRING "Link count of the observed Data entry")
+if (NOT IPM_TEST_OBSERVED_NAME STREQUAL "" OR NOT IPM_TEST_OBSERVED_LINKS STREQUAL "")
+    if (IPM_TEST_OBSERVED_SECTOR STREQUAL "" OR NOT IPM_TEST_OBSERVED_NAME MATCHES "^ipm-write-(test|old)$"
+        OR NOT IPM_TEST_OBSERVED_LINKS MATCHES "^[1-9][0-9]?[0-9]?[0-9]?[0-9]?$")
+        message(FATAL_ERROR "Invalid observed Data entry")
+    endif ()
+    target_compile_definitions(ipm_domain PRIVATE IPM_TEST_OBSERVED_NAME="${IPM_TEST_OBSERVED_NAME}"
+        IPM_TEST_OBSERVED_LINKS=${IPM_TEST_OBSERVED_LINKS})
+endif ()
 if (NOT IPM_TEST_OBSERVED_SECTOR STREQUAL "")
     if (IPM_TEST_FILE_SECTOR STREQUAL "" OR NOT IPM_TEST_OBSERVED_SECTOR MATCHES "^[1-9][0-9]*$"
         OR IPM_TEST_OBSERVED_SECTOR GREATER_EQUAL 262144)

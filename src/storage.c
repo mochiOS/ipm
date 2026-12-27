@@ -425,6 +425,27 @@ static bool same_mapping(const ipm_storage_mapping_t *a, const ipm_storage_mappi
 	       same_ref(a->medium, b->medium) && a->first_block == b->first_block && a->blocks == b->blocks;
 }
 
+/* 同じセクターにある別名を元のファイルとして認めない。削除後も行は再利用されない。 */
+static bool same_entry(const ipm_storage_extent_t *extent, const ipm_storage_binding_t *observed) {
+	if (observed->links != 1 || !observed->name.data || !observed->name.len ||
+	    observed->name.len > IpmEntryNameMax || !same_ref(extent->owner, observed->owner))
+		return false;
+
+	const ipm_directory_t *parent = extent->directory;
+	const ipm_directory_entry_t *entry = ipm_directory_file(parent, extent->file, extent->owner);
+	return entry && entry->reservation == extent->storage &&
+	       same_ref(parent->slot->policy.directory, observed->parent) &&
+	       entry->length == observed->name.len && !memcmp(entry->name, observed->name.data, entry->length);
+}
+
+bool ipm_storage_observe_file(ipm_storage_registry_t *registry, size_t slot,
+			      const ipm_storage_binding_t *observed) {
+	if (!registry || !registry->entries || !registry->count) return false;
+	if (!observed || slot >= registry->count || !same_entry(&registry->entries[slot], observed))
+		return ipm_storage_observe_mapping(registry, slot, NULL);
+	return ipm_storage_observe_mapping(registry, slot, &observed->mapping);
+}
+
 /* 区画だけの通知では、既に観測したファイルの移動を取り消せない。 */
 bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
 				 const ipm_storage_backing_t *observed) {

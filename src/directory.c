@@ -74,7 +74,8 @@ ipm_directory_entry_t *ipm_directory_file(const ipm_directory_t *directory, ipm_
 	const uint64_t index = file.id - directory->slot->policy.first_file;
 	if (index >= __atomic_load_n(&directory->count, __ATOMIC_ACQUIRE)) return NULL;
 	ipm_directory_entry_t *entry = &directory->slot->entries[index];
-	return entry->linked && same_ref(entry->file, file) && same_ref(entry->owner, owner) ? entry : NULL;
+	return __atomic_load_n(&entry->linked, __ATOMIC_ACQUIRE) &&
+	       same_ref(entry->file, file) && same_ref(entry->owner, owner) ? entry : NULL;
 }
 
 static bool allowed(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
@@ -135,7 +136,7 @@ static ipm_ea01_result_t commit_unlink(ipm_directory_t *directory, const ipm_ea0
 	    !ipm_ea01_begin_handoff(&directory->scope) || !idle(directory, entry))
 		return denied;
 
-	entry->linked = false;
+	__atomic_store_n(&entry->linked, false, __ATOMIC_RELEASE);
 	directory->version++;
 	return success;
 }

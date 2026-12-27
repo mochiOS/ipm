@@ -137,7 +137,15 @@ static void observe_data_file(void) {
 		.backing = sample.file.backing, .file = sample.file.file, .medium = sample.file.medium,
 		.first_block = IPM_TEST_OBSERVED_SECTOR, .blocks = 1,
 	};
+#ifdef IPM_TEST_OBSERVED_NAME
+	static const uint8_t name[] = IPM_TEST_OBSERVED_NAME;
+	const ipm_storage_binding_t binding = {
+		.mapping = observed, .parent = {5, 1}, .owner = {1, 1},
+		.name = {name, sizeof(name) - 1}, .links = IPM_TEST_OBSERVED_LINKS};
+	ipm_storage_observe_file(&sample.registry, 0, &binding);
+#else
 	ipm_storage_observe_mapping(&sample.registry, 0, &observed);
+#endif
 #endif
 }
 

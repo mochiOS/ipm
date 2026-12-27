@@ -217,6 +217,39 @@ static void initial_directory(void) {
 	Assert(!test.file.calls);
 }
 
+static void changed_directory_entry(void) {
+	for (unsigned change = 0; change < 10; ++change) {
+		struct named_file test;
+		prepare_named(&test);
+		register_file(&test.file);
+		ipm_storage_t *file = &test.file.storage;
+		ipm_storage_registry_t *registry = &test.file.registry;
+		ipm_storage_binding_t observed = {
+			.mapping = {.backing = file->backing, .medium = file->medium, .file = file->file,
+				    .first_block = file->first_block, .blocks = file->blocks},
+			.parent = {5, 1}, .owner = {1, 1}, .name = {(const uint8_t *)"x", 1}, .links = 1};
+		Assert(ipm_storage_observe_file(registry, 0, &observed));
+		const ipm_storage_binding_t original = observed;
+		switch (change) {
+		case 0: observed.parent.generation++; break;
+		case 1: observed.owner.generation++; break;
+		case 2: observed.name.data = (const uint8_t *)"X"; break;
+		case 3: observed.name.len = SIZE_MAX; break;
+		case 4: observed.name.data = NULL; break;
+		case 5: observed.links++; break;
+		case 6: observed.links = 0; break;
+		case 7: observed.mapping.file.generation++; break;
+		case 8: observed.mapping.first_block++; break;
+		case 9: Assert(change_name(&test, 2, false) && change_name(&test, 3, true)); break;
+		}
+		Assert(!ipm_storage_observe_file(registry, 0, &observed));
+		Assert(registry->changed && file->closed && !test.file.calls);
+		Assert(!ipm_storage_observe_file(registry, 0, &original));
+		Assert(!ipm_storage_observe_mapping(registry, 0, &original.mapping));
+		Assert(registry->unknown == (change != 7 && change != 8));
+	}
+}
+
 static void read_published_extent(void) {
 	struct named_file test;
 	prepare_named(&test);
@@ -519,6 +552,7 @@ int main(void) {
 	RunTest(stop_during_initialization);
 	RunTest(incomplete_initialization_stays_private);
 	RunTest(initial_directory);
+	RunTest(changed_directory_entry);
 	RunTest(read_published_extent);
 	RunTest(initialize_before_publication);
 	return ipm_test_end();

@@ -97,6 +97,14 @@ typedef struct ipm_storage_mapping {
 	uint64_t first_block, blocks;
 } ipm_storage_mapping_t;
 
+/* 信頼された登録元が同じ時点に観測した名前と媒体上の位置。名前は呼出し中だけ参照する。 */
+typedef struct ipm_storage_binding {
+	ipm_storage_mapping_t mapping;
+	ipm_ea01_ref_t parent, owner;
+	ipm_cbor_span_t name;
+	uint64_t links;
+} ipm_storage_binding_t;
+
 typedef struct ipm_storage_registry {
 	const ipm_storage_extent_t *entries;
 	size_t count;
@@ -149,6 +157,8 @@ bool ipm_storage_register_initial(ipm_storage_registry_t *registry, ipm_storage_
 				  size_t count, struct ipm_directory *parent);
 
 /* 登録後は受付中でも対応変更を通知できる。対応不明は NULL で通知する。 */
+bool ipm_storage_observe_file(ipm_storage_registry_t *registry, size_t slot,
+			      const ipm_storage_binding_t *observed);
 bool ipm_storage_observe_mapping(ipm_storage_registry_t *registry, size_t slot,
 				 const ipm_storage_mapping_t *observed);
 bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
