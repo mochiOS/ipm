@@ -23,17 +23,22 @@ const ipm_boot_query_t *ipm_boot_lookup(const ipm_boot_rules_t *rules, const ipm
 }
 
 /* 委任対象は操作表の一項目に固定する。照会には状態変更の対象を割り当てない。 */
-bool ipm_boot_delegable(const ipm_logical_delegation_t *binding, const ipm_ea01_submit_t *request) {
-	if (!binding || !binding->store || !request || !request->delegated) return false;
+bool ipm_boot_delegation_valid(const ipm_logical_delegation_t *binding) {
+	if (!binding || !binding->rules || !binding->registry || !binding->store) return false;
 
-	const ipm_boot_query_t *entry = ipm_boot_lookup(binding->rules, request);
-	if (!entry || entry != binding->operation || entry->modes != BootDelegated ||
+	const ipm_boot_query_t *entry = binding->operation;
+	if (!entry || entry->modes != BootDelegated ||
 	    !ipm_same_projection(binding->registry, &binding->rules->initial)) return false;
 
-	if (binding->query) {
-		if (entry->effect || binding->targets) return false;
-	} else if (!entry->effect || !binding->targets || entry->writes != (1u << IpmLogical))
-		return false;
+	if (binding->query) return !entry->effect && !binding->targets;
+	return entry->effect && binding->targets && entry->writes == (1u << IpmLogical);
+}
+
+bool ipm_boot_delegable(const ipm_logical_delegation_t *binding, const ipm_ea01_submit_t *request) {
+	if (!binding || !request || !request->delegated) return false;
+
+	const ipm_boot_query_t *entry = ipm_boot_lookup(binding->rules, request);
+	if (entry != binding->operation || !ipm_boot_delegation_valid(binding)) return false;
 
 	ipm_boot_value_t args = {0};
 	return ipm_boot_arguments(binding->rules, entry, request, &args);

@@ -91,6 +91,7 @@ typedef struct ipm_logical_delegation {
 	uint64_t targets;
 } ipm_logical_delegation_t;
 
+bool ipm_boot_delegation_valid(const ipm_logical_delegation_t *binding);
 bool ipm_boot_delegable(const ipm_logical_delegation_t *binding, const ipm_ea01_submit_t *request);
 void ipm_boot_delegate_effect(struct ipm_delegation *grant, const ipm_ea01_submit_t *request,
 			      ipm_ea01_record_t *record);

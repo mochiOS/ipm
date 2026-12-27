@@ -3357,6 +3357,7 @@ int main(int argc, char **argv) {
 	if (!load(argv[10])) return 1;
 	RunTest(authenticated_mode);
 	RunTest(delegated_creation);
+	RunTest(delegated_registration);
 	RunTest(delegated_boot_epochs);
 	RunTest(stale_document_creation);
 	RunTest(denied_delegated_creation);

@@ -101,7 +101,29 @@ static void delegated_creation(void) {
 	const uint8_t ack[] = {0x82, 0x82, 15, 1, 7};
 	Assert(deliver_document(&doc.system, IpmEa01Ack, ack, sizeof(ack)) == 3);
 	Assert(deliver_document(&doc.system, IpmEa01Submit, delegate_submit, sizeof(delegate_submit)) == 0);
+	Assert(!bind_document(&doc, &rules, &initial, &time, 1));
 	Assert(doc.grant.consumed && doc.store.version == 1);
+}
+
+static void delegated_registration(void) {
+	const uint64_t epoch = 2;
+	ipm_clock_page_t clock = {
+		.version = IpmClockVersion, .epoch = 2, .sequence = 1, .boot_epoch = epoch};
+	struct delegated_document doc = {0};
+
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	Assert(!bind_document(&doc, &rules, &initial, &clock, 1));
+	const ipm_cbor_span_t add = rules.queries[0].name;
+	const ipm_cbor_span_t see = rules.queries[2].name;
+	Assert(!ipm_bind_delegated_effect(&doc, &rules, &initial, &clock, epoch, see, logical_bit(32)));
+	Assert(!ipm_bind_delegated_effect(&doc, &rules, &initial, &clock, epoch, add, 0));
+	const ipm_cbor_span_t missing = {(const uint8_t *)"unknown", 7};
+	Assert(!ipm_bind_delegated_effect(&doc, &rules, &initial, &clock, epoch, missing, logical_bit(32)));
+	Assert(!doc.boot_epoch && !doc.binding.operation);
+	Assert(ipm_bind_delegated_effect(&doc, &rules, &initial, &clock, epoch, add, logical_bit(33)));
+	Assert(doc.binding.targets == logical_bit(33));
+	Assert(!bind_document(&doc, &rules, &initial, &clock, epoch));
+	Assert(doc.binding.targets == logical_bit(33));
 }
 
 static void delegated_boot_epochs(void) {
