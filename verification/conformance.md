@@ -140,7 +140,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
 | T39–T40 | 変換の無効化、他主体からのアクセス | 部分（range、revoke、service）。Intel EPT は未確認 |
-| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。isolated-nvme-stop-test で機器の停止確認に失敗した場合の変換取り消しと終了を検査。isolated-nvme-pending-test で PCIe の未完了要求を模擬し、リセットを見送って隔離。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。system-pci-start-test で DMA 開始直前の異常を確認。保護起動の BAR 測定前と割り込み設定の前後にバスマスターの停止と PCIe の未完了要求の有無を検査する（probe_checks_quarantine_before_measuring_bars）。従来の PCI にはこの状態ビットがなく、PCIe でもこれだけでは遅延書き込みの停止を証明できない。実機での遅延 DMA は未確認 |
+| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。isolated-nvme-route-test で割り込み経路の無効化応答が欠けた場合の停止を確認。isolated-nvme-stop-test で機器の停止確認に失敗した場合の変換取り消しと終了を検査。isolated-nvme-pending-test で PCIe の未完了要求を模擬し、リセットを見送って隔離。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。system-pci-start-test で DMA 開始直前の異常を確認。保護起動の BAR 測定前と割り込み設定の前後にバスマスターの停止と PCIe の未完了要求の有無を検査する（probe_checks_quarantine_before_measuring_bars）。従来の PCI にはこの状態ビットがなく、PCIe でもこれだけでは遅延書き込みの停止を証明できない。実機での遅延 DMA は未確認 |
 | T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限および IPM 応答途絶での停止を確認（system-window-timeout-test、system-window-stall-test）。AMD-Vi の設定やコード除外の不一致による更新拒否はホスト試験。実時刻の上界は未証明 |
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。書き込み中の両隣の領域は封印・読み戻しが可能。対応変更時は同じ表の封印を保持し、遅延完了後も公開しない。保護起動では Data の同期成功後の再起動と同期失敗時の隔離を確認。実機の電源断と通常起動でのファイル単位の封印は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
@@ -2495,6 +2495,15 @@ VM 試験ではリセットの所要時間を制御していない。
 - `make isolated-nvme-test` と `make isolated-nvme-pair-test` は正常な隔離確認、
   `make isolated-nvme-timeout-test` と `make isolated-nvme-pair-failure-test` は
   利用期限切れとドライバー異常終了時の遮断・隔離確認を検査する。
+- `make isolated-nvme-route-test` は仮想 NVMe の割り込み経路を登録した後、
+  AMD-Vi の完了通知だけを試験用に無視する。mBoot が同じキューへの命令追加を
+  禁止し、変換 1 件の取り消しと無効化応答 0 件を記録して停止することを確認する。
+  ゲストへのキュー割り込み配送、機器の有効化、通常の解除と隔離完了は認めない。
+  実機の応答喪失や無効化後の残留アクセスは未検証。
+  ホスト試験では変換表の公開前と公開後の失敗を区別する。公開前に失敗した対象の
+  既存の設定は維持する。公開後の応答喪失では変換を閉じ、失敗を保持する。
+  複数ユニットの試験は公開済みの 2 台を模擬し、最初の解除がタイムアウトしても
+  2 台目の解除を試み、未登録の 3 台目の既存の設定は維持する。
 - `make isolated-nvme-stop-test` は仮想 NVMe を使用後、バスマスターの停止を
   確認できなかった場合を検査する。実機器への停止命令は変更せず、コマンドの
   読み戻し値だけを試験用に変更する。通常の解除に失敗した mBoot は全 VM を停止した
