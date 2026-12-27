@@ -4,6 +4,7 @@
  */
 
 #include "abi/frame.h"
+#include "abi/reply.h"
 #include "eap1_status.h"
 #include "wire_write.h"
 
@@ -388,6 +389,16 @@ static void reject_publication(ipm_eap1_status_session_t *session) {
 	session->refresh_required = true;
 }
 
+/* 別の通番の成功応答には、現在の要求の型を当てはめない。 */
+static bool read_reply_value(const ipm_eap1_status_session_t *session, uint64_t sequence,
+			     ipm_cbor_reader_t *reader, ipm_eap1_status_reply_t *reply) {
+	if (reply->status != IpmEap1Ok) return ipm_cbor_read_null(reader) == IpmCborOk;
+	if (sequence != session->pending_sequence) return ipm_cbor_skip_nested(reader, 1) == IpmCborOk;
+
+	/* 各要求の成功値は基本型と深さが固定された配列だけで構成する。 */
+	return read_success(session, reader, reply);
+}
+
 ipm_eap1_status_error_t ipm_eap1_status_accept(ipm_eap1_status_session_t *session,
 					    ipm_eap1_peer_t peer,
 					    const uint8_t *frame,
@@ -401,23 +412,20 @@ ipm_eap1_status_error_t ipm_eap1_status_accept(ipm_eap1_status_session_t *sessio
 	if (peer.generation != session->peer.generation) return IpmEap1StatusWrongGeneration;
 
 	ipm_frame_header_t header;
-	if (ipm_decode_frame(IpmFrameEap1Response, frame, size, &header) != IpmFrameOk ||
-	    header.kind != IpmEap1Reply)
+	if (ipm_decode_frame_header(frame, size, &header) != IpmFrameOk ||
+	    header.magic[2] != 'P' || header.kind != IpmEap1Reply || header.payload_len > IpmFrameMaxPayload)
+		return IpmEap1StatusInvalidReply;
+
+	ipm_cbor_reader_t reader = {.buf = frame + IpmFrameHeaderSize, .len = header.payload_len};
+	ipm_eap1_status_reply_t reply = {0};
+	if (!ipm_read_reply_prefix(&reader, &reply.status)) return IpmEap1StatusInvalidReply;
+	reply.value = (ipm_cbor_span_t){reader.buf + reader.offset, reader.len - reader.offset};
+	if (!read_reply_value(session, header.sequence, &reader, &reply) ||
+	    ipm_cbor_finish(&reader) != IpmCborOk)
 		return IpmEap1StatusInvalidReply;
 	if (header.sequence != session->pending_sequence) return IpmEap1StatusWrongSequence;
 
-	ipm_cbor_reader_t reader = {
-		.buf = frame + IpmFrameHeaderSize, .len = header.payload_len};
-	uint64_t field;
-	if (ipm_cbor_read_array(&reader, &field) != IpmCborOk ||
-	    ipm_cbor_read_uint(&reader, &field) != IpmCborOk)
-		return IpmEap1StatusInvalidReply;
-	ipm_eap1_status_reply_t reply = {
-		.status = (ipm_eap1_status_t)field,
-		.value = {reader.buf + reader.offset, reader.len - reader.offset}};
 	if (reply.status == IpmEap1Ok) {
-		if (!read_success(session, &reader, &reply) || ipm_cbor_finish(&reader) != IpmCborOk)
-			return IpmEap1StatusInvalidReply;
 		if (session->pending_kind == IpmEap1StateStatus || session->pending_kind == IpmEap1Publish) {
 			if (!consistent_state(session, &reply.state))
 				return IpmEap1StatusInvalidReply;

@@ -93,17 +93,116 @@ static ipm_eap1_status_error_t accept(ipm_eap1_status_session_t *session,
 	return ipm_eap1_status_accept(session, server, reply, IpmFrameHeaderSize + size, out);
 }
 
-static void reject_invalid_state(ipm_eap1_status_session_t *session, const uint8_t *state, size_t size) {
+/* 不正な応答は待機中の要求・公開記録・呼出側の出力を一切変更しない。 */
+static void reject_payload(ipm_eap1_status_session_t *session, const uint8_t *payload, size_t size) {
 	uint8_t before[sizeof(*session)];
 	memcpy(before, session, sizeof(before));
 	ipm_eap1_status_reply_t reply = {.status = IpmEap1Unknown};
+	uint8_t original[sizeof(reply)];
+	memcpy(original, &reply, sizeof(original));
+
+	Assert(accept(session, payload, size, &reply) == IpmEap1StatusInvalidReply);
+	Assert(!memcmp(original, &reply, sizeof(original)));
+	Assert(!memcmp(before, session, sizeof(before)));
+}
+
+static void reject_invalid_reply(ipm_eap1_status_session_t *session, const uint8_t *valid, size_t size) {
+	uint8_t payload[IpmEap1PublishFrameCapacity - IpmFrameHeaderSize];
 	for (unsigned form = 0; form < InvalidForms; form++) {
-		uint8_t payload[IpmEap1PublishFrameCapacity - IpmFrameHeaderSize];
-		const size_t n = invalid_array(payload, sizeof(payload), state, size, form);
-		Assert(accept(session, payload, n, &reply) == IpmEap1StatusInvalidReply);
-		Assert(reply.status == IpmEap1Unknown && !reply.value.data);
-		Assert(!memcmp(before, session, sizeof(before)));
+		const size_t n = invalid_array(payload, sizeof(payload), valid, size, form);
+		reject_payload(session, payload, n);
 	}
+
+	/* 正しい外枠で値だけを切り詰めた場合と、非最短の status も調べる。 */
+	for (size_t n = 0; n < size; n++) reject_payload(session, valid, n);
+	payload[0] = 0x82;
+	payload[1] = 0x18;
+	memcpy(payload + 2, valid + 1, size - 1);
+	reject_payload(session, payload, size + 1);
+
+	const uint8_t invalid[][3] = {
+		{0x82, 6, 0xf6}, {0x82, IpmEap1Denied, 0}, {0x82, IpmEap1Unknown, 0xf4}, {0x82, 0, 0x80},
+	};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+		reject_payload(session, invalid[i], sizeof(invalid[i]));
+	const uint8_t trailing[] = {0x82, IpmEap1Conflict, 0xf6, 0xf6};
+	reject_payload(session, trailing, sizeof(trailing));
+}
+
+static void test_reply_envelope(void) {
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply = {.status = IpmEap1Unknown};
+	uint8_t frame[IpmEap1StatusFrameCapacity];
+	size_t size;
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	Assert(ipm_eap1_status_begin(&session, &control, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+
+	const uint8_t result[] = {0x82, 0, 0x84, 0x82, 1, 1, 0x82, 2, 1, 5, 0};
+	reject_invalid_reply(&session, result, sizeof(result));
+	/* 別の通番では、形式不正と、値の型だけが現在の要求と違う場合を区別する。 */
+	const uint8_t other[] = {0x82, 0, 0xf6};
+	ipm_write_frame_header(frame, 'P', IpmEap1Reply, sizeof(other), 2);
+	memcpy(frame + IpmFrameHeaderSize, other, sizeof(other));
+	size = IpmFrameHeaderSize + sizeof(other);
+	Assert(ipm_eap1_status_accept(&session, server, frame, size, &reply) == IpmEap1StatusWrongSequence);
+	frame[size - 1] = 0xff;
+	Assert(ipm_eap1_status_accept(&session, server, frame, size, &reply) == IpmEap1StatusInvalidReply);
+
+	ipm_write_frame_header(frame, 'P', IpmEap1Reply, sizeof(result), 1);
+	memcpy(frame + IpmFrameHeaderSize, result, sizeof(result));
+	size = IpmFrameHeaderSize + sizeof(result);
+	const uint8_t invalid[][2] = {{2, '0'}, {8, IpmEap1Observation}, {10, 1}, {16, 0}};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		uint8_t *field = &frame[invalid[i][0]];
+		const uint8_t saved = *field;
+		*field = invalid[i][1];
+		Assert(ipm_eap1_status_accept(&session, server, frame, size, &reply) == IpmEap1StatusInvalidReply);
+		*field = saved;
+	}
+	Assert(session.pending_sequence == 1 && reply.status == IpmEap1Unknown);
+	Assert(ipm_eap1_status_accept(&session, server, frame, size, &reply) == IpmEap1StatusOk);
+}
+
+static void test_command_and_view_replies(void) {
+	const uint8_t plan[] = {0x88, 0x82, 1, 1, 1, 1, 0x61, 'c', 0x82, 2, 1, 0x80, 0xf6, 0x82, 3, 1};
+	const uint8_t execute[] = {0x86, 0x82, 1, 1, 1, 1, 0, 1, 1};
+	const uint8_t close[] = {0x84, 0x82, 3, 1, 0x82, 2, 1, 1, 0};
+	const struct {
+		ipm_eap1_kind_t kind;
+		ipm_cbor_span_t request;
+		uint8_t result;
+	} commands[] = {
+		{IpmEap1PlanRegister, {plan, sizeof(plan)}, 0},
+		{IpmEap1Execute, {execute, sizeof(execute)}, 2},
+		{IpmEap1CloseGate, {close, sizeof(close)}, 0xf6},
+	};
+
+	ipm_eap1_status_session_t session;
+	ipm_eap1_status_reply_t reply;
+	uint8_t frame[IpmEap1PublishFrameCapacity];
+	size_t size;
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+		Assert(ipm_eap1_command_begin(&session, commands[i].kind, commands[i].request,
+					      frame, sizeof(frame), &size) == IpmEap1StatusOk);
+		const uint8_t result[] = {0x82, 0, commands[i].result};
+		reject_invalid_reply(&session, result, sizeof(result));
+		Assert(accept(&session, result, sizeof(result), &reply) == IpmEap1StatusOk);
+		Assert(!session.pending_sequence && reply.value.len == 1 && *reply.value.data == commands[i].result);
+	}
+
+	Assert(ipm_eap1_view_acquire(&session, 5, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	const uint8_t view[] = {0x82, 0, 0x82, 5, 0x82, 3, 1};
+	reject_invalid_reply(&session, view, sizeof(view));
+	const uint8_t wide_ref[] = {0x82, 0, 0x82, 5, 0x98, 2, 3, 1};
+	reject_payload(&session, wide_ref, sizeof(wide_ref));
+	Assert(accept(&session, view, sizeof(view), &reply) == IpmEap1StatusOk);
+	Assert(reply.view.id == 3 && reply.view.generation == 1);
+
+	Assert(ipm_eap1_view_release(&session, reply.view, frame, sizeof(frame), &size) == IpmEap1StatusOk);
+	const uint8_t released[] = {0x82, 0, 0xf6};
+	reject_invalid_reply(&session, released, sizeof(released));
+	Assert(accept(&session, released, sizeof(released), &reply) == IpmEap1StatusOk);
 }
 
 static void test_operation_status_matches_query(void) {
@@ -123,6 +222,7 @@ static void test_operation_status_matches_query(void) {
 	       IpmEap1StatusOk);
 
 	uint8_t operation[] = {0x82, 0, 0x86, 0x82, 1, 1, 1, 5, 3, 0xf5, 0xf6};
+	reject_invalid_reply(&session, operation, sizeof(operation));
 	const uint8_t invalid[][2] = {{4, 2}, {5, 2}, {6, 2}, {7, 0}, {8, 6}, {9, 0xf4}, {10, 4}};
 	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
 		const size_t index = invalid[i][0];
@@ -213,7 +313,7 @@ static void test_recover_lost_publication(void) {
 	uint8_t state[81] = {0x82, 0, 0x88, 7, 2, 0x82, 8, 1, 0x58, 32, 0x47,
 			     [42] = 0x82, 9, 1, 0x58, 32, 0x54, [79] = 0xf4, 0xf4};
 	Assert(memcmp(frame + IpmFrameHeaderSize + 2, state + 5, 74) == 0);
-	reject_invalid_state(&session, state, sizeof(state));
+	reject_invalid_reply(&session, state, sizeof(state));
 	ipm_eap1_status_cancel(&session);
 	Assert(ipm_eap1_publish_begin(&session, 1, &descriptor, NULL, frame, sizeof(frame),
 				     &size) == IpmEap1StatusBusy);
@@ -223,7 +323,7 @@ static void test_recover_lost_publication(void) {
 	Assert(!reply.publication_confirmed && session.publication_unknown);
 
 	Assert(ipm_eap1_state_begin(&session, frame, sizeof(frame), &size) == IpmEap1StatusOk);
-	reject_invalid_state(&session, state, sizeof(state));
+	reject_invalid_reply(&session, state, sizeof(state));
 	state[3]++;
 	Assert(accept(&session, state, sizeof(state), &reply) == IpmEap1StatusInvalidReply);
 	state[3]--;
@@ -481,6 +581,7 @@ static void test_publication_reply_and_deadline(void) {
 	ipm_write_cbor_uint(result + 3, UINT64_MAX);
 	memcpy(result + 12, frame + IpmFrameHeaderSize + 10, sizeof(result) - 12);
 	ipm_eap1_status_reply_t reply;
+	reject_invalid_reply(&session, result, sizeof(result));
 	result[117] = 1;
 	Assert(accept(&session, result, sizeof(result), &reply) == IpmEap1StatusInvalidReply);
 	Assert(session.publication_unknown);
@@ -549,6 +650,8 @@ static void test_mapping_view(void) {
 int main(void) {
 	RunTest(test_mapping_view);
 	RunTest(test_status_round_trip);
+	RunTest(test_reply_envelope);
+	RunTest(test_command_and_view_replies);
 	RunTest(test_cancel_and_sequence_exhaustion);
 	RunTest(test_operation_status_matches_query);
 	RunTest(test_operation_confirmation);

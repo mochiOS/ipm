@@ -6,9 +6,8 @@
 #include "abi/frame.h"
 #include "cbor.h"
 #include "ea01.h"
-#include "eap1.h"
+#include "reply.h"
 
-#define IpmMaxEncodedValue 65536u
 #define IpmMaxNameLength 255u
 
 typedef int (*field_reader_t)(ipm_cbor_reader_t *);
@@ -262,10 +261,8 @@ static int read_eap1_response(uint16_t kind, ipm_cbor_reader_t *reader) {
 		return RECORD(reader, read_ref, read_uint, read_positive,
 			      read_uint, read_value);
 
-	uint64_t status;
-	return read_count(reader, 2) &&
-	       ipm_cbor_read_uint(reader, &status) == IpmCborOk &&
-	       status <= IpmEap1Unknown &&
+	ipm_eap1_status_t status;
+	return ipm_read_reply_prefix(reader, &status) &&
 	       (status == IpmEap1Ok ? read_value(reader) : read_null(reader));
 }
 
