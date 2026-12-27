@@ -79,6 +79,8 @@ typedef struct ipm_device_table {
 	uint64_t retired_at[IpmDeviceGroups];
 	unsigned high_water;
 	ipm_device_lease_t leases[IpmDeviceGroups];
+	/* 起動中は単一の Data 媒体の予約表と発行履歴を引き継ぐ。 */
+	struct ipm_data_volume *data_owner;
 } ipm_device_table_t;
 
 /* The registered contract is supplied by IPM policy. The observed contract

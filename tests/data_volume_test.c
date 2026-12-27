@@ -24,16 +24,22 @@ static const ipm_data_request_t write_last = {1, 24, 8, IpmDataWrite};
 static ipm_device_table_t table;
 static ipm_data_volume_t volume;
 
-static void setup(void) {
+static const ipm_device_lease_t *fresh_lease(void) {
 	table = (ipm_device_table_t){0};
-	volume = (ipm_data_volume_t){0};
-	const ipm_device_lease_t *lease = ipm_device_issue(&table, &contract, &contract, 1);
-	Assert(ipm_data_open(&volume, &policy, lease, 1));
+	return ipm_device_issue(&table, &contract, &contract, 1);
 }
 
-static void final_exchange(const ipm_data_policy_t *fixed, const ipm_device_lease_t *lease) {
+static void setup(void) {
+	volume = (ipm_data_volume_t){0};
+	const ipm_device_lease_t *lease = fresh_lease();
+	Assert(ipm_data_open(&volume, &policy, &table, lease, 1));
+}
+
+static void final_exchange(const ipm_data_policy_t *fixed, const uint8_t *inventory, size_t size) {
+	ipm_device_table_t separate = {0};
+	const ipm_device_lease_t *lease = ipm_device_bind_data(&separate, inventory, size);
 	ipm_data_volume_t last = {0};
-	Assert(ipm_data_open(&last, fixed, lease, 0));
+	Assert(ipm_data_open(&last, fixed, &separate, lease, 0));
 	uint8_t frame[IpmDataFrameSize] = {
 		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 24, [32] = 8, [36] = 2, [40] = 43,
 	};
@@ -45,8 +51,10 @@ static void final_exchange(const ipm_data_policy_t *fixed, const ipm_device_leas
 	Assert(!last.issued && !last.pending.serial && last.exchange == UINT64_MAX - 1);
 
 	/* 別の受付先では残り二件から申請し、最後の枠を本来の報告に残す。 */
+	separate = (ipm_device_table_t){0};
+	lease = ipm_device_bind_data(&separate, inventory, size);
 	ipm_data_volume_t pair = {0};
-	Assert(ipm_data_open(&pair, fixed, lease, 0));
+	Assert(ipm_data_open(&pair, fixed, &separate, lease, 0));
 	pair.exchange = UINT64_MAX - 2;
 	frame[48] = 0xfe;
 	Assert(ipm_data_dispatch(&pair, frame, sizeof(frame)));
@@ -80,7 +88,7 @@ static void inventory_and_frames(void) {
 	ipm_data_policy_t fixed = policy;
 	fixed.group.generation = 1;
 	volume = (ipm_data_volume_t){0};
-	Assert(ipm_data_open(&volume, &fixed, lease, 0));
+	Assert(ipm_data_open(&volume, &fixed, &table, lease, 0));
 
 	uint8_t frame[IpmDataFrameSize] = {
 		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 24, [32] = 8, [36] = 2, [40] = 42, [48] = 1,
@@ -111,10 +119,12 @@ static void inventory_and_frames(void) {
 
 	/* 再構築した受付先では、前回の先頭要求や完了報告を再利用できない。 */
 	volume = (ipm_data_volume_t){0};
+	table = (ipm_device_table_t){0};
+	lease = ipm_device_bind_data(&table, inventory, sizeof(inventory));
 	fixed.boot_epoch = 0;
-	Assert(!ipm_data_open(&volume, &fixed, lease, 0));
+	Assert(!ipm_data_open(&volume, &fixed, &table, lease, 0));
 	fixed.boot_epoch = 43;
-	Assert(ipm_data_open(&volume, &fixed, lease, 0));
+	Assert(ipm_data_open(&volume, &fixed, &table, lease, 0));
 	frame[1] = frame[4] = frame[48] = 1;
 	frame[2] = 0;
 	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
@@ -127,7 +137,7 @@ static void inventory_and_frames(void) {
 	Assert(volume.pending.serial == 1 && volume.exchange == 1);
 	frame[40] = 43;
 	Assert(ipm_data_dispatch(&volume, frame, sizeof(frame)));
-	final_exchange(&fixed, lease);
+	final_exchange(&fixed, inventory, sizeof(inventory));
 
 	/* 正しい送信元でも未定義の結果を失敗の証拠にはしない。 */
 	frame[1] = frame[4] = 1;
@@ -143,25 +153,25 @@ static void inventory_and_frames(void) {
 }
 
 static void policy_must_fit_medium(void) {
-	setup();
+	const ipm_device_lease_t *lease = fresh_lease();
 	ipm_data_volume_t range = {0};
 	ipm_data_policy_t limits = policy;
 	limits.first = 262144 - 8;
 	limits.sectors = 9;
-	Assert(!ipm_data_open(&range, &limits, volume.lease, 1));
+	Assert(!ipm_data_open(&range, &limits, &table, lease, 1));
 	limits.first = 262144;
 	limits.sectors = 1;
-	Assert(!ipm_data_open(&range, &limits, volume.lease, 1));
+	Assert(!ipm_data_open(&range, &limits, &table, lease, 1));
 	limits.first = UINT64_MAX;
-	Assert(!ipm_data_open(&range, &limits, volume.lease, 1));
+	Assert(!ipm_data_open(&range, &limits, &table, lease, 1));
 	limits.first = 1;
 	limits.sectors = UINT64_MAX;
-	Assert(!ipm_data_open(&range, &limits, volume.lease, 1));
+	Assert(!ipm_data_open(&range, &limits, &table, lease, 1));
 
 	/* 先頭がゼロでない区画でも最終セクターまでは使用できる。 */
 	limits.first = 262144 - 8;
 	limits.sectors = 8;
-	Assert(ipm_data_open(&range, &limits, volume.lease, 1));
+	Assert(ipm_data_open(&range, &limits, &table, lease, 1));
 	const ipm_data_request_t end = {1, limits.first, 8, IpmDataWrite};
 	Assert(ipm_data_issue(&range, policy.client, end, 2));
 	Assert(ipm_data_complete(&range, policy.adapter, end, true, 3));
@@ -177,10 +187,13 @@ static void extent_and_rights(void) {
 	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
 		Assert(!ipm_data_issue(&volume, policy.client, invalid[i], 2));
 
+	Assert(!volume.issued);
+	ipm_device_table_t separate = {0};
+	const ipm_device_lease_t *lease = ipm_device_issue(&separate, &contract, &contract, 1);
 	ipm_data_volume_t read_only = {0};
 	ipm_data_policy_t limits = policy;
 	limits.rights = IpmDataRead;
-	Assert(ipm_data_open(&read_only, &limits, volume.lease, 1));
+	Assert(ipm_data_open(&read_only, &limits, &separate, lease, 1));
 	Assert(!ipm_data_issue(&read_only, policy.client, write_last, 2));
 	Assert(ipm_data_issue(&read_only, policy.client, (ipm_data_request_t){1, 8, 1, IpmDataRead}, 2));
 	Assert(!volume.issued);
@@ -209,7 +222,7 @@ static void uncertain_result(void) {
 	Assert(!ipm_data_complete(&volume, policy.adapter, other, true, 3));
 	Assert(volume.stopped && volume.pending.serial == 1);
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 4));
-	Assert(!ipm_data_open(&volume, &policy, volume.lease, 4));
+	Assert(!ipm_data_open(&volume, &policy, &table, volume.lease, 4));
 	Assert(!volume.reported_failure && !volume.last_write);
 
 	setup();
@@ -269,8 +282,10 @@ static void unflushed_ranges(void) {
 	ipm_data_policy_t full = policy;
 	full.first = 0;
 	full.sectors = IpmDataSectors;
+	ipm_device_table_t separate = {0};
+	const ipm_device_lease_t *lease = ipm_device_issue(&separate, &contract, &contract, 1);
 	ipm_data_volume_t disk = {0};
-	Assert(ipm_data_open(&disk, &full, volume.lease, 1));
+	Assert(ipm_data_open(&disk, &full, &separate, lease, 1));
 
 	/* 隣接する語と上位表の境界、重複する書き込み、媒体末尾を別々に検査する。 */
 	write_range(&disk, 60, 8);
@@ -339,7 +354,7 @@ static void delayed_completion_after_regrouping(void) {
 	Assert(ipm_device_reissue(&table, &peer, &peer, &proof, 2));
 	proof.destination = contract;
 	const ipm_device_lease_t *lease = ipm_device_reissue(&table, &contract, &contract, &proof, 2);
-	Assert(ipm_data_open(&volume, &policy, lease, 2));
+	Assert(ipm_data_open(&volume, &policy, &table, lease, 2));
 	Assert(ipm_data_issue(&volume, policy.client, write_last, 3));
 
 	/* 機能2の遅延書き込みで機能0も失効する。通知順に関係なく元の要求を残す。 */

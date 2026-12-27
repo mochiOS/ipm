@@ -61,7 +61,7 @@ static bool bind_data(size_t size, uint64_t boot_epoch) {
 #ifdef IPM_TEST_FILE_SECTOR
 	if (!register_data_file(&policy)) return false;
 #endif
-	return ipm_data_open(&data_volume, &policy, lease, 0);
+	return ipm_data_open(&data_volume, &policy, &devices, lease, 0);
 }
 
 /* 起動処理は 1 回限り。どちらかの検査が失敗したら Ready を返さない。 */

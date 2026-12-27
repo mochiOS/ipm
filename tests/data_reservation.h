@@ -42,7 +42,7 @@ static void reserved_frames(void) {
 	ipm_data_volume_t disk = {0};
 	const ipm_data_policy_t policy = raw_policy(&file.registry);
 	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 
 	uint8_t frame[IpmDataFrameSize] = {
 		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 19, [32] = 2, [36] = 2, [40] = 42, [48] = 1,
@@ -80,7 +80,7 @@ static void reserved_partition_aliases(void) {
 	ipm_data_volume_t disk = {0};
 	ipm_data_policy_t policy = raw_policy(&first.registry);
 	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 
 	/* 64 セクター境界の反対側だけが予約済みでも、要求全体を拒否する。 */
 	reject_raw(&disk, 57, 8);
@@ -187,7 +187,7 @@ static void paired_file_transfer(void) {
 		policy.page = control_page;
 		policy.call = transfer_call;
 		const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-		Assert(ipm_data_open(&disk, &policy, lease, 0));
+		Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 		transfer_step = 0;
 		const ipm_ea01_result_t result = submit(&file, 1, 8, false, 512, 512);
 		const unsigned steps[] = {3, 1, 2, 3, 3, 3, 0};
@@ -204,6 +204,42 @@ static void paired_file_transfer(void) {
 	}
 }
 
+static void exclusive_data_owner(void) {
+	struct fixture first, second;
+	prepare(&first, 11, 3);
+	prepare(&second, 13, 5);
+	register_file(&first);
+	register_file(&second);
+
+	ipm_device_table_t table = {0};
+	ipm_data_volume_t disk = {0}, other = {0};
+	ipm_data_policy_t policy = raw_policy(&first.registry);
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+	Assert(lease);
+	const ipm_device_lease_t copy = *lease;
+	Assert(!ipm_data_open(&disk, &policy, &table, &copy, 0));
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
+
+	/* 登録表を替えたり省略したりしても、同じ媒体の受付を増やさない。 */
+	policy.files = &second.registry;
+	Assert(!ipm_data_open(&other, &policy, &table, lease, 0));
+	Assert(!second.registry.volume);
+	policy.files = NULL;
+	policy.space = (ipm_resource_ref_t){0};
+	Assert(!ipm_data_open(&other, &policy, &table, lease, 0));
+
+	other = disk;
+	const ipm_data_request_t read = {1, 0, 1, IpmDataRead};
+	Assert(!ipm_data_issue(&other, policy.client, read, 0));
+	ipm_data_stop(&other);
+	Assert(!first.registry.changed && ipm_data_issue(&disk, policy.client, read, 0));
+	Assert(ipm_data_complete(&disk, policy.adapter, read, true, 0));
+	ipm_data_stop(&disk);
+	other = (ipm_data_volume_t){0};
+	++policy.boot_epoch;
+	Assert(!ipm_data_open(&other, &policy, &table, lease, 0));
+}
+
 static void final_file_reports(void) {
 	struct fixture file;
 	prepare(&file, 11, 3);
@@ -212,9 +248,9 @@ static void final_file_reports(void) {
 	ipm_data_volume_t disk = {0};
 	const ipm_data_policy_t policy = raw_policy(&file.registry);
 	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 	ipm_data_volume_t duplicate = {0};
-	Assert(!ipm_data_open(&duplicate, &policy, lease, 0));
+	Assert(!ipm_data_open(&duplicate, &policy, &table, lease, 0));
 
 	disk.exchange = UINT64_MAX - 2;
 	disk.issued = UINT64_MAX - 2;
@@ -270,7 +306,7 @@ static void competing_file_writes(void) {
 	ipm_data_volume_t disk = {0};
 	const ipm_data_policy_t policy = raw_policy(&a.registry);
 	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 	pthread_barrier_t start;
 	pthread_t thread;
 	Assert(!pthread_barrier_init(&start, NULL, 2));
@@ -304,7 +340,7 @@ static void moved_file_during_transfer(void) {
 		ipm_data_volume_t disk = {0};
 		const ipm_data_policy_t policy = raw_policy(&file.registry);
 		const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-		Assert(ipm_data_open(&disk, &policy, lease, 0));
+		Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 		Assert(submit(&file, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
 		if (stage) Assert(ipm_data_complete(&disk, policy.adapter, disk.pending, true, 0));
 
@@ -330,7 +366,7 @@ static void failed_file_sync(void) {
 	ipm_data_volume_t disk = {0};
 	const ipm_data_policy_t policy = raw_policy(&file.registry);
 	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 	Assert(submit(&file, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
 	Assert(ipm_data_complete(&disk, policy.adapter, disk.pending, true, 0));
 	Assert(!complete(&file, 512, true) && disk.pending.operation == IpmDataFlush);
@@ -352,16 +388,16 @@ static void data_registration_and_stop(void) {
 	ipm_data_volume_t disk = {0};
 	ipm_data_policy_t policy = raw_policy(NULL);
 	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-	Assert(!ipm_data_open(&disk, &policy, lease, 0));
+	Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
 	policy.files = &file.registry;
 	policy.space.generation++;
-	Assert(!ipm_data_open(&disk, &policy, lease, 0));
+	Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
 	policy.space.generation--;
 	file.storage.adapter.generation++;
-	Assert(!ipm_data_open(&disk, &policy, lease, 0));
+	Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
 	file.storage.adapter.generation--;
 	Assert(!disk.lease && !disk.stopped);
-	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 
 	Assert(submit(&file, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
 	ipm_data_stop(&disk);
@@ -374,8 +410,10 @@ static void data_registration_and_stop(void) {
 	partition(&outside, IpmDataSectors - 21, 128);
 	register_file(&outside);
 	ipm_data_volume_t other = {0};
+	table = (ipm_device_table_t){0};
+	lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
 	policy.files = &outside.registry;
-	Assert(!ipm_data_open(&other, &policy, lease, 0));
+	Assert(!ipm_data_open(&other, &policy, &table, lease, 0));
 }
 
 #endif

@@ -396,7 +396,7 @@ static void attached_read(unsigned fault) {
 		.rights = fault == 4 ? IpmDataFlush : IpmDataRead,
 		.page = adapter.page, .call = fault == 5 ? NULL : read_call,
 	};
-	Assert(ipm_data_open(&volume, &policy, lease, 0));
+	Assert(ipm_data_open(&volume, &policy, &devices, lease, 0));
 	if (fault == 9) {
 		check_prefix(&test.file);
 		return;

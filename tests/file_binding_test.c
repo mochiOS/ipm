@@ -199,7 +199,7 @@ static void initialize_before_publication(void) {
 	ipm_data_volume_t disk = {0};
 	const ipm_data_policy_t policy = raw_policy(&request->registry);
 	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 	reject_raw(&disk, 19, 2);
 	Assert(!ipm_storage_visible(file, file->file, 0));
 	Assert(submit(request, 1, 8, false, 512, 512).phase == IpmEa01NotIssued);
@@ -425,7 +425,7 @@ static void initialize_temporary_file(void) {
 	ipm_data_volume_t volume = {0};
 	const ipm_data_policy_t policy = raw_policy(&test.file.registry);
 	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
-	Assert(ipm_data_open(&volume, &policy, lease, 0));
+	Assert(ipm_data_open(&volume, &policy, &table, lease, 0));
 	Assert(bind_request(&test.file, 1, 2, 20, 9).phase == IpmEa01InProgress);
 	finish_data_write(&volume, &test.file, test.fd);
 	Assert(complete(&test.file, 4096, true));
@@ -456,6 +456,7 @@ int main(void) {
 	RunTest(reserved_partition_aliases);
 	RunTest(data_registration_and_stop);
 	RunTest(paired_file_transfer);
+	RunTest(exclusive_data_owner);
 	RunTest(final_file_reports);
 	RunTest(moved_file_during_transfer);
 	RunTest(failed_file_sync);

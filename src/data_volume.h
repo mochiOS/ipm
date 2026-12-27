@@ -40,6 +40,7 @@ typedef struct ipm_data_writes {
 
 typedef struct ipm_data_volume {
 	ipm_data_policy_t policy;
+	const ipm_device_table_t *devices;
 	const ipm_device_lease_t *lease;
 	ipm_device_lease_t original;
 	uint64_t last_time, issued, exchange;
@@ -58,7 +59,7 @@ typedef struct ipm_data_volume {
 /* 媒体先頭から 64 セクター単位で未同期箇所を返す。最下位ビットが先頭。 */
 uint64_t ipm_data_unflushed_word(const ipm_data_volume_t *volume, size_t word);
 bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
-		   const ipm_device_lease_t *lease, uint64_t now);
+		   ipm_device_table_t *devices, const ipm_device_lease_t *lease, uint64_t now);
 bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
 		    ipm_data_request_t request, uint64_t now);
 bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,

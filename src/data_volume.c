@@ -76,9 +76,11 @@ static void reserve_file(ipm_data_volume_t *volume, const ipm_storage_extent_t *
 }
 
 bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
-		   const ipm_device_lease_t *lease, uint64_t now) {
+		   ipm_device_table_t *devices, const ipm_device_lease_t *lease, uint64_t now) {
 	const uint32_t allowed = IpmDataRead | IpmDataWrite | IpmDataFlush;
 	if (!volume || volume->lease || volume->stopped || !policy || !policy->boot_epoch || !lease ||
+	    !devices || devices->data_owner || !policy->group.id || policy->group.id > IpmDeviceGroups ||
+	    lease != &devices->leases[policy->group.id - 1] ||
 	    !same(lease->contract.profile, (ipm_resource_ref_t){IpmDataProfile, 1}) ||
 	    !policy->client.id || !policy->client.generation || policy->client.id == policy->adapter.id ||
 	    !policy->sectors || policy->first >= IpmDataSectors ||
@@ -92,6 +94,8 @@ bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 	if (!assigned(policy, &original, lease, now) || !valid_files(policy)) return false;
 	const ipm_data_policy_t fixed = *policy;
 	memset(volume, 0, sizeof(*volume));
+	devices->data_owner = volume;
+	volume->devices = devices;
 	volume->policy = fixed;
 	volume->original = original;
 	volume->lease = lease;
@@ -163,8 +167,13 @@ static bool accept_transfer(ipm_data_volume_t *volume, ipm_data_request_t reques
 }
 
 /* 通常の Data 通信は単一の受付担当。ファイルの受付先が加わる場合だけ排他する。 */
+static bool owner(const ipm_data_volume_t *volume) {
+	return volume && volume->devices && volume->devices->data_owner == volume;
+}
+
 static bool enter(ipm_data_volume_t *volume) {
-	return volume && (!volume->policy.files || !__atomic_test_and_set(&volume->busy, __ATOMIC_ACQUIRE));
+	if (!owner(volume)) return false;
+	return (!volume->policy.files || !__atomic_test_and_set(&volume->busy, __ATOMIC_ACQUIRE));
 }
 
 static void leave(ipm_data_volume_t *volume) {
@@ -220,7 +229,7 @@ bool ipm_data_begin_write(ipm_storage_t *file, const ipm_storage_ticket_t *ticke
 }
 
 void ipm_data_stop(ipm_data_volume_t *volume) {
-	if (!volume || __atomic_exchange_n(&volume->stopped, true, __ATOMIC_ACQ_REL)) return;
+	if (!owner(volume) || __atomic_exchange_n(&volume->stopped, true, __ATOMIC_ACQ_REL)) return;
 	if (volume->policy.files && !changed(&volume->policy))
 		ipm_storage_observe_backing(volume->policy.files, SIZE_MAX, NULL);
 }
