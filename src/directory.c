@@ -7,6 +7,7 @@
 #include "storage.h"
 #include "clock_page.h"
 #include "ea01_pending.h"
+#include "ea01_gate.h"
 #include "ea01_ref.h"
 
 #include <string.h>
@@ -76,11 +77,12 @@ static ipm_ea01_result_t create(ipm_directory_t *directory, const ipm_ea01_submi
 		.file = {directory->slot->policy.first_file + slot, directory->version + 1},
 		.owner = owner, .length = name.len, .linked = true};
 	memcpy(entry.name, name.data, name.len);
-	if (!allowed(directory, submit, IpmFileCreate, &entry) || directory->count != slot)
+	if (!allowed(directory, submit, IpmFileCreate, &entry) || directory->count != slot ||
+	    !ipm_ea01_begin_handoff(&directory->scope))
 		return denied;
 
 	directory->slot->entries[slot] = entry;
-	directory->count++;
+	__atomic_store_n(&directory->count, slot + 1, __ATOMIC_RELAXED);
 	directory->version++;
 	return success;
 }
@@ -99,7 +101,8 @@ static ipm_ea01_result_t unlink_entry(ipm_directory_t *directory, const ipm_ea01
 	if (!allowed(directory, submit, IpmFileUnlink, &target) || !entry->linked ||
 	    entry->reservation != target.reservation || !idle(entry) ||
 	    !same_ref(entry->file, target.file) || !same_ref(entry->owner, target.owner) ||
-	    entry->length != target.length || memcmp(entry->name, target.name, target.length))
+	    entry->length != target.length || memcmp(entry->name, target.name, target.length) ||
+	    !ipm_ea01_begin_handoff(&directory->scope))
 		return denied;
 
 	entry->linked = false;

@@ -11,6 +11,10 @@
 
 #include <string.h>
 
+#ifdef IPM_TEST_CONCURRENCY
+#include <pthread.h>
+#endif
+
 struct fixture {
 	ipm_directory_slot_t slots[2];
 	ipm_directory_catalog_t catalog;
@@ -25,7 +29,21 @@ struct fixture {
 	uint64_t sequence, generation;
 	bool dependent, stop, replace;
 	unsigned calls;
+#ifdef IPM_TEST_CONCURRENCY
+	pthread_barrier_t *pause;
+#endif
 };
+
+static void before_commit(struct fixture *test) {
+#ifdef IPM_TEST_CONCURRENCY
+	if (test->pause) {
+		pthread_barrier_wait(test->pause);
+		pthread_barrier_wait(test->pause);
+	}
+#else
+	(void)test;
+#endif
+}
 
 static bool authorize(void *context, const ipm_ea01_submit_t *request, ipm_directory_action_t action,
 		      ipm_ea01_ref_t parent, const ipm_directory_entry_t *entry) {
@@ -37,18 +55,22 @@ static bool authorize(void *context, const ipm_ea01_submit_t *request, ipm_direc
 		const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
 		ipm_write_frame_header(frame, '0', IpmEa01ControlStop, sizeof(stop), ++test->sequence);
 		memcpy(frame + IpmFrameHeaderSize, stop, sizeof(stop));
-		Assert(ipm_directory_receive(test->table, source, frame, sizeof(frame), reply, sizeof(reply)));
-		Assert(test->control.closed && test->control.phase == IpmEa01ControlStopped);
+		Assert(ipm_directory_receive(test->table, source, frame, sizeof(frame), reply, sizeof(reply)) == 28);
+		Assert(reply[25] == 1 && !test->control.closed);
 	}
 	if (parent.id != test->parent || parent.generation != 1 || request->authority.generation != 1) return false;
 	if (entry->owner.id != request->principal.id || entry->owner.generation != request->principal.generation)
 		return false;
-	if (action == IpmFileCreate) return request->authority.id == 8;
+	if (action == IpmFileCreate) {
+		before_commit(test);
+		return request->authority.id == 8;
+	}
 	return request->authority.id == 9 && entry->file.generation == test->generation;
 }
 
 static bool can_unlink(void *context, ipm_ea01_ref_t file) {
 	struct fixture *test = context;
+	before_commit(test);
 	if (test->replace) test->entries[0].file.generation++;
 	return !test->dependent && file.generation == test->generation;
 }
@@ -373,6 +395,15 @@ static void clock_history_is_private(void) {
 	Assert(!first.closed && !second.closed);
 }
 
+static void invalid_count_refuses_new_records(void) {
+	struct fixture test;
+	prepare(&test);
+	Assert(bind_directory(&test, 20, 1));
+	test.directory.count = 2;
+	Assert(submit(&test, 1, 8, 1, "x", 1, 1) == InvalidFrame);
+	Assert(!test.calls && !test.records[0].serial && !test.directory.version);
+}
+
 static void moved_reservation_is_rejected(void) {
 	struct fixture a, b;
 	prepare(&a);
@@ -390,13 +421,21 @@ static void moved_reservation_is_rejected(void) {
 	Assert(b.entries[0].file.id == 22);
 }
 
+#ifdef IPM_TEST_CONCURRENCY
+#include "directory_stop.h"
+#endif
+
 int main(void) {
+#ifdef IPM_TEST_CONCURRENCY
+	RunTest(stop_during_name_change);
+#endif
 	RunTest(parents_have_separate_names_and_receipts);
 	RunTest(control_routes_by_kind_and_generation);
 	RunTest(reserved_numbers_survive_stop);
 	RunTest(routing_ids_must_be_distinct);
 	RunTest(overlapping_tables_preserve_receipts);
 	RunTest(clock_history_is_private);
+	RunTest(invalid_count_refuses_new_records);
 	RunTest(moved_reservation_is_rejected);
 	RunTest(names_are_exact_bytes);
 	RunTest(invalid_names_never_reach_policy);

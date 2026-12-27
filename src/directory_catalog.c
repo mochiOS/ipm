@@ -21,12 +21,13 @@ static ipm_ea01_control_phase_t stop_status(void *context, ipm_ea01_ref_t target
 	return IpmEa01ControlStopped;
 }
 
-/* 通常の操作では登録時の一行だけを照合する。 */
+/* 停止要求の振り分け中も件数の上限を検査する。行そのものは受付側だけで参照する。 */
 bool ipm_directory_registered(const ipm_directory_t *directory) {
 	const ipm_directory_slot_t *slot = directory->slot;
 	const ipm_ea01_scope_config_t *receiver = &directory->scope.config;
-	if (!slot || !slot->count || slot->directory != directory || directory->count > slot->capacity)
+	if (!slot || !slot->count || slot->directory != directory || !directory->scope.ordered_stop)
 		return false;
+	if (__atomic_load_n(&directory->count, __ATOMIC_RELAXED) > slot->capacity) return false;
 	if (receiver->query || receiver->delegation || receiver->disclosure) return false;
 
 	return same_ref(slot->scope, receiver->scope) && same_ref(slot->owner, receiver->owner) &&
@@ -140,6 +141,7 @@ bool ipm_directory_bind(ipm_directory_catalog_t *catalog, ipm_directory_t *direc
 	config.controls.context = directory;
 	if (!ipm_ea01_bind(&directory->scope, &config)) return false;
 
+	directory->scope.ordered_stop = true;
 	directory->slot = &catalog->slots[catalog->count];
 	catalog->slots[catalog->count++] = slot;
 	return true;
