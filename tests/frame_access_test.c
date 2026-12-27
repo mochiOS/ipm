@@ -400,6 +400,36 @@ static void writer_stop_order(void) {
 		drain_writers(orders[i]);
 }
 
+static void closing_blocks_new_aliases(void) {
+	const ipm_frame_plan_t plans[] = {writes[0], writes[1], writes[2], code};
+	const ipm_frame_plan_t separate = {{2, 3}, 7, IpmCpuWrite, {{1, 1}, 8192, 4096}};
+
+	for (size_t i = 0; i < 4; i++) {
+		ipm_frame_table_t table = {0};
+		ipm_frame_ticket_t old, other, retry = {0};
+		Assert(ipm_frame_reserve(&table, &policy, &plans[i], 1, &old));
+		Assert(ipm_frame_close(&table, old));
+
+		/* 新しい世代でも、停止中の実ページを再使用しない。 */
+		ipm_frame_plan_t next = plans[i];
+		next.domain.generation++;
+		next.epoch++;
+		const ipm_frame_plan_t batch[] = {separate, next};
+		ipm_frame_ticket_t tickets[2] = {0};
+		Assert(!ipm_frame_reserve(&table, &policy, batch, 2, tickets));
+		Assert(!tickets[0].sequence && !tickets[1].sequence && table.sequence == 1);
+		Assert(ipm_frame_reserve(&table, &policy, &separate, 1, &other));
+
+		ipm_frame_stop_t stop = {old, plans[i].mode, i == 1 ? 1 : 2, 2, false, true, true};
+		Assert(!ipm_frame_release(&table, &stop));
+		Assert(!ipm_frame_reserve(&table, &policy, &next, 1, &retry));
+		stop.drained = true;
+		Assert(ipm_frame_release(&table, &stop));
+		Assert(ipm_frame_reserve(&table, &policy, &next, 1, &retry));
+		Assert(retry.sequence == 3 && !ipm_frame_release(&table, &stop));
+	}
+}
+
 static void execution_aliases_block_writes(void) {
 	ipm_frame_table_t table = {0};
 	ipm_frame_plan_t aliases[] = {code, writes[0]};
@@ -498,9 +528,10 @@ static void switches_only_complete_batches(void) {
 	ipm_frame_table_t table = {0};
 	ipm_frame_plan_t plans[] = {writes[0], writes[0]};
 	plans[1].range.start += 4096;
-	ipm_frame_ticket_t old[2], next[2] = {0}, dma;
+	ipm_frame_ticket_t old[2], next[2] = {0}, dma, writer;
 	Assert(ipm_frame_reserve(&table, &policy, plans, 2, old));
 	Assert(ipm_frame_reserve(&table, &policy, &writes[1], 1, &dma));
+	Assert(ipm_frame_reserve(&table, &policy, &writes[2], 1, &writer));
 
 	static const uint8_t original[4096] = {0x90};
 	static const uint8_t candidate[4096] = {0xcc};
@@ -527,9 +558,10 @@ static void switches_only_complete_batches(void) {
 	const ipm_frame_stop_t drained = {dma, IpmDmaWrite, 1, 2, true, true, true};
 	Assert(ipm_frame_release(&table, &drained));
 
-	/* 別ドメインからの1バイトの仲介書込みにも独立した停止証拠が必要。 */
-	ipm_frame_ticket_t writer;
-	Assert(ipm_frame_reserve(&table, &policy, &writes[2], 1, &writer));
+	/* 新規の仲介書込みは拒否し、停止前の1バイトには独立した停止証拠を要求する。 */
+	ipm_frame_ticket_t late = {0};
+	Assert(!ipm_frame_reserve(&table, &policy, &writes[2], 1, &late));
+	Assert(!late.sequence && table.sequence == 4);
 	Assert(!ipm_frame_switch(&table, &policy, plans, stops, pages, 2, next));
 	Assert(ipm_frame_close(&table, writer));
 	Assert(!ipm_frame_release(&table, &drained));
@@ -612,6 +644,7 @@ int main(void) {
 	RunTest(exhaustion_preserves_stop_path);
 	RunTest(requires_all_stops);
 	RunTest(writer_stop_order);
+	RunTest(closing_blocks_new_aliases);
 	RunTest(execution_aliases_block_writes);
 	RunTest(rejected_registration_keeps_tickets);
 	RunTest(registered_alias_blocks_fixed_slot);

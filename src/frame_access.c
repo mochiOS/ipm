@@ -36,6 +36,8 @@ static bool compatible(const ipm_frame_slot_t *slots, size_t count, const ipm_fr
 		const ipm_frame_slot_t *slot = &slots[i];
 		if (!slot->ticket.sequence || slot->last < next->first || next->last < slot->first)
 			continue;
+		/* 停止証拠が揃うまで、同じアクセス種別でも新しい別名を作らない。 */
+		if (slot->closing || next->closing) return false;
 		if (verifying(slot) || verifying(next)) return false;
 		if (slot->mode == IpmFixedRegion || next->mode == IpmFixedRegion) return false;
 		if ((slot->mode == IpmCpuExecute) != (next->mode == IpmCpuExecute))

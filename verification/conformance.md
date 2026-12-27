@@ -140,7 +140,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
 | T39–T40 | 変換の無効化、他主体からのアクセス | 部分（range、revoke、service）。Intel EPT は未確認 |
-| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。system-pci-start-test で DMA 開始直前の異常を確認。保護起動の BAR 測定前と割り込み設定の前後にバスマスターの停止と PCIe の未完了要求の有無を検査する（probe_checks_quarantine_before_measuring_bars）。従来の PCI にはこの状態ビットがなく、PCIe でもこれだけでは遅延書き込みの停止を証明できない。実機での遅延 DMA は未確認 |
+| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。isolated-nvme-pending-test で PCIe の未完了要求を模擬し、リセットを見送って隔離。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。system-pci-start-test で DMA 開始直前の異常を確認。保護起動の BAR 測定前と割り込み設定の前後にバスマスターの停止と PCIe の未完了要求の有無を検査する（probe_checks_quarantine_before_measuring_bars）。従来の PCI にはこの状態ビットがなく、PCIe でもこれだけでは遅延書き込みの停止を証明できない。実機での遅延 DMA は未確認 |
 | T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限および IPM 応答途絶での停止を確認（system-window-timeout-test、system-window-stall-test）。AMD-Vi の設定やコード除外の不一致による更新拒否はホスト試験。実時刻の上界は未証明 |
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。書き込み中の両隣の領域は封印・読み戻しが可能。対応変更時は同じ表の封印を保持し、遅延完了後も公開しない。保護起動では Data の同期成功後の再起動と同期失敗時の隔離を確認。実機の電源断と通常起動でのファイル単位の封印は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
@@ -1994,7 +1994,11 @@ mnu の署名付き初期実行ページと Linux の起動時の変更は後述
 範囲外の登録を拒否し、隣接する範囲に修正後に同じ表で確保できることを確認する。
 
 IPM の frame_access_test では、同一フレームを参照する CPU・DMA・仲介書き込みの
-予約と停止を扱う。32件までを一括照合し、停止証拠が不足する間は反対の権限を拒否する。
+予約と停止を扱う。32件までを一括照合する。停止を開始した枠は、停止証拠が揃って
+解放されるまで、同じアクセス種別でも重なる新規予約を拒否する。停止前からある
+別名には個別の停止証拠を要求する。closing_blocks_new_aliases では CPU の書き込み・
+実行、DMA と仲介書き込みの各世代を更新し、重なる予約を含む一括申請が通番を
+消費しないこと、離れたページを使えること、停止完了後の再予約を確認する。
 同じ主体・世代・エポックでの書込みと実行の一括切り替えは、各物理区間が一致し、
 他の競合予約がないときだけ既存の枠で確定する。重複・再利用した停止証拠は拒否する。
 規則の照合前に対象全枠を保持し、照合が終わるまで解放と重なる別名の追加を拒否する。
@@ -2491,6 +2495,12 @@ VM 試験ではリセットの所要時間を制御していない。
 - `make isolated-nvme-test` と `make isolated-nvme-pair-test` は正常な隔離確認、
   `make isolated-nvme-timeout-test` と `make isolated-nvme-pair-failure-test` は
   利用期限切れとドライバー異常終了時の遮断・隔離確認を検査する。
+- `make isolated-nvme-pending-test` は割り込みと DMA の遮断後、機能単位リセット
+  （FLR）の直前に PCIe の未完了要求ビットを読み取り値に追加する。機器 ID と
+  PCIe 機能の位置を取得時の記録に照らし、未完了ならリセットせず Pending と記録する。
+  通常の返却ではリセット後も照合し、Responsive を確認する。どちらも再起動まで
+  再割り当てを禁止し、IPM の隔離確認を要求する。実際の遅延書き込み、機器内キャッシュの
+  消去、再起動をまたぐ停止の証明はこの試験に含まない。
 - `make isolated-nvme-release-test` は Linux が試験用ディスクの先頭を読み、
   ファイルを閉じてから、割り当てられた機器の番号で DeviceRelease を発行する。
   mBoot の回収と DMA 解除の報告後、別の起動番号での照会、未照会の隔離確認、
