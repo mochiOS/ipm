@@ -23,6 +23,7 @@ struct named_file {
 	uint8_t media[11 * IpmStorageBlock];
 	bool write, link;
 	unsigned reads, deliveries;
+	ipm_storage_digest_t digests[9];
 #ifdef IPM_TEST_POSIX
 	int fd;
 #endif
@@ -124,9 +125,9 @@ static ipm_ea01_result_t bind_request(struct fixture *test, uint8_t serial, uint
 static size_t media_read(void *context, const ipm_storage_ticket_t *ticket, uint8_t *out, size_t size) {
 	struct named_file *test = context;
 	if (ticket->extent_start != 20 || ticket->extent_blocks != 9 || ticket->version != 1 ||
-	    size > 9 * IpmStorageBlock || ticket->offset > 9 * IpmStorageBlock - size) return 0;
+	    ticket->first_block != 27 || size != 2 * IpmStorageBlock) return 0;
 	test->reads++;
-	memcpy(out, test->media + IpmStorageBlock + ticket->offset, size);
+	memcpy(out, test->media + (ticket->first_block - 19) * IpmStorageBlock, size);
 	return size;
 }
 
@@ -145,7 +146,8 @@ static void read_published_extent(void) {
 	prepare_named(&test);
 	struct fixture *request = &test.file;
 	ipm_storage_t *file = &request->storage;
-	file->reader = (ipm_storage_reader_t){media_read, receive_zeroes};
+	file->reader = (ipm_storage_reader_t){.fetch = media_read, .deliver = receive_zeroes,
+		.measure = measure_block, .digests = test.digests, .count = 9};
 	register_file(request);
 
 	Assert(read_request(request, 1, 7, 4095, 2, 1).phase == IpmEa01NotIssued);

@@ -13,6 +13,44 @@
 
 #include <string.h>
 
+#ifdef IPM_TEST_POSIX
+#include <linux/if_alg.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+/* Linux ではカーネルの SHA-256 で実際の照合値を作る。 */
+static inline bool measure_block(const uint8_t *bytes, size_t size, uint8_t *digest) {
+	const struct sockaddr_alg address = {.salg_family = AF_ALG, .salg_type = "hash", .salg_name = "sha256"};
+	const int listener = socket(AF_ALG, SOCK_SEQPACKET, 0);
+	if (listener < 0) return false;
+	const int fd = bind(listener, (const struct sockaddr *)&address, sizeof(address)) == 0
+		? accept(listener, NULL, NULL) : -1;
+	close(listener);
+	if (fd < 0) return false;
+
+	const bool ok = send(fd, bytes, size, 0) == (ssize_t)size && read(fd, digest, 32) == 32;
+	close(fd);
+	return ok;
+}
+#else
+/* 他のホストは試験に登場するブロックだけを完全一致で識別する。 */
+static inline bool measure_block(const uint8_t *bytes, size_t size, uint8_t *digest) {
+	if (size != IpmStorageBlock) return false;
+	uint8_t expected[IpmStorageBlock] = {0};
+	memset(digest, 0, 32);
+	if (!memcmp(expected, bytes, size)) return true;
+	expected[0] = 7;
+	digest[0] = 1;
+	if (!memcmp(expected, bytes, size)) return true;
+	for (size_t i = 0; i < 10; ++i) {
+		for (size_t j = 0; j < size; ++j) expected[j] = (uint8_t)((i * size + j) % 251 + 1);
+		digest[0]++;
+		if (!memcmp(expected, bytes, size)) return true;
+	}
+	return false;
+}
+#endif
+
 struct fixture {
 	ipm_ea01_scope_t scope;
 	ipm_ea01_record_t records[8];

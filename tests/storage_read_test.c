@@ -17,6 +17,7 @@ struct reader {
 	struct fixture file;
 	uint8_t media[10 * IpmStorageBlock], received[IpmStorageLimit];
 	unsigned reads, disclosures, deliveries;
+	ipm_storage_digest_t digests[10];
 	size_t size;
 	ipm_storage_delivery_t result;
 	enum change change;
@@ -45,16 +46,17 @@ static size_t fetch(void *context, const ipm_storage_ticket_t *ticket, uint8_t *
 	test->reads++;
 	Assert(file->storage.phase == IpmStorageReading && ticket->version == file->storage.version);
 	Assert(ticket->extent_start == 148 && ticket->first_block == 148 + ticket->offset / IpmStorageBlock);
-	Assert(ticket->length == size && out == file->storage.snapshot);
-	if (size > sizeof(test->media) || ticket->offset > sizeof(test->media) - size) return 0;
+	Assert(ticket->blocks * IpmStorageBlock == size && out == file->storage.snapshot);
+	const uint64_t start = (ticket->first_block - ticket->extent_start) * IpmStorageBlock;
+	if (size > sizeof(test->media) || start > sizeof(test->media) - size) return 0;
 #ifdef IPM_TEST_POSIX
 	if (test->disk) {
-		const off_t start = (off_t)(ticket->extent_start * IpmStorageBlock + ticket->offset);
-		const ssize_t n = pread(fileno(test->disk), out, size, start);
+		const off_t position = (off_t)(ticket->first_block * IpmStorageBlock);
+		const ssize_t n = pread(fileno(test->disk), out, size, position);
 		return n < 0 ? 0 : (size_t)n;
 	}
 #endif
-	memcpy(out, test->media + ticket->offset, size);
+	memcpy(out, test->media + start, size);
 	switch (test->change) {
 	case Revoke: file->revoked = true; break;
 	case Stop: expect_stop(file, IpmEa01ControlDraining); break;
@@ -75,7 +77,7 @@ static size_t fetch(void *context, const ipm_storage_ticket_t *ticket, uint8_t *
 static ipm_storage_delivery_t deliver(void *context, const ipm_storage_ticket_t *ticket, ipm_cbor_span_t bytes) {
 	struct reader *test = context;
 	Assert(test->file.storage.phase == IpmStorageDelivering);
-	Assert(bytes.len == ticket->length && bytes.data == test->file.storage.snapshot);
+	Assert(bytes.len == ticket->length && bytes.data == test->file.storage.snapshot + ticket->offset % IpmStorageBlock);
 	Assert(ticket->recipient.id == 17 && ticket->recipient.generation == 1);
 	test->deliveries++;
 	test->file.ticket = *ticket;
@@ -92,7 +94,7 @@ static bool write_media(void *context, const ipm_storage_ticket_t *ticket, const
 	return true;
 }
 
-static void setup(struct reader *test) {
+static void prepare_reader(struct reader *test) {
 	*test = (struct reader){.result = IpmStorageDelivered};
 	for (size_t i = 0; i < sizeof(test->media); i++) test->media[i] = (uint8_t)(i % 251 + 1);
 	prepare(&test->file, 11, 3);
@@ -101,8 +103,15 @@ static void setup(struct reader *test) {
 	storage->blocks = 10;
 	storage->authorize = check_read;
 	storage->handoff = write_media;
-	storage->reader = (ipm_storage_reader_t){fetch, deliver};
+	storage->reader = (ipm_storage_reader_t){.fetch = fetch, .deliver = deliver,
+		.measure = measure_block, .digests = test->digests, .count = 10};
+	for (size_t i = 0; i < storage->reader.count; ++i)
+		Assert(measure_block(test->media + i * IpmStorageBlock, IpmStorageBlock, test->digests[i].bytes));
 	storage->context = test;
+}
+
+static void setup(struct reader *test) {
+	prepare_reader(test);
 	register_file(&test->file);
 }
 
@@ -140,7 +149,7 @@ static void ranges_and_authority(void) {
 
 static void recheck_before_disclosure(void) {
 	const enum change changes[] = {Revoke, Stop, Remap, NewVersion, NewRecipient, ShortRead, Expire, RemoveLimit, ReplaceReader};
-	static const uint8_t zero[IpmStorageLimit];
+	static const uint8_t zero[sizeof(((ipm_storage_t *)0)->snapshot)];
 	for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); ++i) {
 		struct reader test;
 		setup(&test);
@@ -156,6 +165,87 @@ static void recheck_before_disclosure(void) {
 		if (test.change == Remap) expect_stop(&test.file, IpmEa01ControlQuarantined);
 		if (test.change == Expire) Assert(limit.closed);
 	}
+}
+
+static void protected_tables(void) {
+	struct reader test;
+	prepare_reader(&test);
+	struct fixture other;
+	prepare(&other, 13, 4);
+	ipm_storage_extent_t entries[] = {{.storage = &test.file.storage}, {.storage = &other.storage}};
+	ipm_storage_registry_t *registry = &test.file.registry;
+	ipm_storage_digest_t tables[12] = {0};
+	ipm_storage_reader_t *reader = &test.file.storage.reader;
+	memcpy(tables, test.digests, sizeof(test.digests));
+	reader->digests = tables;
+	other.storage.reader = *reader;
+	other.storage.reader.digests = tables + 9;
+	other.storage.reader.count = 2;
+	Assert(!ipm_storage_register(registry, entries, 2));
+	Assert(!test.file.storage.registry && !other.storage.registry);
+
+	other.storage.reader.digests = tables + 10;
+	other.storage.reader.count = 1;
+	Assert(!ipm_storage_register(registry, entries, 2));
+	other.storage.reader.count = 2;
+	other.storage.reader.measure = NULL;
+	Assert(!ipm_storage_register(registry, entries, 2));
+	other.storage.reader.measure = measure_block;
+	Assert(ipm_storage_register(registry, entries, 2));
+	reader->digests = test.digests;
+	Assert(read_request(&test.file, 1, 7, 0, 1, 1).phase == IpmEa01NotIssued);
+	Assert(!test.reads);
+}
+
+static bool unavailable(const uint8_t *bytes, size_t size, uint8_t *out) {
+	(void)bytes;
+	(void)size;
+	(void)out;
+	return false;
+}
+
+static void failed_measurement(void) {
+	struct reader test;
+	prepare_reader(&test);
+	test.file.storage.reader.measure = unavailable;
+	register_file(&test.file);
+	Assert(read_request(&test.file, 1, 7, 0, 1, 1).outcome == IpmEa01OutcomeFailure);
+	Assert(!test.deliveries && test.file.storage.phase == IpmStorageQuarantined);
+
+	prepare_reader(&test);
+	test.file.storage.reader.measure = unavailable;
+	register_file(&test.file);
+	Assert(submit(&test.file, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(!complete(&test.file, 512, true) && !ipm_storage_publish(&test.file.storage));
+	Assert(test.file.storage.version == 1 && test.file.storage.phase == IpmStorageQuarantined);
+}
+
+static void stale_or_misdirected_contents(void) {
+	struct reader test;
+	setup(&test);
+	uint8_t previous[IpmStorageBlock];
+	memcpy(previous, test.media + IpmStorageBlock, sizeof(previous));
+	Assert(submit(&test.file, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(complete(&test.file, 512, true) && ipm_storage_publish(&test.file.storage));
+	memcpy(test.media + IpmStorageBlock, previous, sizeof(previous));
+	Assert(read_request(&test.file, 2, 7, 512, 1, 1).outcome == IpmEa01OutcomeFailure);
+	Assert(!test.deliveries && !test.disclosures && test.file.storage.phase == IpmStorageQuarantined);
+	Assert(!ipm_storage_visible(&test.file.storage, test.file.storage.file, 2));
+
+	setup(&test);
+	memcpy(test.media, test.media + IpmStorageBlock, IpmStorageBlock);
+	Assert(read_request(&test.file, 1, 7, 0, 512, 1).outcome == IpmEa01OutcomeFailure);
+	Assert(!test.deliveries && test.file.storage.closed);
+}
+
+static void changed_last_block(void) {
+	struct reader test;
+	setup(&test);
+	test.media[9 * IpmStorageBlock - 1] ^= 1;
+	Assert(read_request(&test.file, 1, 7, 1, 4096, 1).outcome == IpmEa01OutcomeFailure);
+	Assert(!test.deliveries && test.file.storage.phase == IpmStorageQuarantined);
+	static const uint8_t zero[sizeof(test.file.storage.snapshot)];
+	Assert(!memcmp(test.file.storage.snapshot, zero, sizeof(zero)));
 }
 
 static void refused_delivery(void) {
@@ -214,6 +304,11 @@ static void temporary_medium(void) {
 	Assert(fsync(fileno(test.disk)) == 0);
 	Assert(read_request(&test.file, 1, 7, 505, 1024, 1).outcome == IpmEa01OutcomeSuccess);
 	Assert(test.size == 1024 && !memcmp(test.received, test.media + 505, 1024));
+	const uint8_t changed = 0;
+	Assert(pwrite(fileno(test.disk), &changed, 1, 148 * IpmStorageBlock) == 1);
+	Assert(fsync(fileno(test.disk)) == 0);
+	Assert(read_request(&test.file, 2, 7, 505, 1024, 1).outcome == IpmEa01OutcomeFailure);
+	Assert(test.deliveries == 1 && test.file.storage.phase == IpmStorageQuarantined);
 	Assert(fclose(test.disk) == 0);
 }
 #endif
@@ -222,6 +317,10 @@ int main(void) {
 	RunTest(sealed_contents_and_replay);
 	RunTest(ranges_and_authority);
 	RunTest(recheck_before_disclosure);
+	RunTest(protected_tables);
+	RunTest(failed_measurement);
+	RunTest(stale_or_misdirected_contents);
+	RunTest(changed_last_block);
 	RunTest(refused_delivery);
 	RunTest(lost_delivery_is_not_repeated);
 #ifdef IPM_TEST_POSIX

@@ -72,9 +72,25 @@ static ipm_directory_entry_t *directory_entry(const ipm_storage_t *file) {
 	return ipm_directory_file(file->directory, file->file, file->scope->config.owner);
 }
 
+static bool valid_reader(const ipm_storage_t *file) {
+	const ipm_storage_reader_t *reader = &file->reader;
+	if (!reader->fetch)
+		return !reader->deliver && !reader->measure && !reader->digests && !reader->count;
+
+	return reader->deliver && reader->measure && reader->digests && reader->count == file->blocks &&
+	       reader->count <= (UINTPTR_MAX - (uintptr_t)reader->digests) / sizeof(*reader->digests);
+}
+
+/* 媒体の範囲が別でも、片方の更新で他方の照合値が変わる登録は拒む。 */
+static bool separate_tables(const ipm_storage_reader_t *a, const ipm_storage_reader_t *b) {
+	if (!a->count || !b->count) return true;
+	const uintptr_t left = (uintptr_t)a->digests, right = (uintptr_t)b->digests;
+	return left + a->count * sizeof(*a->digests) <= right || right + b->count * sizeof(*b->digests) <= left;
+}
+
 static bool available(const ipm_storage_t *file, const ipm_storage_extent_t *entries, size_t count) {
 	if (!bound(file) || !covers(&file->backing, file->first_block, file->blocks) ||
-	    (!!file->reader.fetch != !!file->reader.deliver) ||
+	    !valid_reader(file) ||
 	    file->registry || file->closed || file->phase != IpmStorageReady ||
 	    !valid_ref(file->scope->config.scope) || !valid_ref(file->scope->config.owner) ||
 	    file->scope->config.controls.records[0].closed)
@@ -86,7 +102,8 @@ static bool available(const ipm_storage_t *file, const ipm_storage_extent_t *ent
 	}
 
 	for (size_t i = 0; i < count; ++i) {
-		if (!disjoint(file, entries[i].storage)) return false;
+		const ipm_storage_t *other = entries[i].storage;
+		if (!disjoint(file, other) || !separate_tables(&file->reader, &other->reader)) return false;
 	}
 	return true;
 }
@@ -131,7 +148,8 @@ bool ipm_storage_registered(const ipm_storage_t *file) {
 	       entry->first_block == file->first_block && entry->blocks == file->blocks &&
 	       entry->authorize == file->authorize && entry->handoff == file->handoff &&
 	       entry->reader.fetch == file->reader.fetch && entry->reader.deliver == file->reader.deliver &&
-	       entry->context == file->context;
+	       entry->reader.measure == file->reader.measure && entry->reader.digests == file->reader.digests &&
+	       entry->reader.count == file->reader.count && entry->context == file->context;
 }
 
 bool ipm_storage_open(const ipm_storage_t *storage) {
@@ -381,6 +399,22 @@ bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
 	return false;
 }
 
+/* 公開を止めている間だけ表を更新する。失敗した領域は再公開せず隔離する。 */
+static bool record_contents(const ipm_storage_t *storage, const ipm_storage_ticket_t *ticket) {
+	const ipm_storage_reader_t *reader = &storage->reader;
+	if (!reader->fetch) return true;
+
+	const uint64_t start = ticket->first_block - ticket->extent_start;
+	if (start >= reader->count || ticket->blocks > reader->count - start ||
+	    !ticket->blocks || ticket->blocks > IpmStorageLimit / IpmStorageBlock) return false;
+
+	for (size_t i = 0; i < ticket->blocks; ++i) {
+		const uint8_t *block = storage->snapshot + i * IpmStorageBlock;
+		if (!reader->measure(block, IpmStorageBlock, reader->digests[start + i].bytes)) return false;
+	}
+	return true;
+}
+
 bool ipm_storage_observe(ipm_storage_t *storage, ipm_ea01_ref_t sender,
 			 const ipm_storage_ticket_t *ticket, uint64_t written, bool durable) {
 	if (!bound(storage) || storage->phase != IpmStorageWriting || !ticket ||
@@ -389,7 +423,7 @@ bool ipm_storage_observe(ipm_storage_t *storage, ipm_ea01_ref_t sender,
 
 	ipm_ea01_record_t *record = issued(storage);
 	if (!record || !ipm_storage_registered(storage) || !ipm_storage_current(storage, ticket) ||
-	    !durable || written != ticket->blocks * IpmStorageBlock)
+	    !durable || written != ticket->blocks * IpmStorageBlock || !record_contents(storage, ticket))
 		return quarantine(storage, record);
 
 	if (!ticket->version) {

@@ -60,11 +60,20 @@ typedef enum ipm_storage_delivery {
 	IpmStorageNotDelivered,
 } ipm_storage_delivery_t;
 
-/* 信頼されたアダプターが、指定版の指定バイトだけを同期的に転送する。
+typedef struct ipm_storage_digest {
+	uint8_t bytes[32];
+} ipm_storage_digest_t;
+
+/* 読み取り可能な領域には、登録元が保護したブロック順の SHA-256 表を必須とする。
+ * 既存版の初期値は信頼済みの記録から与える。読み出した媒体を初期値にはしない。
+ * fetch は要求を含む全ブロック、deliver は要求バイトだけを同期的に転送する。
  * 戻った後はバッファを保持しない。未送出は一切渡らなかった場合に限る。 */
 typedef struct ipm_storage_reader {
 	size_t (*fetch)(void *, const ipm_storage_ticket_t *, uint8_t *, size_t);
 	ipm_storage_delivery_t (*deliver)(void *, const ipm_storage_ticket_t *, ipm_cbor_span_t);
+	bool (*measure)(const uint8_t *, size_t, uint8_t *);
+	ipm_storage_digest_t *digests;
+	size_t count;
 } ipm_storage_reader_t;
 
 typedef struct ipm_storage_extent {
@@ -113,7 +122,8 @@ typedef struct ipm_storage {
 	ipm_storage_phase_t phase;
 	ipm_storage_ticket_t ticket;
 	ipm_ea01_submit_t request;
-	uint8_t snapshot[IpmStorageLimit];
+	/* 非整列の最大長読み取りは 9 ブロックにまたがる。 */
+	uint8_t snapshot[IpmStorageLimit + IpmStorageBlock];
 } ipm_storage_t;
 
 /* 起動時に同一管理領域の全件を登録する。呼び出し元は各行の storage だけを設定し、

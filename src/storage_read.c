@@ -44,12 +44,26 @@ static void clear_snapshot(ipm_storage_t *storage, size_t size) {
 	for (size_t i = 0; i < size; ++i) bytes[i] = 0;
 }
 
+/* 未認可の前後のバイトもブロックの照合にだけ使用し、受取先には渡さない。 */
+static bool matches(const ipm_storage_t *storage, const ipm_storage_ticket_t *ticket) {
+	const ipm_storage_reader_t *reader = &storage->reader;
+	const uint64_t start = ticket->first_block - ticket->extent_start;
+	for (size_t i = 0; i < ticket->blocks; ++i) {
+		ipm_storage_digest_t observed;
+		const uint8_t *block = storage->snapshot + i * IpmStorageBlock;
+		if (!reader->measure(block, IpmStorageBlock, observed.bytes) ||
+		    memcmp(observed.bytes, reader->digests[start + i].bytes, sizeof(observed.bytes))) return false;
+	}
+	return true;
+}
+
 static ipm_ea01_result_t deliver(ipm_storage_t *storage, const ipm_ea01_submit_t *submit,
 				 const ipm_storage_ticket_t *ticket) {
 	storage->ticket = *ticket;
 	storage->request = *submit;
 	storage->phase = IpmStorageDelivering;
-	const ipm_cbor_span_t bytes = {storage->snapshot, (size_t)ticket->length};
+	const size_t skip = ticket->offset % IpmStorageBlock;
+	const ipm_cbor_span_t bytes = {storage->snapshot + skip, (size_t)ticket->length};
 	const ipm_storage_delivery_t result = storage->reader.deliver(storage->context, ticket, bytes);
 	if (result != IpmStorageDelivered && result != IpmStorageNotDelivered) {
 		storage->phase = IpmStorageUnconfirmed;
@@ -59,6 +73,20 @@ static ipm_ea01_result_t deliver(ipm_storage_t *storage, const ipm_ea01_submit_t
 	if (result == IpmStorageDelivered)
 		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
+}
+
+static ipm_ea01_result_t disclose(ipm_storage_t *storage, ipm_time_limit_t *limit,
+				  const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
+	const ipm_ea01_result_t denied = {IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+	if (!current(storage, ticket)) return denied;
+	if (!matches(storage, ticket)) {
+		storage->closed = true;
+		storage->phase = IpmStorageQuarantined;
+		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
+	}
+
+	if (!permitted(storage, limit, IpmStorageDisclose, submit, ticket)) return denied;
+	return deliver(storage, submit, ticket);
 }
 
 ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit_t *submit,
@@ -76,15 +104,11 @@ ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit
 		return denied;
 	}
 
-	const size_t size = (size_t)ticket.length;
+	const size_t size = (size_t)ticket.blocks * IpmStorageBlock;
 	memset(storage->snapshot, 0, size);
 	const size_t received = storage->reader.fetch(storage->context, &ticket, storage->snapshot, size);
 	ipm_ea01_result_t result = {IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
-	if (received == size) {
-		result.reason = IpmEa01ReasonDenied;
-		if (permitted(storage, limit, IpmStorageDisclose, submit, &ticket))
-			result = deliver(storage, submit, &ticket);
-	}
+	if (received == size) result = disclose(storage, limit, submit, &ticket);
 
 	clear_snapshot(storage, size);
 	if (storage->phase == IpmStorageReading || storage->phase == IpmStorageDelivering)
