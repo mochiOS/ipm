@@ -121,7 +121,10 @@ static bool authorized(const ipm_ipc_t *ipc, const ipm_ipc_transfer_t *transfer)
 
 static bool same_transfer(const ipm_ipc_transfer_t *a, const ipm_ipc_transfer_t *b) {
 	const ipm_ipc_message_t *x = &a->message, *y = &b->message;
-	return a->epoch == b->epoch && a->receive_serial == b->receive_serial &&
+	return a->deadline.clock_epoch == b->deadline.clock_epoch &&
+	       a->deadline.not_before == b->deadline.not_before &&
+	       a->deadline.expires_at == b->deadline.expires_at &&
+	       a->epoch == b->epoch && a->receive_serial == b->receive_serial &&
 	       same_ref(a->recipient_authority, b->recipient_authority) &&
 	       same_ref(x->channel, y->channel) && same_ref(x->source, y->source) &&
 	       same_ref(x->target, y->target) && same_ref(x->authority, y->authority) &&
@@ -145,7 +148,14 @@ static bool settle(ipm_ipc_t *ipc) {
 	ipm_ea01_record_t *record = ipm_ea01_pending(&ipc->target, &ipc->request);
 	if (!record || record->result.phase != IpmEa01IssuedUnknown) return false;
 
-	collect(ipc, ipc->closed || ipc->cancelling || !authorized(ipc, &ipc->transfer));
+	/* 受領済みなら期限後も事実を保存する。未受領なら保証を失った時点で取り消す。 */
+	ipm_time_limit_t *limit = ipc->policy.limit;
+	if (!ipc->closed && !ipc->cancelling && !ipm_time_permits(limit)) {
+		if (limit->closed) close_channel(ipc, ipc->policy.channel);
+		else collect(ipc, true);
+	} else {
+		collect(ipc, ipc->closed || ipc->cancelling || !authorized(ipc, &ipc->transfer));
+	}
 	if (ipc->receipt == IpmIpcUnknown) return false;
 
 	if (ipc->receipt == IpmIpcDelivered) {
@@ -186,14 +196,17 @@ static bool disclose(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request) {
 	}
 	if (!commit(ipc)) return false;
 
-	if (ipc->policy.handoff) {
+	if (ipc->policy.poll) {
+		const ipm_time_limit_t *limit = ipc->policy.limit;
+		const ipm_eap1_deadline_t deadline = limit ? limit->deadline : (ipm_eap1_deadline_t){0};
 		ipc->transfer = (ipm_ipc_transfer_t){
-			.message = *unit, .recipient_authority = authority,
+			.message = *unit, .recipient_authority = authority, .deadline = deadline,
 			.epoch = ipc->target.config.reference_epoch, .receive_serial = request->serial};
 		ipc->request = *request;
 		ipc->awaiting = true;
 		ipc->pending = (ipm_ipc_message_t){0};
-		ipc->policy.handoff(ipc->policy.context, &ipc->transfer, ipc->snapshot);
+		if (limit) ipc->policy.timed_handoff(ipc->policy.context, &ipc->transfer, ipc->snapshot);
+		else ipc->policy.handoff(ipc->policy.context, &ipc->transfer, ipc->snapshot);
 		return true;
 	}
 
@@ -265,13 +278,19 @@ static bool bind_side(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_scope_con
 	return true;
 }
 
+static bool valid_transport(const ipm_ipc_policy_t *policy) {
+	if (policy->deliver) return !policy->handoff && !policy->timed_handoff && !policy->poll;
+	if (!policy->poll) return false;
+	if (policy->limit) return policy->timed_handoff && !policy->handoff;
+	return policy->handoff && !policy->timed_handoff;
+}
+
 bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 		  const ipm_ea01_scope_config_t *source, const ipm_ea01_scope_config_t *target) {
 	if (!ipc || ipc->bound || ipc->connected || ipc->closed || ipc->sent || ipc->bytes ||
 	    ipc->received || ipc->pending.serial || ipc->awaiting || ipc->cancelling || ipc->receipt ||
 	    !policy || !source || !target || !policy->check ||
-	    (!!policy->deliver == !!policy->handoff) || (!!policy->handoff != !!policy->poll) ||
-	    (policy->handoff && policy->limit) ||
+	    !valid_transport(policy) ||
 	    !valid_ref(policy->channel) || !valid_ref(policy->buffer) || !policy->max_length ||
 	    policy->max_length > IpmIpcMaxBytes || !policy->messages || !policy->bytes ||
 	    !source->reference_epoch || source->reference_epoch != target->reference_epoch ||

@@ -7,6 +7,7 @@
 #define IPM_IPC_H
 
 #include "ea01_dispatch.h"
+#include "eap1_status.h"
 
 enum {
 	IpmIpcRead = 1u << 0,
@@ -27,6 +28,7 @@ typedef struct ipm_ipc_transfer {
 	ipm_ipc_message_t message;
 	ipm_ea01_ref_t recipient_authority;
 	uint64_t epoch, receive_serial;
+	ipm_eap1_deadline_t deadline;
 } ipm_ipc_transfer_t;
 
 typedef enum ipm_ipc_receipt {
@@ -48,6 +50,8 @@ typedef struct ipm_ipc_policy {
 	/* 非同期の場合は deliver の代わりに両方を登録する。handoff は戻る前に
 	 * 本文と識別情報を複製し、poll は取消中も受信済みの証拠を返す。 */
 	void (*handoff)(void *, const ipm_ipc_transfer_t *, const uint8_t *);
+	/* 期限付きは受信ページへの書込み直前にも時計を検査する専用経路に限る。 */
+	void (*timed_handoff)(void *, const ipm_ipc_transfer_t *, const uint8_t *);
 	ipm_ipc_receipt_t (*poll)(void *, bool cancel, ipm_ipc_transfer_t *);
 	void *context;
 } ipm_ipc_policy_t;

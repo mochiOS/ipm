@@ -11,8 +11,9 @@
 #include "ea01_gate.h"
 #include "ea01_ref.h"
 #include "platform.h"
+#include "tracked_frame.h"
 
-enum { SystemQueryPort = 17, ReceiptWithdrawn = 2 };
+enum { SystemQueryPort = 17 };
 
 #if defined(IPM_TEST_QUERY_FAULT) || defined(IPM_TEST_PRIOR_QUERY)
 #include "../tests/query_replay_fixture.h"
@@ -134,19 +135,8 @@ static bool allow_system_query(void *context, const ipm_query_grant_t *grant,
 	       ipm_boot_query_current(&queries->store, version);
 }
 
-/* 期限は本文の外に付ける。旧 mBoot が拒否しても無期限の送信には戻さない。 */
 static uint64_t send_query_frame(const ipm_time_limit_t *limit, ipm_cbor_span_t frame, uint64_t epoch) {
-	if (!limit) {
-		memcpy(mailbox, frame.data, frame.len);
-		return call3(TrackedSend, SystemQueryPort, frame.len, epoch);
-	}
-
-	const ipm_eap1_deadline_t window = limit->deadline;
-	const uint64_t header[] = {window.clock_epoch, window.not_before, window.expires_at};
-	_Static_assert(sizeof(header) + MailboxLimit <= sizeof(mailbox), "deadline and frame");
-	memcpy(mailbox, header, sizeof(header));
-	memcpy(mailbox + sizeof(header), frame.data, frame.len);
-	return call3(TimedSend, SystemQueryPort, sizeof(header) + frame.len, epoch);
+	return send_tracked_frame(SystemQueryPort, limit ? &limit->deadline : NULL, frame, epoch);
 }
 
 static ipm_query_delivery_t deliver_system_query(void *context, const ipm_query_transfer_t *unit,

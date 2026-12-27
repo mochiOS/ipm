@@ -90,14 +90,21 @@ static ipm_ipc_receipt_t poll_transfer(void *context, bool cancel, ipm_ipc_trans
 	return test->result;
 }
 
-static void configure(struct fixture *test, uint64_t messages, uint64_t bytes, bool async) {
+static void configure(struct fixture *test, uint64_t messages, uint64_t bytes, bool async, ipm_time_limit_t *limit) {
 	*test = (struct fixture){.input = "_abc_"};
 	const ipm_ipc_policy_t policy = {
 		.channel = {3, 1}, .buffer = {4, 1}, .max_length = 4, .messages = messages, .bytes = bytes,
 		.check = check, .deliver = async ? NULL : deliver, .context = test,
-		.handoff = async ? handoff : NULL, .poll = async ? poll_transfer : NULL};
+		.limit = limit, .timed_handoff = limit ? handoff : NULL,
+		.handoff = async && !limit ? handoff : NULL, .poll = async ? poll_transfer : NULL};
 	const ipm_ea01_scope_config_t source = side_config(&test->sides[0], 0);
 	const ipm_ea01_scope_config_t target = side_config(&test->sides[1], 1);
+	if (limit) {
+		ipm_ipc_policy_t plain = policy;
+		plain.timed_handoff = NULL;
+		plain.handoff = handoff;
+		Assert(!ipm_ipc_bind(&test->ipc, &plain, &source, &target));
+	}
 	Assert(ipm_ipc_bind(&test->ipc, &policy, &source, &target));
 	Assert(!ipm_ipc_bind(&test->ipc, &policy, &source, &target));
 	test->ipc.input = (ipm_cbor_span_t){test->input, sizeof(test->input)};
@@ -105,7 +112,7 @@ static void configure(struct fixture *test, uint64_t messages, uint64_t bytes, b
 }
 
 static void setup(struct fixture *test, uint64_t messages, uint64_t bytes) {
-	configure(test, messages, bytes, false);
+	configure(test, messages, bytes, false, NULL);
 }
 
 static bool submit(struct fixture *test, bool receiver, uint8_t serial, const char *name,
@@ -253,7 +260,7 @@ static void expiry_before_receive(void) {
 }
 
 static void outstanding(struct fixture *test) {
-	configure(test, 2, 6, true);
+	configure(test, 2, 6, true, NULL);
 	Assert(connect_channel(test) && enqueue(test, 2));
 	Assert(!receive(test, 1) && test->ipc.awaiting);
 	Assert(test->sides[1].records[0].result.phase == IpmEa01IssuedUnknown);
@@ -274,7 +281,8 @@ static void delayed_receipts(void) {
 
 	test.result = IpmIpcDelivered;
 	ipm_ipc_message_t *m = &test.receipt.message;
-	uint64_t *fields[] = {&test.receipt.epoch, &test.receipt.receive_serial,
+	uint64_t *fields[] = {&test.receipt.deadline.clock_epoch, &test.receipt.deadline.not_before,
+		&test.receipt.deadline.expires_at, &test.receipt.epoch, &test.receipt.receive_serial,
 		&test.receipt.recipient_authority.id, &test.receipt.recipient_authority.generation,
 		&m->channel.id, &m->channel.generation, &m->source.id, &m->source.generation,
 		&m->target.id, &m->target.generation, &m->authority.id, &m->authority.generation,
@@ -293,6 +301,36 @@ static void delayed_receipts(void) {
 	Assert(!ipm_ipc_poll(&test.ipc) && test.ipc.received == 1);
 	test.receipt = second;
 	Assert(ipm_ipc_poll(&test.ipc) && test.ipc.received == 2 && test.ipc.bytes == 6);
+}
+
+static void timed_transfer(unsigned scenario) {
+	struct fixture test;
+	ipm_clock_page_t page = {
+		.version = IpmClockVersion, .boot_epoch = 7, .epoch = 1, .sequence = 1, .guarantees = 1,
+		.earliest = 10, .latest = 11, .boundary_delay = 1};
+	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {1, 10, 20}};
+	configure(&test, 2, 6, true, &limit);
+	Assert(connect_channel(&test));
+	page.sequence++;
+	Assert(enqueue(&test, 2));
+	page.sequence++;
+	Assert(!receive(&test, 1) && test.ipc.awaiting);
+	Assert(test.receipt.deadline.clock_epoch == 1 && test.receipt.deadline.not_before == 10 &&
+	       test.receipt.deadline.expires_at == 20);
+
+	/* 期限内の受領、未読の期限切れ、期限後の受領票回収、時計の停止。 */
+	if (scenario != 3) page.sequence++;
+	if (scenario == 1 || scenario == 2) page.latest = 20;
+	const bool delivered = scenario == 0 || scenario == 2;
+	test.result = delivered ? IpmIpcDelivered : IpmIpcWithdrawn;
+	Assert(ipm_ipc_poll(&test.ipc) && !test.ipc.awaiting);
+	Assert(test.cancelled == (scenario != 0) && test.ipc.closed == (scenario != 0));
+	Assert(test.ipc.received == (uint64_t)delivered && receive(&test, 1) == delivered);
+	Assert(test.copies == 1 && test.ipc.bytes == 3 && test.ipc.sent == 1);
+}
+
+static void timed_receipts(void) {
+	for (unsigned i = 0; i < 4; i++) timed_transfer(i);
 }
 
 static void stop_awaits_evidence(void) {
@@ -328,6 +366,7 @@ static void withdrawal_survives_reauthorization(void) {
 
 int main(void) {
 	RunTest(delayed_receipts);
+	RunTest(timed_receipts);
 	RunTest(stop_awaits_evidence);
 	RunTest(withdrawal_survives_reauthorization);
 	RunTest(generations_and_ranges);

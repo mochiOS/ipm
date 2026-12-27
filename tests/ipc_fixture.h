@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-#include "../src/ipc.h"
+#include "../src/ipc_mailbox.h"
 
 enum { AppPort = 12, SystemPort = 11 };
 
@@ -39,44 +39,40 @@ static bool ipc_right(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t autho
 	return (right == IpmIpcSend || right == IpmIpcUnlink) && object.id == 5;
 }
 
-/* 試験中は一件だけを転送し、受信ページへの複製を mBoot の受領票で確認する。 */
-static uint64_t queue_system(const ipm_ipc_message_t *message, const uint8_t *data) {
+static void check_message(const ipm_ipc_message_t *message) {
 	if (message->serial != 2 || message->version != 1 || message->length != 3 ||
 	    message->target.id != 1 || memcmp(buffer, "_xyz_", 5)) finish(121);
-
-	const uint64_t epoch = channel.target.config.reference_epoch;
-	memcpy(mailbox, data, message->length);
-	const uint64_t ticket = call3(TrackedSend, SystemPort, message->length, epoch);
-	if (ticket != 1) finish(122);
-	return ticket;
 }
 
 #ifdef IPM_TEST_IPC_ASYNC
-static ipm_ipc_transfer_t queued;
-static uint64_t pending_ticket;
+static ipm_ipc_mailbox_t transport = {.port = SystemPort, .target = {1, 1}};
 
 static void handoff_system(void *context, const ipm_ipc_transfer_t *transfer, const uint8_t *data) {
-	(void)context;
-	if (pending_ticket) finish(123);
-	queued = *transfer;
-	pending_ticket = queue_system(&transfer->message, data);
+	check_message(&transfer->message);
+	ipc_mailbox_handoff(context, transfer, data);
+	if (transport.ticket != 1) finish(122);
 }
 
-static ipm_ipc_receipt_t poll_system(void *context, bool cancel, ipm_ipc_transfer_t *receipt) {
-	(void)context;
-	if (!pending_ticket) return IpmIpcUnknown;
-	const uint64_t command = cancel ? CancelDelivery : TakeReceipt;
-	const uint64_t result = call3(command, SystemPort, pending_ticket, queued.epoch);
-	if (result != 1 && !(cancel && result == 0)) return IpmIpcUnknown;
-	*receipt = queued;
-	pending_ticket = 0;
-	return result == 1 ? IpmIpcDelivered : IpmIpcWithdrawn;
+/* 時限付き送信を認めない端点では本文をキューに入れず、拒否を一度だけ回収する。 */
+static void check_timed_refusal(uint64_t epoch) {
+	const ipm_ipc_transfer_t probe = {
+		.epoch = epoch, .deadline = {1, 1, 2}, .message = {.target = {1, 1}, .length = 1}};
+	const uint8_t byte = 0;
+	ipm_ipc_transfer_t receipt;
+	ipc_mailbox_timed(&transport, &probe, &byte);
+	if (transport.ticket != InvalidArgument ||
+	    ipc_mailbox_poll(&transport, false, &receipt) != IpmIpcWithdrawn ||
+	    receipt.epoch != epoch || receipt.deadline.expires_at != 2 ||
+	    ipc_mailbox_poll(&transport, false, &receipt) != IpmIpcUnknown) finish(148);
 }
 #else
 static void copy_to_system(void *context, const ipm_ipc_message_t *message, const uint8_t *data) {
 	(void)context;
 	const uint64_t epoch = channel.target.config.reference_epoch;
-	const uint64_t ticket = queue_system(message, data);
+	check_message(message);
+	const ipm_cbor_span_t frame = {data, message->length};
+	const uint64_t ticket = send_tracked_frame(SystemPort, NULL, frame, epoch);
+	if (ticket != 1) finish(122);
 	for (unsigned i = 0; i < 4096; i++) {
 		const uint64_t receipt = call3(TakeReceipt, SystemPort, ticket, epoch);
 		if (receipt == 1) return;
@@ -113,7 +109,7 @@ static void ipc_request(unsigned port) {
 #ifdef IPM_TEST_IPC_ASYNC
 	if (port == SystemPort && channel.awaiting) {
 		if (channel.pending.serial != 3 || channel.received || !ipm_ipc_poll(&channel) ||
-		    channel.received != 1 || pending_ticket || ipm_ipc_poll(&channel)) finish(137);
+		    channel.received != 1 || transport.ticket || ipm_ipc_poll(&channel)) finish(137);
 		static const char message[] = "IPM: second send accepted before first receipt settled\n";
 		call(Console, (uintptr_t)message, sizeof(message) - 1);
 	}
@@ -124,7 +120,7 @@ static void ipc_request(unsigned port) {
 #ifdef IPM_TEST_IPC_ASYNC
 	/* 本文が返信枠を使う。再照会で確定済みの結果だけを返す。 */
 	if (port == SystemPort && channel.awaiting) {
-		if (!pending_ticket || system_side.records[0].result.phase != IpmEa01IssuedUnknown) finish(138);
+		if (!transport.ticket || system_side.records[0].result.phase != IpmEa01IssuedUnknown) finish(138);
 		return;
 	}
 #endif
@@ -139,13 +135,16 @@ static void exercise_ipc(uint64_t epoch) {
 		.channel = {5, 1}, .buffer = {6, 1}, .max_length = 3, .messages = 2, .bytes = 6,
 		.check = ipc_right,
 #ifdef IPM_TEST_IPC_ASYNC
-		.handoff = handoff_system, .poll = poll_system,
+		.handoff = handoff_system, .poll = ipc_mailbox_poll, .context = &transport,
 #else
 		.deliver = copy_to_system,
 #endif
 	};
 	if (!ipm_ipc_bind(&channel, &policy, &app, &system)) finish(120);
 	channel.input = (ipm_cbor_span_t){buffer, sizeof(buffer)};
+#ifdef IPM_TEST_IPC_ASYNC
+	check_timed_refusal(epoch);
+#endif
 
 	ipc_request(AppPort);
 	replace_buffer();
@@ -155,9 +154,9 @@ static void exercise_ipc(uint64_t epoch) {
 	ipc_request(SystemPort);
 #ifdef IPM_TEST_IPC_STOP
 	ipc_request(AppPort);
-	if (!channel.awaiting || !pending_ticket || channel.pending.serial != 3) finish(139);
+	if (!channel.awaiting || !transport.ticket || channel.pending.serial != 3) finish(139);
 	ipc_request(AppPort);
-	if (!channel.closed || pending_ticket || channel.receipt != IpmIpcWithdrawn ||
+	if (!channel.closed || transport.ticket || channel.receipt != IpmIpcWithdrawn ||
 	    !ipm_ipc_poll(&channel) || channel.awaiting || ipm_ipc_poll(&channel)) finish(140);
 
 	/* 取消を確定してから同期用の一件を取り出し、System の受信を解禁する。 */
@@ -173,11 +172,11 @@ static void exercise_ipc(uint64_t epoch) {
 
 	/* System は本文を照合してから再照会する。要求を取り出さずに到着だけを待つ。 */
 	const uint64_t bit = UINT64_C(1) << SystemPort;
-	if (call(WaitMailbox, bit, 0) != bit || !channel.awaiting || !pending_ticket ||
+	if (call(WaitMailbox, bit, 0) != bit || !channel.awaiting || !transport.ticket ||
 	    channel.pending.serial != 3 || channel.received) finish(146);
 
 	ipc_request(AppPort);
-	if (!channel.closed || pending_ticket || channel.receipt != IpmIpcDelivered ||
+	if (!channel.closed || transport.ticket || channel.receipt != IpmIpcDelivered ||
 	    !ipm_ipc_poll(&channel) || channel.awaiting || ipm_ipc_poll(&channel)) finish(147);
 	static const char confirmed[] = "IPM: disconnect retained delivery before receipt settlement\n";
 	call(Console, (uintptr_t)confirmed, sizeof(confirmed) - 1);
