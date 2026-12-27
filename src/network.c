@@ -4,6 +4,7 @@
  */
 
 #include "network.h"
+#include "ea01_gate.h"
 #include "clock_page.h"
 #include "ea01_pending.h"
 #include "ea01_ref.h"
@@ -12,18 +13,31 @@
 
 static const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
 
-static bool bound(const ipm_network_t *net) {
+static bool valid_binding(const ipm_network_t *net, const ipm_ea01_scope_config_t *config) {
 	if (!net || !net->scope || !net->authorize || !net->handoff ||
 	    !valid_ref(net->endpoint) || !valid_ref(net->adapter) || !net->port ||
 	    !net->address[0] || net->address[0] >= 224)
 		return false;
 
-	const ipm_ea01_scope_config_t *config = &net->scope->config;
 	const ipm_ea01_controls_t *controls = &config->controls;
 	return config->context == net && config->issue == ipm_network_issue &&
 	       controls->count == 1 && controls->records && controls->context == net &&
 	       controls->close == ipm_network_close && controls->observe == ipm_network_stop_status &&
 	       same_ref(controls->records[0].target, net->endpoint);
+}
+
+bool ipm_network_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config) {
+	if (!config || config->query || config->issue != ipm_network_issue) return false;
+	const ipm_network_t *net = config->context;
+	if (!valid_binding(net, config) || net->scope != scope || !ipm_ea01_bind(scope, config))
+		return false;
+
+	scope->ordered_stop = true;
+	return true;
+}
+
+static bool bound(const ipm_network_t *net) {
+	return net && net->scope && net->scope->ordered_stop && valid_binding(net, &net->scope->config);
 }
 
 static bool prepare(const ipm_network_t *net, const ipm_ea01_submit_t *submit, ipm_send_ticket_t *ticket) {
@@ -83,7 +97,7 @@ static ipm_ea01_result_t close_endpoint(ipm_network_t *net, const ipm_ea01_submi
 	if (!net->authorize_close(net->context, submit, endpoint) || !bound(net) ||
 	    !same_ref(scope, net->scope->config.scope) || !same_ref(submit->principal, net->scope->config.owner) ||
 	    control != net->scope->config.controls.records || control->closed || !ipm_time_permits(net->close_limit) ||
-	    !ipm_network_close(net, endpoint))
+	    !ipm_ea01_begin_handoff(net->scope) || !ipm_network_close(net, endpoint))
 		return denied;
 
 	/* 閉鎖の確定と旧送信の停止確認は別。応答待ちの記録は元の要求に残す。 */
@@ -116,7 +130,8 @@ ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *subm
 	    net->scope->config.controls.records[0].closed || !same_route(net, &ticket) ||
 	    !same_ref(net->buffer, ticket.buffer) || net->version != ticket.version ||
 	    !same_ref(ticket.scope, net->scope->config.scope) || !same_ref(ticket.principal, net->scope->config.owner) ||
-	    !net->packets || net->bytes < ticket.length || !ipm_time_permits(net->limit))
+	    !net->packets || net->bytes < ticket.length || !ipm_time_permits(net->limit) ||
+	    !ipm_ea01_begin_handoff(net->scope))
 		return denied;
 
 	/* 引き渡しの直前に両方の上限を消費する。応答喪失でも返却しない。 */
@@ -137,9 +152,9 @@ static bool same_packet(const ipm_send_ticket_t *a, const ipm_send_ticket_t *b) 
 	       !memcmp(a->address, b->address, sizeof(a->address));
 }
 
-bool ipm_network_observe(ipm_network_t *net, ipm_ea01_ref_t sender,
+static bool observe_packet(ipm_network_t *net, ipm_ea01_ref_t sender,
 			 const ipm_send_ticket_t *ticket, ipm_network_result_t result) {
-	if (!bound(net) || !net->uncertain || !ticket || !same_ref(sender, net->ticket.adapter) ||
+	if (!net->uncertain || !ticket || !same_ref(sender, net->ticket.adapter) ||
 	    !same_packet(ticket, &net->ticket) || !same_ref(ticket->principal, net->scope->config.owner) ||
 	    !same_ref(ticket->scope, net->scope->config.scope) ||
 	    (result != IpmNetworkAccepted && result != IpmNetworkRefused))
@@ -149,6 +164,15 @@ bool ipm_network_observe(ipm_network_t *net, ipm_ea01_ref_t sender,
 	if (!record || record->result.phase != IpmEa01IssuedUnknown) return false;
 	record->result = finish(net, result);
 	return true;
+}
+
+bool ipm_network_observe(ipm_network_t *net, ipm_ea01_ref_t sender,
+			 const ipm_send_ticket_t *ticket, ipm_network_result_t result) {
+	if (!net || !net->scope || !ipm_ea01_begin_observation(net->scope)) return false;
+
+	const bool observed = bound(net) && observe_packet(net, sender, ticket, result);
+	ipm_ea01_finish_receive(net->scope);
+	return observed;
 }
 
 bool ipm_network_close(void *context, ipm_ea01_ref_t endpoint) {

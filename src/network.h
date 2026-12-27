@@ -48,6 +48,7 @@ typedef struct ipm_network {
 	uint8_t snapshot[IpmDatagramLimit];
 } ipm_network_t;
 
+bool ipm_network_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config);
 ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *submit);
 bool ipm_network_observe(ipm_network_t *network, ipm_ea01_ref_t sender,
 			 const ipm_send_ticket_t *ticket, ipm_network_result_t result);

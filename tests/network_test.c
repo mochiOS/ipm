@@ -11,6 +11,10 @@
 
 #include <string.h>
 
+#ifdef IPM_TEST_CONCURRENCY
+#include <pthread.h>
+#endif
+
 #ifdef IPM_TEST_POSIX
 #include <arpa/inet.h>
 #include <poll.h>
@@ -31,6 +35,9 @@ struct fixture {
 	uint64_t sequence;
 	unsigned packets;
 	bool revoke;
+#ifdef IPM_TEST_CONCURRENCY
+	pthread_barrier_t pause;
+#endif
 };
 
 static bool authorize(void *context, const ipm_ea01_submit_t *submit, const ipm_send_ticket_t *ticket) {
@@ -67,7 +74,7 @@ static void setup(struct fixture *test) {
 		.envelope_capacity = sizeof(test->envelopes), .issue = ipm_network_issue,
 		.context = &test->network,
 		.controls = {&test->control, 1, ipm_network_close, ipm_network_stop_status, &test->network}};
-	Assert(ipm_ea01_bind(&test->scope, &config));
+	Assert(ipm_network_bind(&test->scope, &config));
 }
 
 static size_t exchange(struct fixture *test, uint16_t kind, const uint8_t *payload, size_t size,
@@ -417,7 +424,14 @@ static void loopback_loses_adapter(void) {
 }
 #endif
 
+#ifdef IPM_TEST_CONCURRENCY
+#include "network_stop.h"
+#endif
+
 int main(void) {
+#ifdef IPM_TEST_CONCURRENCY
+	RunTest(stop_at_packet_handoff);
+#endif
 #ifdef IPM_TEST_POSIX
 	RunTest(loopback_receives_one_datagram);
 	RunTest(loopback_loses_adapter);

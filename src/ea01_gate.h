@@ -1,0 +1,34 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_EA01_GATE_H
+#define IPM_EA01_GATE_H
+
+#include "ea01_dispatch.h"
+
+enum {
+	IpmReceiveActive = 1,
+	IpmReceiveStopping = 2,
+	IpmReceiveSending = 4,
+};
+
+/* 一つの停止先を持つ受付枠で、停止と引き渡しの先後を確定する。 */
+static inline bool ipm_ea01_begin_handoff(ipm_ea01_scope_t *scope) {
+	uint8_t active = IpmReceiveActive;
+	return scope->ordered_stop &&
+	       __atomic_compare_exchange_n(&scope->receiving, &active, IpmReceiveActive | IpmReceiveSending,
+					   false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static inline bool ipm_ea01_begin_observation(ipm_ea01_scope_t *scope) {
+	uint8_t idle = 0;
+	return scope->ordered_stop &&
+	       __atomic_compare_exchange_n(&scope->receiving, &idle, IpmReceiveActive, false,
+					   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
+void ipm_ea01_finish_receive(ipm_ea01_scope_t *scope);
+
+#endif

@@ -9,6 +9,7 @@
 #include "ea01_ref.h"
 #include "ea01_result.h"
 #include "query_internal.h"
+#include "ea01_gate.h"
 #include "clock_page.h"
 #include "wire_write.h"
 
@@ -138,6 +139,7 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 
 	*scope = (ipm_ea01_scope_t){
 		.config = *config,
+		.ordered_stop = config->query != NULL,
 		.envelope_stride = config->envelope_capacity / config->count};
 	if (config->query) scope->query_closed = config->controls.records[0].closed;
 	for (size_t i = 0; i < config->count; i++) config->records[i].serial = 0;
@@ -169,14 +171,14 @@ static void close_queries(ipm_ea01_scope_t *scope) {
 }
 
 /* 停止側は使用中の記録を書き換えず、受付担当が解放前に遮断を引き取る。 */
-static void finish_query(ipm_ea01_scope_t *scope) {
-	uint8_t expected = __atomic_load_n(&scope->receiving, __ATOMIC_RELAXED) & ~IpmQueryStopping;
+void ipm_ea01_finish_receive(ipm_ea01_scope_t *scope) {
+	uint8_t expected = __atomic_load_n(&scope->receiving, __ATOMIC_RELAXED) & ~IpmReceiveStopping;
 	if (__atomic_compare_exchange_n(&scope->receiving, &expected, 0, false,
 					__ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
 
 	const ipm_ea01_controls_t *controls = &scope->config.controls;
 	ipm_ea01_control_record_t *record = &controls->records[0];
-	if (!scope->query_closed) {
+	if (!scope->query_closed && !record->closed) {
 		close_queries(scope);
 		record->closed = controls->close(controls->context, record->target);
 	}
@@ -186,12 +188,10 @@ static void finish_query(ipm_ea01_scope_t *scope) {
 /* 遅延した完了も受付枠で直列化する。遮断後でも発行済みの事実を記録する。 */
 bool ipm_query_poll(ipm_ea01_scope_t *scope, size_t index) {
 	if (!scope || !scope->config.transport || index >= scope->config.count) return false;
-	uint8_t idle = 0;
-	if (!__atomic_compare_exchange_n(&scope->receiving, &idle, IpmQueryActive, false,
-					 __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return false;
+	if (!ipm_ea01_begin_observation(scope)) return false;
 
 	const bool settled = ipm_query_settle(&scope->config, index);
-	finish_query(scope);
+	ipm_ea01_finish_receive(scope);
 	return settled;
 }
 
@@ -228,13 +228,13 @@ static size_t receive_control(ipm_ea01_scope_t *scope,
 		if (!same_ref(requested, stop ? record->target : record->id) ||
 		    !same_ref(sender, stop ? record->stopper : record->observer))
 			continue;
-		if (scope->config.query) {
-			const uint8_t flags = stop ? IpmQueryActive | IpmQueryStopping : IpmQueryActive;
+		if (scope->ordered_stop) {
+			const uint8_t flags = stop ? IpmReceiveActive | IpmReceiveStopping : IpmReceiveActive;
 			if (__atomic_fetch_or(&scope->receiving, flags, __ATOMIC_ACQ_REL)) break;
 			const bool confirmed = apply_control(scope, record, stop);
 			const size_t length = confirmed ? control_reply(reply, header->sequence, record)
 							: no_result(reply, header->sequence);
-			finish_query(scope);
+			ipm_ea01_finish_receive(scope);
 			return length;
 		}
 		if (!apply_control(scope, record, stop)) break;
@@ -466,13 +466,13 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 	if (grant && __atomic_test_and_set(&grant->receiving, __ATOMIC_ACQUIRE))
 		return no_result(reply, header.sequence);
 
-	if (__atomic_fetch_or(&scope->receiving, IpmQueryActive, __ATOMIC_ACQUIRE)) {
+	if (__atomic_fetch_or(&scope->receiving, IpmReceiveActive, __ATOMIC_ACQUIRE)) {
 		if (grant) __atomic_clear(&grant->receiving, __ATOMIC_RELEASE);
 		return no_result(reply, header.sequence);
 	}
 
 	const size_t length = receive_operation(scope, source, header, reader, reply, capacity);
-	if (scope->config.query) finish_query(scope);
+	if (scope->ordered_stop) ipm_ea01_finish_receive(scope);
 	else __atomic_store_n(&scope->receiving, 0, __ATOMIC_RELEASE);
 	if (grant) __atomic_clear(&grant->receiving, __ATOMIC_RELEASE);
 	return length;

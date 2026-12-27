@@ -80,7 +80,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(ipm_frame_access_test PRIVATE "LINKER:--wrap=ipm_code_matches")
     target_compile_definitions(ipm_frame_access_test PRIVATE IPM_TEST_VERIFY_INTERLEAVING)
 
-    foreach (target IN ITEMS ipm_delegation_test ipm_query_test)
+    foreach (target IN ITEMS ipm_delegation_test ipm_query_test ipm_network_test)
         target_link_libraries(${target} PRIVATE Threads::Threads)
         target_compile_definitions(${target} PRIVATE IPM_TEST_CONCURRENCY _POSIX_C_SOURCE=200809L)
     endforeach ()

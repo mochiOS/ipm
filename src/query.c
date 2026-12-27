@@ -4,6 +4,7 @@
  */
 
 #include "query_internal.h"
+#include "ea01_gate.h"
 #include "query_disclosure.h"
 #include "clock_page.h"
 #include "boot_query.h"
@@ -272,9 +273,7 @@ bool ipm_query_send(ipm_ea01_scope_t *scope, ipm_query_grant_t *grant,
 	}
 
 	/* 停止の受付と送出を順序付ける。確定後は送出結果を記録するまで枠を保持する。 */
-	uint8_t active = IpmQueryActive;
-	if (!__atomic_compare_exchange_n(&scope->receiving, &active, IpmQueryActive | IpmQuerySending,
-					 false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+	if (!ipm_ea01_begin_handoff(scope)) {
 		ipm_query_cancel(grant);
 		return false;
 	}

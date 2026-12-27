@@ -8,12 +8,6 @@
 
 #include "query.h"
 
-enum {
-	IpmQueryActive = 1,
-	IpmQueryStopping = 2,
-	IpmQuerySending = 4,
-};
-
 bool ipm_query_settle(const ipm_ea01_scope_config_t *config, size_t index);
 bool ipm_query_bound(const ipm_ea01_scope_config_t *config);
 ipm_ea01_result_t ipm_query_accept(const ipm_ea01_scope_config_t *config, size_t index,
