@@ -16,8 +16,8 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 		       const ipm_device_lease_t *display, const ipm_device_lease_t *input,
 		       size_t display_bytes) {
 	const size_t span = IpmDeviceWindowBytes;
-	const size_t required = 16 + (input ? 5 * span : 2 * span + IpmDisplayPlanBytes);
-	if (!last || !page || size < required || !display ||
+	_Static_assert(16 + 5 * IpmDeviceWindowBytes == IpmDeviceReviewBytes, "device review size");
+	if (!last || !page || size != IpmDeviceReviewBytes || !display ||
 	    display->contract.profile.id != IpmDisplayProfile || last->serial == UINT64_MAX)
 		return false;
 
@@ -38,8 +38,14 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 		    !ipm_device_recheck_window(input, policy, policy + span, span, elapsed) ||
 		    !ipm_input_check_plans(policy + 2 * span, span, display, input, display_bytes))
 			return false;
-	} else if (!ipm_display_check_plan(policy, IpmDisplayPlanBytes, display, display_bytes)) {
-		return false;
+	} else {
+		if (!ipm_display_check_plan(policy, IpmDisplayPlanBytes, display, display_bytes))
+			return false;
+
+		/* 入力を持たない構成では、画面の共有設定より後ろは予約領域。 */
+		for (size_t i = 16 + 2 * span + IpmDisplayPlanBytes; i < size; ++i) {
+			if (page[i]) return false;
+		}
 	}
 
 	*last = (ipm_device_review_t){.serial = serial, .elapsed_ms = elapsed};

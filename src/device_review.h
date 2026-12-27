@@ -8,6 +8,9 @@
 
 #include "device.h"
 
+/* mBoot は表示だけの場合も、入力を含む場合と同じ長さを転送する。 */
+enum { IpmDeviceReviewBytes = 256 };
+
 typedef struct ipm_device_review {
 	uint64_t serial;
 	uint64_t elapsed_ms;

@@ -137,7 +137,7 @@ static void review(void) {
 	Assert(display && lease);
 
 	ipm_device_review_t last = {0};
-	uint8_t single[136];
+	uint8_t single[256] = {0};
 	for (size_t i = 0; i < 112; ++i) single[i] = request[i];
 	for (size_t i = 0; i < 24; ++i) single[112 + i] = request[208 + i];
 	review_time(single, 4999);
@@ -145,13 +145,23 @@ static void review(void) {
 	review_time(single, 10000);
 	Assert(!ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
 	review_time(single, 5000);
+
+	/* 表示だけでも mBoot が送る固定長の末尾まで検査する。 */
 	Assert(!ipm_device_review(&last, single, 112, display, NULL, bytes));
+	Assert(!ipm_device_review(&last, single, 136, display, NULL, bytes));
 	Assert(!ipm_device_review(&last, single, sizeof(single) - 1, display, NULL, bytes));
 	Assert(!ipm_device_review(&last, request, sizeof(request), display, NULL, bytes));
+	uint8_t oversized[257] = {0};
+	for (size_t i = 0; i < sizeof(single); ++i) oversized[i] = single[i];
+	Assert(!ipm_device_review(&last, oversized, sizeof(oversized), display, NULL, bytes));
+	Assert(ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
+
+	single[0] = 2;
+	review_time(single, 10000);
 	for (size_t i = 112; i < sizeof(single); ++i) {
 		single[i] ^= 1;
 		Assert(!ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
-		Assert(!last.serial && !last.elapsed_ms);
+		Assert(last.serial == 1 && last.elapsed_ms == 5000);
 		single[i] ^= 1;
 	}
 	Assert(ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));

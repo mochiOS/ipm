@@ -263,7 +263,9 @@ enum { WindowReview = 0x45410128, WindowDecision = 0x45410129 };
 static uint64_t review_windows(void) {
 	static ipm_device_review_t last;
 	const uint64_t serial = ipm_read_le64(page);
-	const bool valid = ipm_device_review(&last, page, sizeof(page), display_lease, input_lease, DisplayBytes);
+	_Static_assert(IpmDeviceReviewBytes <= sizeof(page), "device review page");
+	const bool valid = ipm_device_review(&last, page, IpmDeviceReviewBytes,
+					     display_lease, input_lease, DisplayBytes);
 #ifdef IPM_TEST_WINDOW_STALL
 	/* 初回の更新は通常どおり完了させ、次の応答直前で CPU を返さなくする。 */
 	if (valid && serial == 2) {
