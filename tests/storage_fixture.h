@@ -123,7 +123,7 @@ static size_t exchange(struct fixture *test, uint16_t kind, const uint8_t *paylo
 				IpmEa01ReplyCapacity);
 }
 
-static void submit_request(struct fixture *test, uint64_t serial, uint8_t authority, bool seal,
+static bool try_submit_request(struct fixture *test, uint64_t serial, uint8_t authority, bool seal,
 			   uint64_t offset, uint64_t size, ipm_ea01_result_t *result) {
 	const char *name = seal ? "::ea::core::file_seal" : "::ea::core::file_write";
 	uint8_t payload[96] = {0x8a, 0x82, (uint8_t)test->scope.config.scope.id,
@@ -150,18 +150,23 @@ static void submit_request(struct fixture *test, uint64_t serial, uint8_t author
 	uint8_t reply[IpmEa01ReplyCapacity] = {0};
 	const size_t length = exchange(test, IpmEa01Submit, payload, at, reply);
 	const uint8_t *body = reply + IpmFrameHeaderSize;
-	if (!result) {
+	if (length == IpmFrameHeaderSize + 4) {
 		const uint8_t none[] = {0x83, 1, 0, 0xf6};
-		Assert(length == IpmFrameHeaderSize + sizeof(none));
 		Assert(!memcmp(body, none, sizeof(none)));
-		return;
+		return false;
 	}
 
-	Assert(length == IpmFrameHeaderSize + 11 + width);
+	Assert(result && length == IpmFrameHeaderSize + 11 + width);
 	Assert(!memcmp(body, (uint8_t[]){0x83, 0, 1, 0x86, 0x82, payload[2], payload[3]}, 7));
 	Assert(!memcmp(body + 7, payload + 4, width));
 	const uint8_t *fields = body + 7 + width;
 	*result = (ipm_ea01_result_t){fields[0], fields[1], fields[2]};
+	return true;
+}
+
+static void submit_request(struct fixture *test, uint64_t serial, uint8_t authority, bool seal,
+			   uint64_t offset, uint64_t size, ipm_ea01_result_t *result) {
+	Assert(try_submit_request(test, serial, authority, seal, offset, size, result) == (result != NULL));
 }
 
 static ipm_ea01_result_t submit(struct fixture *test, uint64_t serial, uint8_t authority,

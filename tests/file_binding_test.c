@@ -11,6 +11,10 @@
 #include <unistd.h>
 #endif
 
+#ifdef IPM_TEST_CONCURRENCY
+#include <pthread.h>
+#endif
+
 struct named_file {
 	struct fixture file;
 	ipm_directory_t parent;
@@ -21,7 +25,11 @@ struct named_file {
 	ipm_ea01_record_t records[8];
 	uint8_t envelopes[8 * 96];
 	uint8_t media[11 * IpmStorageBlock];
+	uint64_t parent_sequence;
 	bool write, link;
+#ifdef IPM_TEST_CONCURRENCY
+	pthread_barrier_t *during_write, *during_unlink;
+#endif
 	unsigned reads, deliveries;
 	ipm_storage_digest_t digests[9];
 #ifdef IPM_TEST_POSIX
@@ -36,8 +44,20 @@ static bool name_permission(void *context, const ipm_ea01_submit_t *submit, ipm_
 	       submit->authority.id == (action == IpmFileCreate ? 6u : 7u);
 }
 
+#ifdef IPM_TEST_CONCURRENCY
+static void pause_change(pthread_barrier_t *pause) {
+	if (!pause) return;
+	pthread_barrier_wait(pause);
+	pthread_barrier_wait(pause);
+}
+#endif
+
 static bool no_dependents(void *context, ipm_ea01_ref_t file) {
+#ifdef IPM_TEST_CONCURRENCY
+	pause_change(((struct named_file *)context)->during_unlink);
+#else
 	(void)context;
+#endif
 	return file.id == 3 && file.generation == 1;
 }
 
@@ -53,7 +73,7 @@ static bool change_name(struct named_file *test, uint8_t serial, bool create) {
 	size_t at = sizeof(head) + strlen(operation);
 	memcpy(payload + at, tail, sizeof(tail));
 	at += sizeof(tail) - (create ? 0u : 3u);
-	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)at, ++test->file.sequence);
+	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)at, ++test->parent_sequence);
 	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
 	const size_t size = ipm_directory_receive(&test->catalog, source, frame, IpmFrameHeaderSize + at,
 						 reply, sizeof(reply));
@@ -64,6 +84,9 @@ static bool change_name(struct named_file *test, uint8_t serial, bool create) {
 static bool extent_permission(void *context, ipm_storage_boundary_t action,
 			      const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
 	const struct named_file *test = context;
+#ifdef IPM_TEST_CONCURRENCY
+	if (action == IpmStorageWrite) pause_change(test->during_write);
+#endif
 	if (action == IpmStorageRead || action == IpmStorageDisclose)
 		return submit->authority.id == 7 && submit->authority.generation == 1;
 	if (action != IpmStorageBind && action != IpmStorageBindPublish)
@@ -90,7 +113,7 @@ static void prepare_named(struct named_file *test) {
 	prepare(&test->file, 11, 3);
 	test->catalog = (ipm_directory_catalog_t){.slots = &test->slot, .capacity = 1};
 	const ipm_directory_policy_t policy = {.directory = {5, 1}, .first_file = 3,
-		.authorize = name_permission, .can_unlink = no_dependents};
+		.authorize = name_permission, .can_unlink = no_dependents, .context = test};
 	const ipm_ea01_scope_config_t config = {
 		.scope = {13, 1}, .owner = {1, 1}, .recipient = {17, 1},
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
@@ -286,6 +309,16 @@ static void stop_before_initialization_commit(void) {
 	}
 }
 
+static void changed_reservation_keeps_name(void) {
+	struct named_file test;
+	prepare_named(&test);
+	register_file(&test.file);
+	test.file.storage.file.generation++;
+	Assert(!change_name(&test, 2, false));
+	Assert(test.entries[0].linked && test.parent.version == 1);
+	Assert(!test.file.scope.receiving && !test.parent.scope.receiving);
+}
+
 static void stop_during_initialization(void) {
 	struct named_file test;
 	for (unsigned stage = 0; stage < 3; ++stage) {
@@ -386,13 +419,21 @@ static void initialize_temporary_file(void) {
 }
 #endif
 
+#ifdef IPM_TEST_CONCURRENCY
+#include "file_unlink.h"
+#endif
+
 int main(void) {
+#ifdef IPM_TEST_CONCURRENCY
+	RunTest(write_and_unlink_are_exclusive);
+#endif
 #ifdef IPM_TEST_POSIX
 	RunTest(initialize_temporary_file);
 #endif
 	RunTest(reservation_needs_owner_and_exclusivity);
 	RunTest(binding_requires_both_rights_and_exact_range);
 	RunTest(stop_before_initialization_commit);
+	RunTest(changed_reservation_keeps_name);
 	RunTest(stop_during_initialization);
 	RunTest(incomplete_initialization_stays_private);
 	RunTest(read_published_extent);

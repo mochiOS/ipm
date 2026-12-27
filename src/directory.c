@@ -4,7 +4,7 @@
  */
 
 #include "directory_internal.h"
-#include "storage.h"
+#include "storage_internal.h"
 #include "clock_page.h"
 #include "ea01_pending.h"
 #include "ea01_gate.h"
@@ -42,12 +42,14 @@ static bool current(const ipm_directory_t *directory, ipm_ea01_ref_t parent, uin
 /* 番号から予約済みの行を引き、現在の名前と所有者に対応する世代だけを返す。 */
 ipm_directory_entry_t *ipm_directory_file(const ipm_directory_t *directory, ipm_ea01_ref_t file,
 					 ipm_ea01_ref_t owner) {
-	if (!directory || !ipm_directory_registered(directory) || directory->closed ||
-	    directory->slot->stop->closed || file.id < directory->slot->policy.first_file)
+	if (!directory || !ipm_directory_registered(directory) ||
+	    __atomic_load_n(&directory->closed, __ATOMIC_ACQUIRE) ||
+	    __atomic_load_n(&directory->slot->stop->closed, __ATOMIC_ACQUIRE) ||
+	    file.id < directory->slot->policy.first_file)
 		return NULL;
 
 	const uint64_t index = file.id - directory->slot->policy.first_file;
-	if (index >= directory->count) return NULL;
+	if (index >= __atomic_load_n(&directory->count, __ATOMIC_ACQUIRE)) return NULL;
 	ipm_directory_entry_t *entry = &directory->slot->entries[index];
 	return entry->linked && same_ref(entry->file, file) && same_ref(entry->owner, owner) ? entry : NULL;
 }
@@ -82,24 +84,28 @@ static ipm_ea01_result_t create(ipm_directory_t *directory, const ipm_ea01_submi
 		return denied;
 
 	directory->slot->entries[slot] = entry;
-	__atomic_store_n(&directory->count, slot + 1, __ATOMIC_RELAXED);
+	__atomic_store_n(&directory->count, slot + 1, __ATOMIC_RELEASE);
 	directory->version++;
 	return success;
 }
 
-static bool idle(const ipm_directory_entry_t *entry) {
-	return !entry->reservation || entry->reservation->phase == IpmStorageReady;
+static bool idle(const ipm_directory_t *directory, const ipm_directory_entry_t *entry) {
+	const ipm_storage_t *file = entry->reservation;
+	if (!file) return true;
+
+	return file->directory == directory && ipm_storage_registered(file) &&
+	       same_ref(file->file, entry->file) && same_ref(file->scope->config.owner, entry->owner) &&
+	       file->phase == IpmStorageReady;
 }
 
-static ipm_ea01_result_t unlink_entry(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
-				      ipm_cbor_span_t name) {
-	ipm_directory_entry_t *entry = lookup(directory, name);
-	if (!entry || !idle(entry)) return denied;
+static ipm_ea01_result_t commit_unlink(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
+				       ipm_directory_entry_t *entry) {
+	if (!idle(directory, entry)) return denied;
 
 	/* 認可した世代と依存確認後の対象が同じ場合だけ、名前を外す。 */
 	const ipm_directory_entry_t target = *entry;
 	if (!allowed(directory, submit, IpmFileUnlink, &target) || !entry->linked ||
-	    entry->reservation != target.reservation || !idle(entry) ||
+	    entry->reservation != target.reservation || !idle(directory, entry) ||
 	    !same_ref(entry->file, target.file) || !same_ref(entry->owner, target.owner) ||
 	    entry->length != target.length || memcmp(entry->name, target.name, target.length) ||
 	    !ipm_ea01_begin_handoff(&directory->scope))
@@ -108,6 +114,21 @@ static ipm_ea01_result_t unlink_entry(ipm_directory_t *directory, const ipm_ea01
 	entry->linked = false;
 	directory->version++;
 	return success;
+}
+
+/* 親の受付中に対象ファイルだけを確保する。書き込みや公開が進行中なら待たない。 */
+static ipm_ea01_result_t unlink_entry(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
+				      ipm_cbor_span_t name) {
+	ipm_directory_entry_t *entry = lookup(directory, name);
+	if (!entry) return denied;
+	if (!entry->reservation) return commit_unlink(directory, submit, entry);
+
+	ipm_ea01_scope_t *scope = entry->reservation->scope;
+	if (!scope || !ipm_ea01_begin_observation(scope)) return denied;
+
+	const ipm_ea01_result_t result = commit_unlink(directory, submit, entry);
+	ipm_ea01_finish_receive(scope);
+	return result;
 }
 
 ipm_ea01_result_t ipm_directory_issue(void *context, const ipm_ea01_submit_t *submit) {

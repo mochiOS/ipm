@@ -11,7 +11,7 @@
 static bool close_directory(void *context, ipm_ea01_ref_t target) {
 	ipm_directory_t *directory = context;
 	if (!same_ref(directory->slot->policy.directory, target)) return false;
-	directory->closed = true;
+	__atomic_store_n(&directory->closed, true, __ATOMIC_RELEASE);
 	return true;
 }
 

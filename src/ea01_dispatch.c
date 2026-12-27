@@ -170,18 +170,21 @@ static void close_queries(ipm_ea01_scope_t *scope) {
 	}
 }
 
+static void close_target(ipm_ea01_scope_t *scope, ipm_ea01_control_record_t *record) {
+	const ipm_ea01_controls_t *controls = &scope->config.controls;
+	close_queries(scope);
+	const bool closed = controls->close(controls->context, record->target);
+	__atomic_store_n(&record->closed, closed, __ATOMIC_RELEASE);
+}
+
 /* 停止側は使用中の記録を書き換えず、受付担当が解放前に遮断を引き取る。 */
 void ipm_ea01_finish_receive(ipm_ea01_scope_t *scope) {
 	uint8_t expected = __atomic_load_n(&scope->receiving, __ATOMIC_RELAXED) & ~IpmReceiveStopping;
 	if (__atomic_compare_exchange_n(&scope->receiving, &expected, 0, false,
 					__ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
 
-	const ipm_ea01_controls_t *controls = &scope->config.controls;
-	ipm_ea01_control_record_t *record = &controls->records[0];
-	if (!scope->query_closed && !record->closed) {
-		close_queries(scope);
-		record->closed = controls->close(controls->context, record->target);
-	}
+	ipm_ea01_control_record_t *record = &scope->config.controls.records[0];
+	if (!scope->query_closed && !record->closed) close_target(scope, record);
 	__atomic_store_n(&scope->receiving, 0, __ATOMIC_RELEASE);
 }
 
@@ -197,10 +200,7 @@ bool ipm_query_poll(ipm_ea01_scope_t *scope, size_t index) {
 
 static bool apply_control(ipm_ea01_scope_t *scope, ipm_ea01_control_record_t *record, bool stop) {
 	const ipm_ea01_controls_t *controls = &scope->config.controls;
-	if (!record->closed && stop) {
-		close_queries(scope);
-		record->closed = controls->close(controls->context, record->target);
-	}
+	if (!record->closed && stop) close_target(scope, record);
 	if (!record->closed) return false;
 	if (record->phase == IpmEa01ControlStopped) return true;
 
