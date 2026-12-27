@@ -1,0 +1,9 @@
+#include <effect.idl>
+
+module ledger {
+    interface Rules {
+        @ea::invariant
+        @ea::reads("::ipm::MemoryResource,::ipm::ResourceAlias")
+        ea::PolicyResult layout();
+    };
+};

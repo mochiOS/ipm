@@ -381,6 +381,12 @@ static bool alias_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_
 	return text(reader, "::ipm::MemoryResource");
 }
 
+/* 外部の不変条件に渡せるのは、IPM が提供する読取り専用の台帳型だけ。 */
+static bool ledger_type(ipm_cbor_span_t name) {
+	return named(name, "::ipm::MemoryResource") || named(name, "::ipm::MemoryResourceRef") ||
+	       named(name, "::ipm::ResourceAlias") || named(name, "::ipm::ResourceAliasRef");
+}
+
 static bool module_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index) {
 	const ipm_cbor_span_t name = types->names[index];
 	/* 実資源の提供元は固定し、物理アドレスは公開しない。 */
@@ -470,7 +476,9 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 						   reader->offset - bodies[i].offset};
 		const ipm_boot_module_t *owner = ipm_boot_type_owner(set, module, types->names[i], descriptor);
 		if (!owner) return IpmBootDependency;
-		system_type[i] = (owner == module || selected) && named(owner->name, "::ipm");
+		/* 提供元・直接依存・記述子の一致を確認した型に限って解釈する。 */
+		system_type[i] = named(owner->name, "::ipm") &&
+				 (owner == module || selected || ledger_type(name));
 	}
 
 	if (!types->order.count || next + (types->order.extended ? 3 : 0) != count) return IpmBootPolicy;
