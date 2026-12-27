@@ -9,8 +9,11 @@ module contract {
     @ea::lifecycle(ea::EXPLICIT)
     struct Item { uint64 state; };
 
+    @ea::reference("::contract::Counter")
+    struct CounterRef { ea::ObjectRef value; };
+
     @ea::reference("::contract::Item")
-    struct ItemRef { ea::ObjectRef value; };
+    struct Handle { ea::ObjectRef value; };
 
     interface Rules {
         @ea::invariant

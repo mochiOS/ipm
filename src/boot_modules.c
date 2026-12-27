@@ -273,20 +273,26 @@ static bool edge_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t
 	return true;
 }
 
-/* 型名の間に別の宣言が入っても、参照先の名前と種別で結び付ける。 */
-static bool reference_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index) {
+static bool reference_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index,
+			   const uint8_t *owners) {
 	ipm_cbor_span_t target;
 	if (!array(reader, 3) || !number(reader, 5) ||
 	    ipm_cbor_read_text(reader, &target) != IpmCborOk) return false;
 
 	const uint8_t object = member_id(types, target);
-	const ipm_cbor_span_t name = types->names[index];
-	if (object < CoreTypes || object >= index || types->reference[object] ||
-	    (!types->kind[object] && object != types->memory_resource && object != types->resource_alias) ||
-	    name.len != target.len + 3 || memcmp(name.data, target.data, target.len) ||
-	    memcmp(name.data + target.len, "Ref", 3)) return false;
+	if (object < CoreTypes || object >= MaxBootTypes || types->reference[object]) return false;
 
 	const uint8_t kind = types->kind[object];
+	if (owners) {
+		/* 外部参照は同じ提供元の保護対象だけを指せる。 */
+		if (!ipm_external_kind(kind) || owners[index] != owners[object]) return false;
+	} else {
+		const ipm_cbor_span_t name = types->names[index];
+		if (object >= index || (!kind && object != types->memory_resource && object != types->resource_alias) ||
+		    name.len != target.len + 3 || memcmp(name.data, target.data, target.len) ||
+		    memcmp(name.data + target.len, "Ref", 3)) return false;
+	}
+
 	const bool edge = object == types->resource_alias || ipm_edge_kind(kind);
 	if (!number(reader, object == types->memory_resource ? 1 : edge ? 2 : 0)) return false;
 	types->reference[object] = (uint8_t)index;
@@ -406,7 +412,7 @@ static bool module_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size
 	}
 	if (named(name, "::ipm::ResourceAlias")) return alias_type(reader, types, index);
 	if (named(name, "::ipm::MemoryResourceRef") || named(name, "::ipm::ResourceAliasRef"))
-		return reference_type(reader, types, index);
+		return reference_type(reader, types, index, NULL);
 
 	for (size_t i = 0; i < sizeof(exposed) / sizeof(exposed[0]); i++) {
 		if (named(name, exposed[i].object)) {
@@ -414,7 +420,7 @@ static bool module_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size
 			return object_type(reader, types, index);
 		}
 		if (named(name, exposed[i].reference))
-			return reference_type(reader, types, index);
+			return reference_type(reader, types, index, NULL);
 	}
 
 	ipm_cbor_reader_t descriptor = *reader;
@@ -424,7 +430,7 @@ static bool module_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size
 	descriptor = *reader;
 	if (array(&descriptor, 3)) {
 		ipm_cbor_reader_t tag = descriptor;
-		if (number(&tag, 5)) return reference_type(reader, types, index);
+		if (number(&tag, 5)) return reference_type(reader, types, index, NULL);
 		*reader = descriptor;
 		return array_type(reader, types, index);
 	}
@@ -448,14 +454,6 @@ static bool valid_endpoint(const ipm_boot_types_t *types, uint8_t index) {
 static ipm_boot_result_t external_type(ipm_cbor_reader_t *body, ipm_boot_types_t *types, size_t index,
 				       ipm_boot_rules_t *rules, bool owner) {
 	ipm_cbor_reader_t probe = *body;
-	if (array(&probe, 3) && number(&probe, 5)) {
-		if (!reference_type(body, types, index)) return IpmBootType;
-		for (size_t i = CoreTypes; i < index; i++) {
-			if (types->reference[i] == index && ipm_external_kind(types->kind[i])) return IpmBootOk;
-		}
-		return IpmBootType;
-	}
-	probe = *body;
 	if (!array(&probe, 4) || !number(&probe, 6))
 		return value_type(body, types, index) ? IpmBootOk : IpmBootType;
 
@@ -484,7 +482,8 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 	ipm_cbor_span_t previous = {0};
 
 	/* 名前順を検査しながら、連続した Core 型の位置を記録する。 */
-	enum { ExternalOwner, ExternalImport, SystemType, RestrictedType } access[MaxBootTypes];
+	enum { ExternalOwner, ExternalImport, ExternalReference, SystemType, RestrictedType } access[MaxBootTypes];
+	uint8_t owners[MaxBootTypes];
 	ipm_cbor_reader_t bodies[MaxBootTypes];
 	size_t next = CoreTypes;
 	module->defines_value = false;
@@ -517,7 +516,10 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 		if (!owner) return IpmBootDependency;
 		/* 提供元・直接依存・記述子の一致を確認した型に限って解釈する。 */
 		if (!named(owner->name, "::ipm")) {
+			owners[i] = (uint8_t)(owner - set->modules);
+			ipm_cbor_reader_t probe = bodies[i];
 			access[i] = owner == module ? ExternalOwner : ExternalImport;
+			if (array(&probe, 3) && number(&probe, 5)) access[i] = ExternalReference;
 			if (owner == module) module->defines_value = true;
 			continue;
 		}
@@ -527,6 +529,7 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 	if (!types->order.count || next + (types->order.extended ? 3 : 0) != count) return IpmBootType;
 	for (size_t i = CoreTypes; i < next; i++) {
 		if (access[i] != SystemType && resource_descriptor(bodies[i])) return IpmBootDependency;
+		if (access[i] == ExternalReference) continue;
 		if (access[i] == ExternalOwner || access[i] == ExternalImport) {
 			const ipm_boot_result_t result = external_type(&bodies[i], types, i, rules, access[i] == ExternalOwner);
 			if (result != IpmBootOk) return result;
@@ -541,6 +544,10 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 			return access[i] == RestrictedType ? IpmBootAccess : IpmBootType;
 	}
 	for (size_t i = CoreTypes; i < next; i++) {
+		/* 名前順で参照が先に現れる場合も、全対象を登録してから解決する。 */
+		if (access[i] == ExternalReference &&
+		    (!reference_type(&bodies[i], types, i, owners) || ipm_cbor_finish(&bodies[i]) != IpmCborOk))
+			return IpmBootType;
 		if (types->kind[i] >= IpmEdge && types->kind[i] < IpmExternal &&
 		    (!types->logical_ref || !types->reference[i])) return IpmBootType;
 	}

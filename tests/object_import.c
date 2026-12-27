@@ -13,7 +13,7 @@ ea_policy_result_t ea_ipm_Imported_bounded_invariant(const ea_state_t *state)
 	if (count == 0u)
 		return Pass;
 
-	ea_contract_ItemRef_t ref;
+	ea_contract_Handle_t ref;
 	ea_contract_Item_t item = {0u};
 	if (ea_contract_Item_ref_at(state, 0u, &ref) != Ok)
 		return Error;

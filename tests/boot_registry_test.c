@@ -3026,6 +3026,22 @@ static bool load_pair(const char *owner, const char *consumer, const char *first
 	return append_module(owner, provider) && append_module(consumer, user);
 }
 
+/* 参照名の順序に関係なく、未登録の対象や異なる参照種別を拒否する。 */
+static void imported_references(void) {
+	static const char item[] = "::contract::Item";
+	const size_t tag = 3 + sizeof(item) - 1;
+	uint8_t *ref = descriptor_after("::contract::Handle", tag + 1);
+	if (!ref || memcmp(ref + 3, item, sizeof(item) - 1)) {
+		Assert(false);
+		return;
+	}
+
+	check_change(ref + tag - 1, 'X', IpmBootType);
+	check_change(ref + tag, 1, IpmBootType);
+	check_change(ref + tag, 2, IpmBootType);
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+}
+
 /* 定義元では Counter の後、利用側では先頭になる Item の識別を確認する。 */
 static void imported_objects(void) {
 	if (ipm_check_boot_modules(image, size, &initial, &rules) != IpmBootOk) {
@@ -3265,6 +3281,7 @@ static void initial_rule_limit(void) {
 int main(int argc, char **argv) {
 	if (argc != 18 || !load(argv[1])) return 1;
 	if (!load_pair(argv[16], argv[17], "::contract", "::ipm")) return 1;
+	RunTest(imported_references);
 	RunTest(imported_objects);
 	RunTest(external_boot_profile);
 	if (!load_pair(argv[14], argv[15], "::contract", "::ipm")) return 1;
