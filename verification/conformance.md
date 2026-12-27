@@ -2788,6 +2788,25 @@ out/measure/ipm_invariant_benchmark
 入れ替えて測る。出力は CLOCK_MONOTONIC で計測した1回あたりの平均時間（ns）。
 検証対象の構築、変更検出、規則評価、証票更新を含む。VM 間通信は含まない。
 
+### 関係の検索時間
+
+同じ Release 設定で、端点2件とその間の並行する辺14件を置く。絞り込みなし、始点のみ、
+終点のみ、両端の各条件で、先頭と末尾の取得、件数の取得を比較する。
+
+```sh
+cmake --preset host-debug -B out/measure -DCMAKE_BUILD_TYPE=Release
+cmake --build out/measure --target ipm_relation_benchmark
+out/measure/ipm_relation_benchmark
+```
+
+各条件20万回の予行後、実行順をずらしながら各20万回を11組計測する。CSV の ns_per_call は
+CLOCK_MONOTONIC による各組の平均時間（ns）。入力の準備、IPM 内部の ipm_boot_edge 呼び出し、
+結果と依存記録の照合を含む。通信、規則全体の評価、署名の検査は含まない。
+異なる版を比較する場合は両方に同じ計測用ソースとビルド対象を置き、同一の論理 CPU に固定し、
+旧版、新版、新版、旧版の順で別々に記録する。各版・各条件で22組の中央値を使う。
+条件が一致しない辺を含む場合の件数、位置、範囲外の判定は boot_registry_test の
+mixed_endpoints で別に検査する。
+
 ## EA01 と EAP1 の共通フレーム検査（EA-T31）
 
 型の決まった部分は各フィールドを直接読み、任意値は外側の配列を含む深さで検査する。

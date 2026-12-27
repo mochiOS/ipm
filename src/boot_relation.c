@@ -76,6 +76,70 @@ static uint64_t matched_endpoint(ipm_observation_t *view, ipm_ea01_ref_t ref, ui
 	return ipm_charge_scan(view) == IpmLookupOk ? known : 0;
 }
 
+/* 絞り込みがなければ、型の一致だけで列挙できる。 */
+static const ipm_fact_t *edge_at(const ipm_certificates_t *state, uint8_t kind, uint64_t position) {
+	uint64_t count = 0;
+	for (size_t i = 0; i < state->count; i++) {
+		const ipm_fact_t *edge = &state->facts[i];
+		if (edge->kind == kind && count++ == position) return edge;
+	}
+	return NULL;
+}
+
+/* 片端だけを指定した場合は、走査前に照合する側を決める。 */
+static uint64_t count_endpoint(const ipm_certificates_t *state, uint8_t kind,
+			       unsigned side, ipm_ea01_ref_t ref) {
+	uint64_t count = 0;
+	for (size_t i = 0; i < state->count; i++) {
+		const ipm_fact_t *edge = &state->facts[i];
+		if (edge->kind == kind && same_ref(ref, edge->links[side])) count++;
+	}
+	return count;
+}
+
+static uint64_t edge_count(const ipm_certificates_t *state, uint8_t kind,
+			   const ipm_fact_t *left, const ipm_fact_t *right) {
+	uint64_t count = 0;
+	if (!left && !right) {
+		for (size_t i = 0; i < state->count; i++) count += state->facts[i].kind == kind;
+		return count;
+	}
+
+	if (!left) return count_endpoint(state, kind, 1, right->ref);
+	if (!right) return count_endpoint(state, kind, 0, left->ref);
+	for (size_t i = 0; i < state->count; i++) {
+		const ipm_fact_t *edge = &state->facts[i];
+		if (edge->kind != kind || !same_ref(left->ref, edge->links[0])) continue;
+		if (!same_ref(right->ref, edge->links[1])) continue;
+		count++;
+	}
+	return count;
+}
+
+static const ipm_fact_t *filtered_edge(const ipm_certificates_t *state, uint8_t kind,
+				       const ipm_fact_t *left, const ipm_fact_t *right, uint64_t position) {
+	if (!left && !right) return edge_at(state, kind, position);
+
+	uint64_t seen = 0;
+	if (!left || !right) {
+		const unsigned side = left ? 0 : 1;
+		const ipm_ea01_ref_t ref = (left ? left : right)->ref;
+		for (size_t i = 0; i < state->count; i++) {
+			const ipm_fact_t *edge = &state->facts[i];
+			if (edge->kind == kind && same_ref(ref, edge->links[side]) && seen++ == position) return edge;
+		}
+		return NULL;
+	}
+
+	for (size_t i = 0; i < state->count; i++) {
+		const ipm_fact_t *edge = &state->facts[i];
+		if (edge->kind != kind || !same_ref(left->ref, edge->links[0]) ||
+		    !same_ref(right->ref, edge->links[1])) continue;
+		if (seen++ == position) return edge;
+	}
+	return NULL;
+}
+
 static bool read_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
 	const uint8_t action = ins->arg, kind = ins->source;
 	const ipm_edge_types_t pair = ins->operand.endpoints;
@@ -88,36 +152,25 @@ static bool read_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uin
 
 	ipm_observation_t selected = *view;
 	selected.candidate = state;
-	const ipm_fact_t *left = ipm_boot_source(view, source);
-	const ipm_fact_t *right = ipm_boot_source(view, target);
+	const ipm_fact_t *left = source ? ipm_boot_source(view, source) : NULL;
+	const ipm_fact_t *right = target ? ipm_boot_source(view, target) : NULL;
 	const uint64_t a = left ? resolve_endpoint(&selected, left->ref, pair.source) : 0;
 	if (source && !a) goto fail;
 	const uint64_t b = right ? resolve_endpoint(&selected, right->ref, pair.target) : 0;
 	if (target && !b) goto fail;
 
-	uint64_t count = 0;
-	const ipm_fact_t *match = NULL;
-	for (size_t i = 0; i < state->count; i++) {
-		const ipm_fact_t *edge = &state->facts[i];
-		if (edge->kind != kind || (left && !same_ref(left->ref, edge->links[0])) ||
-		    (right && !same_ref(right->ref, edge->links[1]))) continue;
-		count++;
-		if (action != BootEdgeAt || count - 1 != position) continue;
-		match = edge;
-		break;
-	}
-
 	/* 列挙位置は集合全体に依存する。途中で見つかっても全件分の依存を残す。 */
 	selected.reads |= (UINT32_C(1) << state->count) - 1;
-	if (action == BootEdgeAt && !match) {
-		ipm_observation_fail(&selected, IpmLookupOutOfRange);
-		goto fail;
-	}
-
 	if (action == BootEdgeCount) {
 		stack[*depth - 1] = IpmLookupOk;
-		stack[(*depth)++] = count;
+		stack[(*depth)++] = edge_count(state, kind, left, right);
 	} else {
+		const ipm_fact_t *match = filtered_edge(state, kind, left, right, position);
+		if (!match) {
+			ipm_observation_fail(&selected, IpmLookupOutOfRange);
+			goto fail;
+		}
+
 		const uint64_t from = matched_endpoint(&selected, match->links[0], pair.source, a);
 		if (!from) goto fail;
 		const uint64_t to = matched_endpoint(&selected, match->links[1], pair.target, b);

@@ -130,6 +130,9 @@ endif ()
 if (UNIX)
     add_executable(ipm_invariant_benchmark EXCLUDE_FROM_ALL tests/invariant_benchmark.c)
     target_link_libraries(ipm_invariant_benchmark PRIVATE ipm_core)
+
+    add_executable(ipm_relation_benchmark EXCLUDE_FROM_ALL tests/relation_benchmark.c)
+    target_link_libraries(ipm_relation_benchmark PRIVATE ipm_core)
 endif ()
 
 # モジュールの検証・評価処理を固定された通信領域の手前に収める。

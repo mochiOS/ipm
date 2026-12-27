@@ -1136,7 +1136,46 @@ static void moved_endpoints(unsigned filters) {
 	Assert(view.fault == IpmLookupInvalid && depth == 1);
 }
 
+/* 始点だけ、終点だけ、両端が一致する辺を同じ集合に置く。 */
+static void mixed_endpoints(void) {
+	const ipm_certificates_t state = {.count = 6, .facts = {
+		{.ref = {32, 1}, .kind = IpmLogical}, {.ref = {33, 1}, .kind = IpmLogical},
+		{.ref = {95, 1}, .kind = IpmLogical},
+		{.ref = {96, 1}, .kind = IpmEdge, .links = {{32, 1}, {33, 1}}},
+		{.ref = {97, 1}, .kind = IpmEdge, .links = {{33, 1}, {95, 1}}},
+		{.ref = {98, 1}, .kind = IpmEdge, .links = {{32, 1}, {95, 1}}}}};
+	const struct {
+		uint64_t source, target, count, first;
+	} cases[] = {{0, 0, 3, 4}, {1, 0, 2, 4}, {0, 3, 2, 5}, {1, 3, 1, 6}};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		ipm_instruction_t ins = {
+			.arg = BootEdgeCount, .source = IpmEdge, .operand.endpoints = {IpmLogical, IpmLogical}};
+		ipm_observation_t view = edge_view(&state, false, InitialFuel);
+		uint64_t count[3] = {0, cases[i].source, cases[i].target};
+		size_t depth = 3;
+		Assert(ipm_boot_edge(&ins, &view, count, &depth));
+		Assert(depth == 2 && count[1] == cases[i].count);
+
+		ins.arg = BootEdgeAt;
+		uint64_t first[5] = {0, cases[i].source, cases[i].target, 0};
+		depth = 4;
+		Assert(ipm_boot_edge(&ins, &view, first, &depth));
+		Assert(depth == 5 && first[1] == cases[i].first);
+		uint64_t last[5] = {0, cases[i].source, cases[i].target, cases[i].count - 1};
+		depth = 4;
+		Assert(ipm_boot_edge(&ins, &view, last, &depth));
+		Assert(depth == 5 && last[1] == 6 && last[2] == 1 && last[3] == 3);
+
+		uint64_t missing[5] = {0, cases[i].source, cases[i].target, UINT64_MAX};
+		depth = 4;
+		Assert(!ipm_boot_edge(&ins, &view, missing, &depth));
+		Assert(view.fault == IpmLookupOutOfRange && depth == 1 && view.reads == 63);
+	}
+}
+
 static void relation_order(void) {
+	mixed_endpoints();
 	for (unsigned filters = 0; filters < 4; filters++) moved_endpoints(filters);
 
 	ipm_fact_t facts[] = {
