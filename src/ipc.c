@@ -1,0 +1,204 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "ipc.h"
+#include "clock_page.h"
+#include "ea01_gate.h"
+#include "ea01_pending.h"
+#include "ea01_ref.h"
+#include "region.h"
+
+#include <string.h>
+
+static const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+static const ipm_ea01_result_t completed = {IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+
+/* 両端から同時に停止されても、旧メッセージを再公開しない。 */
+static bool close_channel(void *context, ipm_ea01_ref_t channel) {
+	ipm_ipc_t *ipc = context;
+	if (!same_ref(channel, ipc->policy.channel)) return false;
+	__atomic_store_n(&ipc->closed, true, __ATOMIC_RELEASE);
+	__atomic_store_n(&ipc->pending.serial, 0, __ATOMIC_RELEASE);
+	return true;
+}
+
+static ipm_ea01_control_phase_t stopped(void *context, ipm_ea01_ref_t channel) {
+	const ipm_ipc_t *ipc = context;
+	return same_ref(ipc->policy.channel, channel) && __atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE)
+		? IpmEa01ControlStopped : IpmEa01ControlBlocked;
+}
+
+static bool matches(ipm_cbor_reader_t *reader, ipm_ea01_ref_t object, uint64_t epoch) {
+	ipm_ea01_ref_t ref;
+	return read_ref(reader, &ref) && same_ref(ref, wire_ref(object, epoch));
+}
+
+static bool allows(const ipm_ipc_t *ipc, ipm_ea01_ref_t authority, uint32_t right, ipm_ea01_ref_t object) {
+	const ipm_ea01_scope_t *side = right == IpmIpcReceive ? &ipc->target : &ipc->source;
+	return ipc->policy.check(ipc->policy.context, side->config.owner, authority, right, object, 0, 1);
+}
+
+static bool may_send(const ipm_ipc_t *ipc, const ipm_ipc_message_t *unit) {
+	return allows(ipc, unit->authority, IpmIpcSend, unit->channel) &&
+	       ipc->policy.check(ipc->policy.context, ipc->source.config.owner, unit->authority,
+				 IpmIpcRead, unit->buffer, unit->offset, unit->length);
+}
+
+/* 両方の受付を保持したまま、停止要求と確定の先後を決める。 */
+static bool commit(ipm_ipc_t *ipc) {
+	ipm_time_limit_t *limit = ipc->policy.limit;
+	if (!ipm_time_permits(limit)) {
+		if (limit->closed) close_channel(ipc, ipc->policy.channel);
+		return false;
+	}
+	return ipm_ea01_begin_handoff(&ipc->source) && ipm_ea01_begin_handoff(&ipc->target);
+}
+
+static bool connect_channel(ipm_ipc_t *ipc, ipm_ea01_ref_t authority, ipm_cbor_reader_t *reader) {
+	const uint64_t epoch = ipc->source.config.reference_epoch;
+	const ipm_ea01_ref_t from = ipc->source.config.recipient, to = ipc->target.config.recipient;
+	if (ipc->connected || !matches(reader, from, epoch) || !matches(reader, to, epoch) ||
+	    ipm_cbor_finish(reader) != IpmCborOk || !allows(ipc, authority, IpmIpcLink, from) ||
+	    !allows(ipc, authority, IpmIpcLink, to) || !commit(ipc)) return false;
+
+	ipc->connected = true;
+	return true;
+}
+
+/* 通常の受付記録、制御記録、通信路の内部状態を Buffer として開示しない。 */
+static bool separate_storage(ipm_region_t region, const ipm_ea01_scope_config_t *side) {
+	if (side->count > SIZE_MAX / sizeof(*side->records) || side->controls.count != 1) return false;
+	const ipm_region_t storage[] = {
+		{side->records, side->count * sizeof(*side->records)},
+		{side->envelopes, side->envelope_capacity},
+		{side->controls.records, sizeof(*side->controls.records)}};
+	return ipm_disjoint(region, storage, sizeof(storage) / sizeof(storage[0]));
+}
+
+static bool separate_buffer(const ipm_ipc_t *ipc, ipm_cbor_span_t input) {
+	const ipm_region_t buffer = {input.data, input.len};
+	const ipm_region_t state = {ipc, sizeof(*ipc)};
+	return ipm_disjoint(buffer, &state, 1) && separate_storage(buffer, &ipc->source.config) &&
+	       separate_storage(buffer, &ipc->target.config);
+}
+
+static bool enqueue(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, ipm_cbor_reader_t *reader) {
+	const ipm_ipc_policy_t *policy = &ipc->policy;
+	ipm_ipc_message_t unit = {
+		.channel = policy->channel, .source = ipc->source.config.recipient, .target = ipc->target.config.recipient,
+		.buffer = policy->buffer, .authority = request->authority, .serial = request->serial,
+		.version = ipc->version};
+	if (ipc->pending.serial || !unit.version || !ipc->input.data ||
+	    !matches(reader, unit.buffer, ipc->source.config.reference_epoch) ||
+	    ipm_cbor_read_uint(reader, &unit.offset) != IpmCborOk ||
+	    ipm_cbor_read_uint(reader, &unit.length) != IpmCborOk || ipm_cbor_finish(reader) != IpmCborOk ||
+	    !unit.length || unit.length > policy->max_length || unit.offset > ipc->input.len ||
+	    unit.length > ipc->input.len - unit.offset || ipc->sent >= policy->messages ||
+	    unit.length > policy->bytes - ipc->bytes) return false;
+
+	/* 受信先にはまだ見せない。送出枠は受信取消や応答喪失でも返却しない。 */
+	const ipm_cbor_span_t input = ipc->input;
+	if (!separate_buffer(ipc, input) || !may_send(ipc, &unit) || unit.version != ipc->version || input.data != ipc->input.data ||
+	    input.len != ipc->input.len) return false;
+	memcpy(ipc->snapshot, input.data + unit.offset, (size_t)unit.length);
+	if (!commit(ipc)) return false;
+	ipc->sent++;
+	ipc->bytes += unit.length;
+	ipc->pending = unit;
+	return true;
+}
+
+static bool disclose(ipm_ipc_t *ipc, ipm_ea01_ref_t authority) {
+	const ipm_ipc_message_t *unit = &ipc->pending;
+	if (!unit->serial || !allows(ipc, authority, IpmIpcReceive, unit->channel)) return false;
+
+	/* 発行後に元の開示権限を失った場合は、再許可されても旧本文を渡さない。 */
+	if (!may_send(ipc, unit)) {
+		ipc->pending = (ipm_ipc_message_t){0};
+		return false;
+	}
+	if (!commit(ipc)) return false;
+
+	ipc->received++;
+	ipc->last_delivery = *unit;
+	ipc->pending = (ipm_ipc_message_t){0};
+	ipc->policy.deliver(ipc->policy.context, &ipc->last_delivery, ipc->snapshot);
+	return true;
+}
+
+static bool named(ipm_cbor_span_t name, const char *expected, size_t length) {
+	return name.len == length && !memcmp(name.data, expected, length);
+}
+
+static bool operate(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, bool sender) {
+	static const char connect[] = "::ea::core::ipc_connect", send[] = "::ea::core::ipc_send";
+	static const char receive[] = "::ea::core::ipc_receive", disconnect[] = "::ea::core::ipc_disconnect";
+	ipm_cbor_reader_t reader = {request->arguments.data, request->arguments.len, 0};
+	const ipm_cbor_span_t name = request->operation;
+	const ipm_ea01_ref_t channel = ipc->policy.channel;
+	uint64_t count;
+	if (__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE) ||
+	    ipm_cbor_read_array(&reader, &count) != IpmCborOk) return false;
+
+	if (sender && count == 2 && named(name, connect, sizeof(connect) - 1))
+		return connect_channel(ipc, request->authority, &reader);
+	if (!ipc->connected || !matches(&reader, channel, ipc->source.config.reference_epoch)) return false;
+	if (sender && count == 4 && named(name, send, sizeof(send) - 1))
+		return enqueue(ipc, request, &reader);
+	if (count != 1 || ipm_cbor_finish(&reader) != IpmCborOk) return false;
+	if (!sender && named(name, receive, sizeof(receive) - 1))
+		return disclose(ipc, request->authority);
+	if (!sender || !named(name, disconnect, sizeof(disconnect) - 1)) return false;
+
+	return (allows(ipc, request->authority, IpmIpcControl, channel) ||
+		allows(ipc, request->authority, IpmIpcUnlink, channel)) &&
+	       commit(ipc) && close_channel(ipc, channel);
+}
+
+static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *request) {
+	ipm_ipc_t *ipc = context;
+	if (!ipc->bound || request->version != 1 || request->delegated) return denied;
+	const bool sender = same_ref(request->scope, ipc->source.config.scope);
+	ipm_ea01_scope_t *own = sender ? &ipc->source : &ipc->target;
+	ipm_ea01_scope_t *peer = sender ? &ipc->target : &ipc->source;
+	if (!same_ref(request->scope, own->config.scope) || !same_ref(request->principal, own->config.owner) ||
+	    !ipm_ea01_pending(own, request) || !ipm_ea01_begin_observation(peer)) return denied;
+
+	const bool success = operate(ipc, request, sender);
+	ipm_ea01_finish_receive(peer);
+	return success ? completed : denied;
+}
+
+static bool bind_side(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_scope_config_t config) {
+	ipm_ea01_controls_t *controls = &config.controls;
+	if (config.query || config.delegation || controls->count != 1 || !controls->records ||
+	    controls->records->closed || !same_ref(controls->records->target, ipc->policy.channel)) return false;
+
+	config.issue = issue;
+	config.context = ipc;
+	controls->close = close_channel;
+	controls->observe = stopped;
+	controls->context = ipc;
+	if (!ipm_ea01_bind(side, &config)) return false;
+	side->ordered_stop = true;
+	return true;
+}
+
+bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
+		  const ipm_ea01_scope_config_t *source, const ipm_ea01_scope_config_t *target) {
+	if (!ipc || ipc->bound || ipc->connected || ipc->closed || ipc->sent || ipc->bytes ||
+	    ipc->received || ipc->pending.serial || !policy || !source || !target || !policy->check || !policy->deliver ||
+	    !valid_ref(policy->channel) || !valid_ref(policy->buffer) || !policy->max_length ||
+	    policy->max_length > IpmIpcMaxBytes || !policy->messages || !policy->bytes ||
+	    !source->reference_epoch || source->reference_epoch != target->reference_epoch ||
+	    same_ref(source->scope, target->scope) || same_ref(source->recipient, target->recipient)) return false;
+
+	const ipm_region_t state = {ipc, sizeof(*ipc)};
+	if (!separate_storage(state, source) || !separate_storage(state, target)) return false;
+	ipc->policy = *policy;
+	ipc->bound = bind_side(ipc, &ipc->source, *source) && bind_side(ipc, &ipc->target, *target) &&
+		     ipm_ea01_independent(&ipc->source, &ipc->target);
+	return ipc->bound;
+}
