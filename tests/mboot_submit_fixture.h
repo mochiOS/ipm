@@ -429,25 +429,14 @@ static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 	if (memcmp(reply, expected, expected_size)) finish(4);
 }
 
+#if defined(IPM_MEASURE_STATUS) || defined(IPM_TEST_QUERY_BUSY)
+#include "guest_timing.h"
+#endif
+
 #ifdef IPM_MEASURE_STATUS
 #include "ea01_stream.h"
 
 static uint64_t grant_start;
-
-/* Diagnostic only. The guest clock never authorizes an operation. */
-static uint64_t timestamp(void) {
-	uint32_t low, high;
-	__asm__ volatile("lfence; rdtsc; lfence" : "=a"(low), "=d"(high) : : "memory");
-	return ((uint64_t)high << 32) | low;
-}
-
-static void stream_sample(char *line, size_t size, uint64_t ticks) {
-	for (size_t i = size - 3; ticks && i; i--) {
-		line[i] = (char)('0' + ticks % 10);
-		ticks /= 10;
-	}
-	report(line);
-}
 
 /* Mirror the fixture's confirmed stopped record in this guest. The reference
  * path decodes the same EA01 frames without a cross-domain transfer. */
@@ -487,8 +476,8 @@ static void measure_local(const uint8_t *control, const uint8_t *stopped, bool r
 		char line[] = "EA local ticks: 00000000000000000000\n";
 		char cached[] = "EA local matched ticks: 00000000000000000000\n";
 		if (!round) continue;
-		if (reuse) stream_sample(cached, sizeof(cached), (end - start) / 2048);
-		else stream_sample(line, sizeof(line), (end - start) / 2048);
+		if (reuse) report_ticks(cached, sizeof(cached), (end - start) / 2048);
+		else report_ticks(line, sizeof(line), (end - start) / 2048);
 	}
 }
 
@@ -636,19 +625,19 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 	/* Serial output exits the VM. Keep it out of the gaps between notifications. */
 	for (unsigned i = 0; i < Samples; i++) {
 		char send[] = "EA stream send ticks: 00000000000000000000\n";
-		stream_sample(send, sizeof(send), samples[i].send);
+		report_ticks(send, sizeof(send), samples[i].send);
 		char wait[] = "EA stream wait ticks: 00000000000000000000\n";
-		stream_sample(wait, sizeof(wait), samples[i].wait);
+		report_ticks(wait, sizeof(wait), samples[i].wait);
 		char initial[] = "EA stream first ticks: 00000000000000000000\n";
-		stream_sample(initial, sizeof(initial), samples[i].first);
+		report_ticks(initial, sizeof(initial), samples[i].first);
 		char active[] = "EA stream active ticks: 00000000000000000000\n";
-		stream_sample(active, sizeof(active), samples[i].active);
+		report_ticks(active, sizeof(active), samples[i].active);
 		char inclusive[] = "EA stream inclusive ticks: 00000000000000000000\n";
-		stream_sample(inclusive, sizeof(inclusive), samples[i].inclusive);
+		report_ticks(inclusive, sizeof(inclusive), samples[i].inclusive);
 		char width2[] = "EA stream width 2 ticks: 00000000000000000000\n";
-		stream_sample(width2, sizeof(width2), samples[i].width2);
+		report_ticks(width2, sizeof(width2), samples[i].width2);
 		char width8[] = "EA stream width 8 ticks: 00000000000000000000\n";
-		stream_sample(width8, sizeof(width8), samples[i].width8);
+		report_ticks(width8, sizeof(width8), samples[i].width8);
 	}
 
 	/* A completed mailbox exchange parks IPM before each single query.
@@ -674,8 +663,8 @@ static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
 
 		char direct[] = "EA stream single ticks: 00000000000000000000\n";
 		char ordinary[] = "EA mailbox single ticks: 00000000000000000000\n";
-		stream_sample(direct, sizeof(direct), end - split);
-		stream_sample(ordinary, sizeof(ordinary), split - start);
+		report_ticks(direct, sizeof(direct), end - split);
+		report_ticks(ordinary, sizeof(ordinary), split - start);
 	}
 
 	request(IpmEa01ControlStatus, first, control, 4, stopped, 8);
@@ -797,12 +786,17 @@ static void test_busy_query(const uint8_t *submit, size_t size, const uint8_t *e
 	queue_request(IpmEa01Status, 1, status, sizeof(status));
 	queue_request(IpmEa01Submit, 2, submit, size);
 	queue_request(IpmEa01Submit, 3, submit, size);
+
+	const uint64_t start = timestamp();
 	queue_request(IpmEa01ControlStop, 4, stop, sizeof(stop));
+	const uint64_t sent = timestamp();
 
 	/* 要求枠も一つ。二つ目の短いフレームが入る時点で停止応答の送信は終了している。 */
 	mailbox[0] = 0;
 	enqueue_query(1);
 	enqueue_query(1);
+	const uint64_t end = timestamp();
+	if (sent <= start || end <= sent) finish(49);
 	queued_reply(1, hidden, sizeof(hidden));
 
 	/* 停止を再申請せず、停止応答を失った時点の状態を確認する。 */
@@ -811,6 +805,11 @@ static void test_busy_query(const uint8_t *submit, size_t size, const uint8_t *e
 	request(IpmEa01Status, 6, status, sizeof(status), empty, length);
 	request(IpmEa01Ack, 7, ack, sizeof(ack), retired, sizeof(retired));
 	request(IpmEa01Status, 8, status, sizeof(status), hidden, sizeof(hidden));
+
+	char send[] = "EA stop send ticks: 00000000000000000000\n";
+	char fence[] = "EA stop fence ticks: 00000000000000000000\n";
+	report_ticks(send, sizeof(send), sent - start);
+	report_ticks(fence, sizeof(fence), end - sent);
 	report("EA01 QUERY: stop confirmed after lost reply on occupied mailbox\n");
 }
 #endif

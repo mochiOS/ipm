@@ -25,6 +25,9 @@
 #include "ipm_endian.h"
 #include "platform.h"
 #include "status_stream.h"
+#ifdef IPM_TEST_QUERY_BUSY
+#include "../tests/guest_timing.h"
+#endif
 #ifdef IPM_TEST_STAGED_REPAIR
 #include "../tests/staged_repair_fixture.h"
 #endif
@@ -679,6 +682,7 @@ static ipm_memory_capability_t serve(
 	uint64_t last_ticket = 0;
 #ifdef IPM_TEST_QUERY_BUSY
 	bool refused = false;
+	uint64_t stop_ticks = 0;
 #endif
 	while (connected != 0) {
 		/* Only defer the last reply. A failed send must not stall other clients. */
@@ -785,7 +789,18 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_SYSTEM_QUERY
 			if (port == SystemQueryPort) selected = system_scope(&queries, frame, (size_t)size);
 #endif
+#ifdef IPM_TEST_QUERY_BUSY
+			const bool open = selected == &queries.scope && query_control(&queries)->phase != IpmEa01ControlStopped;
+			const uint64_t start = timestamp();
+#endif
 			reply = ipm_ea01_receive(selected, source, frame, (size_t)size, mailbox, MailboxLimit);
+#ifdef IPM_TEST_QUERY_BUSY
+			const uint64_t end = timestamp();
+			if (open && query_control(&queries)->phase == IpmEa01ControlStopped) {
+				if (end <= start || stop_ticks) finish(83);
+				stop_ticks = end - start;
+			}
+#endif
 #ifdef IPM_SYSTEM_QUERY
 			if (port == SystemQueryPort) {
 				if (queries.contract.limit && queries.contract.limit->closed)
@@ -868,6 +883,9 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_TEST_QUERY_BUSY
 	if (!refused || queries.record.serial || queries.scope.retired_through != 7 ||
 	    query_control(&queries)->phase != IpmEa01ControlStopped) finish(82);
+	if (!stop_ticks) finish(83);
+	char dispatch[] = "EA stop dispatch ticks: 00000000000000000000\n";
+	report_ticks(dispatch, sizeof(dispatch), stop_ticks);
 	static const char charged[] = "IPM: refused disclosure charged once without confirmation\n";
 	call(Console, (uintptr_t)charged, sizeof(charged) - 1);
 #endif
