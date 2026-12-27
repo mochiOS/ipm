@@ -145,7 +145,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。書き込み中の両隣の領域は封印・読み戻しが可能。対応変更時は同じ表の封印を保持し、遅延完了後も公開しない。実機の電源断と通常起動でのファイル操作は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
 | T45 | 旧別名の停止 | 部分（frame_access_test、modules-alias-change）。CPU 停止後も DMA と仲介書込みを別々に追跡。停止証拠が不足する7通りで再割当を拒否。固定枠の確保前と権限発行前に別名を照合。range で CPU 停止後の DMA・仲介予約、DMA 停止後の仲介予約、全停止後の残存1バイトを順に拒否。停止報告は試験用で実機未確認 |
-| T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。handoff-loss-replay で応答喪失から共有解除と次回起動の旧番号拒否まで、handoff-proof-loss で解除確認喪失時の停止を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。system-data-replay-test で前回の Data 読み取り承認を転送前に拒否。再起動をまたぐ全要求の拒否は未確認 |
+| T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。handoff-loss-replay で応答喪失から共有解除と次回起動の旧番号拒否まで、handoff-proof-loss で解除確認喪失時の停止を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。system-data-replay-test で前回の Data 読み取り承認を転送前に拒否。system-window-replay-test で別起動の機器更新を拒否。再起動をまたぐ全要求の拒否は未確認 |
 | T47–T48 | 列挙の再現性、未登録機器と直接操作 | T47 はオブジェクト射影の全6順列で判定・依存・燃料を照合（invariant_test）。2オブジェクトと2型3辺の全120順列で、全件検証と証票再利用時の条件付き列挙、許可から拒否への変更、依存記録、燃料の境界を照合（boot_registry_test）。他のグラフや規則への一般化は未検証。T48 の一部を設定試験と専用 VM で確認。直接割り当て拡張では、署名済みの未登録プロファイルを起動前に拒否（system-profile-reject-test、system-input-profile-reject-test）。設定での raw 指定はブロック、表示、入力、NVMe で拒否。原案の完全仲介とは区別する |
 | T49 | 依存関係 | 部分（boot_link_test、modules-import、modules-import-reject）。3件の依存グラフ全512通り、64件の鎖と最大2,016辺のグラフを検査。循環はホストで、欠落、版・ダイジェストの不一致は署名検証後の VM でも拒否。boot_registry_test で登録失敗後の表の消去を確認。modules-query-import で構造体と固定配列を直接の依存先から解決。modules-alias-import で IPM が提供する固定メモリの登録と別名を外部の不変条件から参照。外部で定義した保護対象型は未対応 |
 | T50 | 祖先制限 | memory_test では親の制限時と隔離時に、停止通知前から旧許可表の出力を止め、応答喪失と再試行を経ても発行済みの行を保持。parent-cutoff、shorten では子の予約後に親から委任権限だけを外し、残回数があってもIPMの再認可とmBootの旧許可による実行を拒否。未使用の取消記録と非公開ページの維持をVMで確認。multi-parent-cutoff（1・3 vCPU）では1件を発行し、2件目の登録直後に親を制限。発行は1件だけで、私有ページの復元、再送時の結果保持、残り1枠での新規要求の拒否を確認。mBootのホスト試験では発行済み3件と予約中1件の遮断、部分解除、遅延完了後の再試行、別種の発行の停止待ちを確認。mBootで登録時の範囲を発行・停止に共用し、逆順の発行と、許可表への重複しない最大3件の追記をホストで検査。VMでは既定1件、明示設定時の2件・3件の非重複割り当て、重複拒否と一括遮断後の私有ページ復元を確認（multi-two、multi）。multi-loss では各行の応答喪失後も公開・登録・実行が各3回であることを照合。復旧時は残り枠から最終行だけを再申請可能 |
@@ -1691,9 +1691,14 @@ IPM は同じ VM・グループ・列挙位置・PCI Requester ID の二重使�
 IPM が公開先・権限・長さを固定の規則と照合する。画面だけの起動要求は Data の 48 バイト、
 機器の契約と測定値の 96 バイト、画面の共有設定 24 バイトの計 168 バイト。
 共有設定を省いた旧形式は受理しない。更新では Data の代わりに通番と経過時間を先頭に置く。
-更新要求は制御ページ先頭の 256 バイトに固定する。表示だけの場合は先頭 136 バイトを使い、
-残り 120 バイトはすべてゼロとする。input_test はこの末尾を 1 バイトずつ変更し、
-更新が拒否され、直前の通番と経過時間が保持されることを確認する。
+更新要求は制御ページ先頭の 264 バイトを使う。先頭 256 バイトは通番・経過時間・契約・実測・
+共有設定で、表示だけの場合は 136 バイト以降の 120 バイトをゼロとする。末尾の 8 バイトは
+制御通信の起動番号。IPM は保護時計ページから初期化した番号を照合し、応答に通番、判定、
+起動番号を返す。mBoot は割り当て時に固定した番号と現在の通番の両方を確認してから再検査する。
+ゼロ、別起動の番号、旧形式の応答では延長しない。更新には mBoot と IPM 双方の更新が必要。
+`input_test` は予約領域と起動番号を 1 バイトずつ変更し、拒否時に直前の通番と経過時間が
+保持されることを確認する。`previous_boot_cannot_renew_the_same_review` は同じ通番の旧応答を
+拒否した後、正しい応答が遅れて届いても再開しないことを検査する。
 `make system-display-test` は表示の初回転送と IPM の期限更新の両方を要求する。
 
 mBoot は IPM への更新依頼前と許可の採用直前に、各共有領域の両端について
@@ -1832,6 +1837,10 @@ IPM は起動時の予約を 0 ms として、前回の検査開始から 5,000 
   申請中、発行後、成功報告後、失敗報告後、確認拒否後の停止を検査する。
   発行済みの要求は番号、操作、開始セクタと長さを保持し、再発行や遅い完了を拒否する。
   この記録は起動中のメモリ内に限る。引き渡し中止から媒体への反映の有無は判断できない。
+- `make system-window-replay-test` は表示・入力の初回更新が成功した起動の承認を保存し、
+  次の起動で同じ通番 1 の更新に再提示する。IPM の成功応答が現在の要求に対応することを
+  確認してから、試験用の `ea-window-replay-test` で起動番号だけを前回のものに戻す。
+  有効化済みの両機器の更新拒否、共有の解除、DMA 遮断、IPM の隔離確認までを検査する。
 - `make system-data-replay-test` は同じ Data コピーで 2 回起動する。初回の読み取り成功時の
   起動番号と通番を記録し、次の起動の同じ位置・長さの読み取りで、IPM が成功を返してから
   mBoot が受理する直前に旧応答を再提示する。両方とも媒体発行番号 1、通信通番 2 とし、
@@ -2183,6 +2192,7 @@ done
 専用 Data VM を使う試験でも、各試験の環境変数を設定してから同じ保存先を指定できる。
 
 ```sh
+EA_EVIDENCE_DIR=output/evidence make system-window-replay-test
 EA_EVIDENCE_DIR=output/evidence make system-data-replay-test
 EA_EVIDENCE_DIR=output/evidence make system-peer-failure-test
 EA_EVIDENCE_DIR=output/evidence make system-window-event-test

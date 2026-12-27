@@ -112,7 +112,7 @@ static void review_time(uint8_t *request, uint64_t ms) {
 static void changed_window(uint8_t *request, size_t offset, const ipm_device_lease_t *display,
 			   size_t bytes) {
 	const size_t span = IpmDeviceWindowBytes;
-	ipm_device_review_t last = {.serial = 1, .elapsed_ms = 5000};
+	ipm_device_review_t last = {.boot_epoch = 43, .serial = 1, .elapsed_ms = 5000};
 
 	for (size_t i = 0; i < span; ++i) {
 		request[offset + i] ^= 1;
@@ -126,7 +126,7 @@ static void changed_window(uint8_t *request, size_t offset, const ipm_device_lea
 
 static void review(void) {
 	/* 表示・入力ともに 20,000 ms で失効する。 */
-	uint8_t request[256] = {
+	uint8_t request[IpmDeviceReviewBytes] = {
 		1,
 		[16] = 5, IpmDisplayProfile, 0, 1, 0x28, 0, 3, [24] = 0x20, 0x4e, [28] = 5, [32] = 1,
 		[43] = 0x10, [49] = 0x80, [56] = 2, 2, 3,
@@ -134,6 +134,7 @@ static void review(void) {
 		[139] = 0x10, [145] = 0x40, [152] = 4, 2, 3,
 		[208] = 1, [212] = 3, [216] = 5, [220] = 1, [226] = 0x30,
 		[232] = 1, [236] = 1, [240] = 6, [244] = 3, [249] = 0x10,
+		[IpmDeviceReviewBody] = 43,
 	};
 	review_time(request, 5000);
 
@@ -153,7 +154,12 @@ static void review(void) {
 	Assert(display && lease);
 
 	ipm_device_review_t last = {0};
-	uint8_t single[256] = {0};
+	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+	last.boot_epoch = 44;
+	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+	Assert(!last.serial && !last.elapsed_ms && last.boot_epoch == 44);
+	last.boot_epoch = 43;
+	uint8_t single[IpmDeviceReviewBytes] = {[IpmDeviceReviewBody] = 43};
 	for (size_t i = 0; i < 112; ++i) single[i] = request[i];
 	for (size_t i = 0; i < 24; ++i) single[112 + i] = request[208 + i];
 	review_time(single, 4999);
@@ -167,7 +173,7 @@ static void review(void) {
 	Assert(!ipm_device_review(&last, single, 136, display, NULL, bytes));
 	Assert(!ipm_device_review(&last, single, sizeof(single) - 1, display, NULL, bytes));
 	Assert(!ipm_device_review(&last, request, sizeof(request), display, NULL, bytes));
-	uint8_t oversized[257] = {0};
+	uint8_t oversized[IpmDeviceReviewBytes + 1] = {0};
 	for (size_t i = 0; i < sizeof(single); ++i) oversized[i] = single[i];
 	Assert(!ipm_device_review(&last, oversized, sizeof(oversized), display, NULL, bytes));
 	Assert(ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
@@ -182,7 +188,8 @@ static void review(void) {
 	}
 	Assert(ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
 
-	last = (ipm_device_review_t){0};
+	last = (ipm_device_review_t){.boot_epoch = 43};
+	Assert(!ipm_device_review(&last, request, IpmDeviceReviewBody, display, lease, bytes));
 	Assert(!ipm_device_review(&last, request, 255, display, lease, bytes));
 	Assert(ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
 

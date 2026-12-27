@@ -260,11 +260,10 @@ static bool approve_input(const struct boot_prefix *info, ipm_frame_table_t *fra
 enum { WindowReview = 0x45410128, WindowDecision = 0x45410129 };
 
 /* 時刻は予約からの経過ミリ秒。通番と期限を別々に検査する。 */
-static uint64_t review_windows(void) {
-	static ipm_device_review_t last;
+static uint64_t review_windows(ipm_device_review_t *last) {
 	const uint64_t serial = ipm_read_le64(page);
 	_Static_assert(IpmDeviceReviewBytes <= sizeof(page), "device review page");
-	const bool valid = ipm_device_review(&last, page, IpmDeviceReviewBytes,
+	const bool valid = ipm_device_review(last, page, IpmDeviceReviewBytes,
 					     display_lease, input_lease, DisplayBytes);
 #ifdef IPM_TEST_WINDOW_STALL
 	/* 初回の更新は通常どおり完了させ、次の応答直前で CPU を返さなくする。 */
@@ -272,11 +271,12 @@ static uint64_t review_windows(void) {
 		for (;;) __asm__ volatile("pause");
 	}
 #endif
-	return call3(WindowDecision, serial, valid ? 1 : 0, 0);
+	return call3(WindowDecision, serial, valid ? 1 : 0, last->boot_epoch);
 }
 
 static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *frames,
 			   struct desktop_memory *desktop_memory, uint64_t boot_epoch) {
+	ipm_device_review_t review = {.boot_epoch = boot_epoch};
 	if (!bind_devices(boot_epoch)) return false;
 	if (display_lease && !approve_display(info, frames, &desktop_memory->display)) return false;
 	if (input_lease && !approve_input(info, frames, &desktop_memory->input)) return false;
@@ -290,7 +290,7 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 		if (result == ExecSubmit)
 			result = call(ExecDecide, check_exec_pages() ? 1 : 0, 0);
 		else if (result == WindowReview && display_lease)
-			result = review_windows();
+			result = review_windows(&review);
 		else if (result == DataSubmit && data_volume.lease) {
 			const bool allowed = ipm_data_dispatch(&data_volume, page, IpmDataFrameSize);
 			result = call3(DataDecide, allowed ? 1 : 0, boot_epoch, data_volume.exchange);

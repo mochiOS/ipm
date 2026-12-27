@@ -9,9 +9,11 @@
 #include "device.h"
 
 /* mBoot は表示だけの場合も、入力を含む場合と同じ長さを転送する。 */
-enum { IpmDeviceReviewBytes = 256 };
+enum { IpmDeviceReviewBody = 256, IpmDeviceReviewBytes = IpmDeviceReviewBody + 8 };
 
 typedef struct ipm_device_review {
+	/* 保護時計ページから設定し、受信した申請からは採用しない。 */
+	uint64_t boot_epoch;
 	uint64_t serial;
 	uint64_t elapsed_ms;
 } ipm_device_review_t;
