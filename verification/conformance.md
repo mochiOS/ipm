@@ -140,12 +140,12 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
 | T39–T40 | 変換の無効化、他主体からのアクセス | 部分（range、revoke、service）。Intel EPT は未確認 |
-| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。実機での遅延 DMA は未確認 |
+| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。保護起動の BAR 測定前にバスマスターの停止と PCIe の未完了要求の有無を検査する（probe_checks_quarantine_before_measuring_bars）。従来の PCI にはこの状態ビットがなく、PCIe でもこれだけでは遅延書き込みの停止を証明できない。実機での遅延 DMA は未確認 |
 | T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限および IPM 応答途絶での停止を確認（system-window-timeout-test、system-window-stall-test）。AMD-Vi の設定やコード除外の不一致による更新拒否はホスト試験。実時刻の上界は未証明 |
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。書き込み中の両隣の領域は封印・読み戻しが可能。対応変更時は同じ表の封印を保持し、遅延完了後も公開しない。保護起動では Data の同期成功後の再起動と同期失敗時の隔離を確認。実機の電源断と通常起動でのファイル単位の封印は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
 | T45 | 旧別名の停止 | 部分（frame_access_test、modules-alias-change）。CPU 停止後も DMA と仲介書込みを別々に追跡。停止証拠が不足する7通りで再割当を拒否。固定枠の確保前と権限発行前に別名を照合。range で CPU 停止後の DMA・仲介予約、DMA 停止後の仲介予約、全停止後の残存1バイトを順に拒否。停止報告は試験用で実機未確認 |
-| T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。handoff-loss-replay で応答喪失から共有解除と次回起動の旧番号拒否まで、handoff-proof-loss で解除確認喪失時の停止を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。system-data-replay-test で前回のストレージ VM の読み取り・書き込み・同期の完了報告を IPM 転送前、Data 読み取り完了承認を返却前、書き込みと同期の承認を発行前に拒否。system-window-replay-test で別起動の機器更新を拒否。system-exec-replay-test で初期プロセスと追加サービスの旧承認を拒否。system-code-test でコード規則の取得と承認に異なる起動番号を指定して拒否を確認。isolated-nvme-release-test で停止対象の照会と隔離確認の起動番号違い、未照会の確認を拒否。modules-delegate-replay と modules-effect-replay で前回の起動の要求を3ポート、計10件確認。system-operations-test ではポート17の試験で転送を許可した全64件を次の起動で拒否。他の構成を含む全要求の拒否は未確認 |
+| T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。handoff-loss-replay で応答喪失から共有解除と次回起動の旧番号拒否まで、handoff-proof-loss で解除確認喪失時の停止を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。system-data-frame-replay-test で前回の Data 要求・完了通知を IPM が通番を進めずに拒否。system-data-replay-test で前回のストレージ VM の読み取り・書き込み・同期の完了報告を IPM 転送前、Data 読み取り完了承認を返却前、書き込みと同期の承認を発行前に拒否。system-window-replay-test で別起動の機器更新を拒否。system-exec-replay-test で初期プロセスと追加サービスの旧承認を拒否。system-code-test でコード規則の取得と承認に異なる起動番号を指定して拒否を確認。isolated-nvme-release-test で停止対象の照会と隔離確認の起動番号違い、未照会の確認を拒否。modules-delegate-replay と modules-effect-replay で前回の起動の要求を3ポート、計10件確認。system-operations-test ではポート17の試験で転送を許可した全64件を次の起動で拒否。他の構成を含む全要求の拒否は未確認 |
 | T47–T48 | 列挙の再現性、未登録機器と直接操作 | T47 はオブジェクト射影の全6順列で判定・依存・燃料を照合（invariant_test）。2オブジェクトと2型3辺の全120順列で、全件検証と証票再利用時の条件付き列挙、許可から拒否への変更、依存記録、燃料の境界を照合（boot_registry_test）。他のグラフや規則への一般化は未検証。T48 の一部を設定試験と専用 VM で確認。直接割り当て拡張では、署名済みの未登録プロファイルを起動前に拒否（system-profile-reject-test、system-input-profile-reject-test）。設定での raw 指定はブロック、表示、入力、NVMe で拒否。原案の完全仲介とは区別する |
 | T49 | 依存関係 | 部分（boot_link_test、modules-import、modules-import-reject）。3件の依存グラフ全512通り、64件の鎖と最大2,016辺のグラフを検査。循環はホストで、欠落、版・ダイジェストの不一致は署名検証後の VM でも拒否。boot_registry_test で登録失敗後の表の消去を確認。modules-query-import と modules-query-values で構造体と固定配列を直接の依存先から解決。modules-alias-import で IPM が提供する固定メモリの登録と別名を外部の不変条件から参照。外部で定義した保護対象型は modules-query-objects で読取り専用の状態と参照を確認。外部型の更新は未対応 |
 | T50 | 祖先制限 | memory_test では親の制限時と隔離時に、停止通知前から旧許可表の出力を止め、応答喪失と再試行を経ても発行済みの行を保持。parent-cutoff、shorten では子の予約後に親から委任権限だけを外し、残回数があってもIPMの再認可とmBootの旧許可による実行を拒否。未使用の取消記録と非公開ページの維持をVMで確認。multi-parent-cutoff（1・3 vCPU）では1件を発行し、2件目の登録直後に親を制限。発行は1件だけで、私有ページの復元、再送時の結果保持、残り1枠での新規要求の拒否を確認。mBootのホスト試験では発行済み3件と予約中1件の遮断、部分解除、遅延完了後の再試行、別種の発行の停止待ちを確認。mBootで登録時の範囲を発行・停止に共用し、逆順の発行と、許可表への重複しない最大3件の追記をホストで検査。VMでは既定1件、明示設定時の2件・3件の非重複割り当て、重複拒否と一括遮断後の私有ページ復元を確認（multi-two、multi）。multi-loss では各行の応答喪失後も公開・登録・実行が各3回であることを照合。復旧時は残り枠から最終行だけを再申請可能 |
@@ -2302,7 +2302,9 @@ mBoot の `decisions_bind_each_round_trip_to_the_current_boot` は誤った起�
 quarantine_preserves_unconfirmed_io で検査する。隔離後は遅延した成功・失敗の
 どちらを受けても、未確定の操作を確定せず、再発行もしない。
 起動番号は起動時の乱数に依存し、媒体の永続的な世代証明には使わない。
-System が新しい起動で同じ内容の要求を再構成したかどうかは、通信の番号だけでは区別できない。
+System の同期呼び出しには起動番号がない。mBoot は今回の呼び出し元を確認し、IPM に
+送る時点で起動番号と通番を付ける。今回の System が同じ内容で新たに要求した場合は、
+前の起動の通信をそのまま受け取る場合と区別する。要求内容だけで過去の意図は判定できない。
 
 Data の開始時に機器の契約、PCI 機能の集合と Requester ID、割当番号、消去記録の基準を保存する。
 要求の発行と完了の両方で IPM 内の現在の割当を照合する。不一致を観測した後は元の値に
@@ -2590,6 +2592,16 @@ IPM は起動時の予約を 0 ms として、前回の検査開始から 5,000 
   次の起動で同じ通番 1 の更新に再提示する。IPM の成功応答が現在の要求に対応することを
   確認してから、試験用の `ea-window-replay-test` で起動番号だけを前回のものに戻す。
   有効化済みの両機器の更新拒否、共有の解除、DMA 遮断、IPM の隔離確認までを検査する。
+- `make system-data-frame-replay-test` は mBoot から IPM に渡す 56 バイトの通信を検査する。
+  初回の読み取り、書き込み、同期の各要求と完了通知を記録し、以降の 6 回の起動で
+  一つずつ再提示する。通信全体の SHA-256、発行番号、位置、長さ、通番が初回と
+  一致することを検査する。途中の入出力件数が起動ごとに異なる場合も旧通信の
+  通番は変更しない。現在の通番と発行番号は送信前に別途記録し、IPM が拒否して
+  今回の直前の通番を維持し、mBoot が旧通信を
+  今回の応答と結び付けずに隔離することを確認する。完了通知の場合は発行済みの
+  操作を保留し、申請の場合は機器に発行しない。最初の読み取り申請を拒否したときだけ、
+  ストレージ機器の未取得と表示・入力の 2 機器の DMA 遮断を検査する。それ以外は
+  ストレージを含む 3 機器すべての遮断を要求する。
 - `make system-data-replay-test` は同じ初期状態の Data の複製を使い、計 7 回起動する。
   初回に成功した読み取り・書き込み・同期について、2〜4 回目はストレージ VM の
   完了報告を再提示し、IPM への転送前に拒否されたことを確認する。5〜7 回目は
@@ -3178,6 +3190,7 @@ done
 ```sh
 EA_EVIDENCE_DIR=output/evidence make system-window-replay-test
 EA_EVIDENCE_DIR=output/evidence make system-data-replay-test
+EA_EVIDENCE_DIR=output/evidence make system-data-frame-replay-test
 EA_EVIDENCE_DIR=output/evidence make system-data-readonly-test
 EA_EVIDENCE_DIR=output/evidence make system-peer-failure-test
 EA_EVIDENCE_DIR=output/evidence make system-data-flush-test
