@@ -76,10 +76,19 @@ static int read_step_or_null(ipm_cbor_reader_t *reader) {
 	return read_null(reader) || read_positive_u32(reader);
 }
 
-static int read_value(ipm_cbor_reader_t *reader) {
+/* 固定部分は型ごとに読み、任意の値だけを外側の配列の深さから走査する。 */
+static int read_nested_value(ipm_cbor_reader_t *reader, unsigned depth) {
 	const size_t start = reader->offset;
-	return ipm_cbor_skip_value(reader) == IpmCborOk &&
+	return ipm_cbor_skip_nested(reader, depth) == IpmCborOk &&
 	       reader->offset - start <= IpmMaxEncodedValue;
+}
+
+static int read_value(ipm_cbor_reader_t *reader) {
+	return read_nested_value(reader, 1);
+}
+
+static int read_delegated_arguments(ipm_cbor_reader_t *reader) {
+	return read_nested_value(reader, 2);
 }
 
 static int read_name(ipm_cbor_reader_t *reader, ipm_cbor_span_t *name) {
@@ -147,7 +156,7 @@ static int read_delegated_mode(ipm_cbor_reader_t *reader) {
 static int read_intended_submit(ipm_cbor_reader_t *reader) {
 	return RECORD(reader, read_ref, read_positive, read_delegated_mode,
 		      read_operation_name, read_positive_u32, read_ref,
-		      read_ref, read_ref, read_value);
+		      read_ref, read_ref, read_delegated_arguments);
 }
 
 static int read_ea01_request(uint16_t kind, ipm_cbor_reader_t *reader) {
@@ -166,7 +175,7 @@ static int read_ea01_request(uint16_t kind, ipm_cbor_reader_t *reader) {
 	}
 }
 
-static int read_operation_result(ipm_cbor_reader_t *reader) {
+static int read_operation_result(ipm_cbor_reader_t *reader, unsigned depth) {
 	uint64_t phase;
 	uint64_t outcome;
 	if (!read_count(reader, 6) || !read_ref(reader) ||
@@ -188,7 +197,7 @@ static int read_operation_result(ipm_cbor_reader_t *reader) {
 		break;
 	default: return 0;
 	}
-	return read_at_most(reader, 12) && read_value(reader);
+	return read_at_most(reader, 12) && read_nested_value(reader, depth);
 }
 
 static int read_ea01_reply(ipm_cbor_reader_t *reader) {
@@ -202,13 +211,14 @@ static int read_ea01_reply(ipm_cbor_reader_t *reader) {
 	if (status != 0) return 0;
 
 	switch (kind) {
-	case 1: return read_operation_result(reader);
+	case 1: return read_operation_result(reader, 2);
 	case 2:
 		return read_count(reader, 2) && read_ref(reader) &&
 		       read_at_most(reader, 3);
 	case 3: return read_at_most(reader, 1);
 	case 4:
-		return RECORD(reader, read_operation_result, read_ref_or_null);
+		return read_count(reader, 2) && read_operation_result(reader, 3) &&
+		       read_ref_or_null(reader);
 	default: return 0;
 	}
 }
@@ -313,10 +323,6 @@ ipm_frame_error_t ipm_decode_frame(ipm_frame_endpoint_t endpoint,
 
 	ipm_cbor_reader_t reader = {
 		.buf = buf + IpmFrameHeaderSize, .len = header.payload_len};
-	ipm_cbor_reader_t scan = reader;
-	if (ipm_cbor_skip_value(&scan) != IpmCborOk ||
-	    ipm_cbor_finish(&scan) != IpmCborOk)
-		return IpmFrameInvalidPayload;
 
 	int valid;
 	switch (endpoint) {

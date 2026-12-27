@@ -4,6 +4,7 @@
  */
 
 #include "abi/frame.h"
+#include "cbor.h"
 #include "ea01.h"
 #include "eap1.h"
 #include "framework/test.h"
@@ -42,6 +43,25 @@ static ipm_frame_error_t decode(ipm_frame_endpoint_t endpoint,
 	return ipm_decode_frame(endpoint, frame, IpmFrameHeaderSize + size, out);
 }
 
+/* 本番の型別検査が受理した全ケースを、汎用の正準 CBOR 検査でも照合する。 */
+static void compare_encoding(ipm_frame_endpoint_t endpoint, char protocol, uint16_t kind,
+			     uint8_t *payload, size_t size, size_t index) {
+	const uint8_t saved = payload[index];
+	for (unsigned value = 0; value <= UINT8_MAX; value++) {
+		payload[index] = (uint8_t)value;
+		ipm_frame_header_t header = {.kind = 42};
+		if (decode(endpoint, protocol, kind, payload, size, &header) != IpmFrameOk) {
+			Assert(header.kind == 42);
+			continue;
+		}
+
+		ipm_cbor_reader_t reader = {.buf = payload, .len = size};
+		Assert(ipm_cbor_skip_value(&reader) == IpmCborOk);
+		Assert(ipm_cbor_finish(&reader) == IpmCborOk);
+	}
+	payload[index] = saved;
+}
+
 static void test_valid_messages(void) {
 	const uint8_t submit[] = {0x8a, REF, 1, 0, OP_NAME, 1, REF,
 				   REF, 0xf6, REF, 0x80};
@@ -53,6 +73,9 @@ static void test_valid_messages(void) {
 	const uint8_t control[] = {0x81, REF};
 	const uint8_t no_result[] = {0x83, 1, 0, 0xf6};
 	const uint8_t result[] = {0x83, 0, 1, 0x86, REF, 1, 2, 1, 0, 0xf6};
+	const uint8_t stopped[] = {0x83, 0, 2, 0x82, REF, 2};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	const uint8_t granted[] = {0x83, 0, 4, 0x82, 0x86, REF, 1, 2, 1, 0, 0xf6, REF};
 	const uint8_t plan[] = {0x88, REF, 1, 1, 0x61, 'c', REF,
 				 0x80, 0xf6, REF};
 	const uint8_t execute[] = {0x86, REF, 1, 1, 0, 1, 1};
@@ -81,6 +104,9 @@ static void test_valid_messages(void) {
 		{IpmFrameEa01Request, '0', IpmEa01ControlStatus, control, sizeof(control)},
 		{IpmFrameEa01Reply, '0', IpmEa01Reply, no_result, sizeof(no_result)},
 		{IpmFrameEa01Reply, '0', IpmEa01Reply, result, sizeof(result)},
+		{IpmFrameEa01Reply, '0', IpmEa01Reply, stopped, sizeof(stopped)},
+		{IpmFrameEa01Reply, '0', IpmEa01Reply, retired, sizeof(retired)},
+		{IpmFrameEa01Reply, '0', IpmEa01Reply, granted, sizeof(granted)},
 		{IpmFrameEap1Request, 'P', IpmEap1PlanRegister, plan, sizeof(plan)},
 		{IpmFrameEap1Request, 'P', IpmEap1Execute, execute, sizeof(execute)},
 		{IpmFrameEap1Request, 'P', IpmEap1CloseGate, close_gate, sizeof(close_gate)},
@@ -101,6 +127,13 @@ static void test_valid_messages(void) {
 		Assert(header.kind == cases[i].kind);
 		Assert(header.payload_len == cases[i].size);
 		Assert(header.sequence == 1);
+
+		uint8_t payload[128];
+		Assert(cases[i].size <= sizeof(payload));
+		memcpy(payload, cases[i].payload, cases[i].size);
+		for (size_t j = 0; j < cases[i].size; j++)
+			compare_encoding(cases[i].endpoint, cases[i].protocol, cases[i].kind,
+					 payload, cases[i].size, j);
 	}
 }
 
@@ -156,6 +189,64 @@ static void test_invalid_payloads(void) {
 	Assert(header.kind == 42);
 }
 
+/* 値の外側にある要求・結果・委任の配列も深さに含める。 */
+static void check_nested_value(ipm_frame_endpoint_t endpoint, char protocol, uint16_t kind,
+			       const uint8_t *sample, size_t length, unsigned outer) {
+	const uint8_t *marker = memchr(sample, 0xff, length);
+	Assert(marker != NULL);
+	if (!marker) return;
+
+	const size_t prefix = (size_t)(marker - sample);
+	const size_t depth = 32 - outer;
+	uint8_t payload[128];
+	memcpy(payload, sample, prefix);
+	memset(payload + prefix, 0x81, depth);
+	payload[prefix + depth] = 0xf6;
+	memcpy(payload + prefix + depth + 1, marker + 1, length - prefix - 1);
+
+	const size_t size = length + depth;
+	ipm_frame_header_t header = {0};
+	Assert(decode(endpoint, protocol, kind, payload, size, &header) == IpmFrameOk);
+	Assert(header.kind == kind && header.payload_len == size);
+
+	/* 同じ値をさらに一段包む。失敗時は直前のヘッダーを変更しない。 */
+	memmove(payload + prefix + 1, payload + prefix, size - prefix);
+	payload[prefix] = 0x81;
+	Assert(decode(endpoint, protocol, kind, payload, size + 1, &header) == IpmFrameInvalidPayload);
+	Assert(header.kind == kind && header.payload_len == size);
+
+	/* 最深部の非最短整数も拒否する。 */
+	payload[prefix + depth] = 0x18;
+	payload[prefix + depth + 1] = 1;
+	Assert(decode(endpoint, protocol, kind, payload, size + 1, &header) == IpmFrameInvalidPayload);
+	Assert(header.kind == kind && header.payload_len == size);
+}
+
+static void test_nested_values(void) {
+	const uint8_t submit[] = {0x8a, REF, 1, 0, OP_NAME, 1, REF, REF, 0xf6, REF, 0xff};
+	const uint8_t delegate[] = {0x89, REF, 1, REF, REF, REF, 0x89, REF, 1, 1, OP_NAME,
+				    1, REF, REF, REF, 0xff, 0, 1, 1};
+	const uint8_t result[] = {0x83, 0, 1, 0x86, REF, 1, 2, 1, 0, 0xff};
+	const uint8_t granted[] = {0x83, 0, 4, 0x82, 0x86, REF, 1, 2, 1, 0, 0xff, REF};
+
+	check_nested_value(IpmFrameEa01Request, '0', IpmEa01Submit, submit, sizeof(submit), 1);
+	check_nested_value(IpmFrameEa01Request, '0', IpmEa01Delegate, delegate, sizeof(delegate), 2);
+	check_nested_value(IpmFrameEa01Reply, '0', IpmEa01Reply, result, sizeof(result), 2);
+	check_nested_value(IpmFrameEa01Reply, '0', IpmEa01Reply, granted, sizeof(granted), 3);
+
+	const uint8_t plan[] = {0x88, REF, 1, 1, 0x61, 'c', REF, 0xff, 0xf6, REF};
+	const uint8_t envelope[] = {0x88, REF, 1, 1, 0x61, 'c', REF, 0xf6, 0xff, REF};
+	const uint8_t close[] = {0x84, REF, REF, 1, 0xff};
+	const uint8_t observation[] = {0x85, REF, 1, 1, 0, 0xff};
+	const uint8_t reply[] = {0x82, 0, 0xff};
+
+	check_nested_value(IpmFrameEap1Request, 'P', IpmEap1PlanRegister, plan, sizeof(plan), 1);
+	check_nested_value(IpmFrameEap1Request, 'P', IpmEap1PlanRegister, envelope, sizeof(envelope), 1);
+	check_nested_value(IpmFrameEap1Request, 'P', IpmEap1CloseGate, close, sizeof(close), 1);
+	check_nested_value(IpmFrameEap1Response, 'P', IpmEap1Observation, observation, sizeof(observation), 1);
+	check_nested_value(IpmFrameEap1Response, 'P', IpmEap1Reply, reply, sizeof(reply), 1);
+}
+
 static void test_frame_size_limit(void) {
 	const uint32_t size = IpmFrameMaxPayload + 1;
 	uint8_t *frame = calloc(IpmFrameHeaderSize + size, 1);
@@ -197,6 +288,7 @@ int main(void) {
 	RunTest(test_valid_messages);
 	RunTest(test_unexpected_protocol_and_kind);
 	RunTest(test_invalid_payloads);
+	RunTest(test_nested_values);
 	RunTest(test_frame_size_limit);
 	RunTest(test_encoded_value_limit);
 	return ipm_test_end();
