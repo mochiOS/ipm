@@ -91,6 +91,9 @@ endif ()
 
 find_program(IPM_EAC eac)
 if (IPM_EAC)
+    add_test(NAME verification_view_test COMMAND "${CMAKE_COMMAND}" "-DEAC=${IPM_EAC}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/verification_view.cmake")
+
     add_executable(ipm_boot_registry_test tests/boot_registry_test.c tests/framework/test.c)
     target_link_libraries(ipm_boot_registry_test PRIVATE ipm_core)
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")

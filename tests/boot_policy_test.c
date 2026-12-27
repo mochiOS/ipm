@@ -287,6 +287,52 @@ static bool verify_state_rule(ipm_boot_code_t *pool, const uint8_t *bytes, size_
 	       ipm_boot_verify_typed(&function, 1, pool, &exposed_types);
 }
 
+static bool verify_principal_field(ipm_boot_code_t *pool, uint8_t field) {
+	const uint8_t bytes[] = {
+		ViewArg, 0x82, 16, 12, 7, 0x93,
+		Load(0), Const(12, 0), HostRead(11, 15), Store(1), DropValue,
+		Load(0), Load(1), HostRead(13, 15), 0x83, 9, 15, field,
+		Store(2), DropValue, Load(2), Const(12, 7), 0x82, 0x18, 0x20, 12,
+		Branch(17), Pass, Return, Reject, Return,
+	};
+	return verify_state_rule(pool, bytes, sizeof(bytes));
+}
+
+static bool check_subject(ipm_observation_t *view, const ipm_fact_t *subject) {
+	return ipm_observe(view, subject->ref) == subject;
+}
+
+/* 同じ公開状態なら、証票の有無や依存索引で判定・読取り・消費量を変えない。 */
+static void test_verification_view(void) {
+	ipm_boot_code_t pool;
+	if (!verify_principal_field(&pool, 0)) {
+		Assert(false);
+		return;
+	}
+
+	const ipm_fact_t fact = {.ref = {1, 1}, .kind = 1, .state = 7};
+	ipm_certificates_t registry = {.count = 1, .facts = {fact}};
+	ipm_observation_t initial = {.candidate = &registry, .remaining = 100};
+	Assert(ipm_boot_call(pool.instructions, &initial, NULL, NULL) == IpmPolicyPass);
+	Assert(initial.reads == 1 && !initial.fault);
+
+	ipm_certificates_t certified = {0};
+	Assert(ipm_certify(&certified, &fact, 1, check_subject));
+	Assert(certified.dependencies[0] == 1 && certified.cost[0]);
+	registry = certified;
+
+	ipm_observation_t repeated = {.candidate = &registry, .remaining = 100};
+	Assert(ipm_boot_call(pool.instructions, &repeated, NULL, NULL) == IpmPolicyPass);
+	Assert(repeated.reads == initial.reads && repeated.remaining == initial.remaining && !repeated.fault);
+
+	registry.facts[0].state++;
+	Assert(ipm_boot_evaluate(pool.instructions, 100, &registry) == IpmPolicyReject);
+
+	/* 宣言外のフィールドを選ぶ命令は、実行前に拒否する。 */
+	for (uint8_t field = 1; field <= 5; field++)
+		Assert(!verify_principal_field(&pool, field) && !pool.count);
+}
+
 static void test_read_cost_and_view(void) {
 	const uint8_t bytes[] = {
 		ViewArg, 0x80, 7, 0x83, Load(0), Call(1), Return,
@@ -649,6 +695,7 @@ int main(void) {
 	RunTest(test_arithmetic);
 	RunTest(test_direct_calls);
 	RunTest(test_depth_of_shared_calls);
+	RunTest(test_verification_view);
 	RunTest(test_read_cost_and_view);
 	RunTest(test_typed_host_failures);
 	RunTest(test_child_fault);
