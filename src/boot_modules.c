@@ -1016,7 +1016,7 @@ static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 	if (before != candidate && !compatible_instances(before, candidate))
 		return IpmPolicyInvalid;
 
-	if ((rules->relations || rules->automatic) && !ipm_boot_graph(candidate, rules)) return IpmPolicyReject;
+	if (!ipm_boot_graph(candidate, rules)) return IpmPolicyReject;
 	return check_constraints(rules, before, candidate, context);
 }
 

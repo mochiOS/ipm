@@ -127,6 +127,10 @@ module ipm {
         @ea::operation_constraint("::ipm::Ops::set")
         ea::PolicyResult bound();
 
+        @ea::resource_constraint("::ipm::Edge")
+        @ea::reads("::ipm::Edge,::ipm::Logical")
+        ea::PolicyResult endpoint();
+
         @ea::resource_constraint("::ipm::Logical")
         @ea::reads("::ipm::Logical")
         ea::PolicyResult preserve();

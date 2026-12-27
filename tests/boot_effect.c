@@ -140,6 +140,30 @@ ea_policy_result_t ea_ipm_Ops_bound_constraint(const ea_context_t *ctx, const ea
 	return Pass;
 }
 
+/* 試験用の関係が残る間は、先頭の辺の終点を状態14にできない。 */
+ea_policy_result_t ea_ipm_Ops_endpoint_constraint(const ea_context_t *ctx)
+{
+	uint64_t count = 0u;
+	if (ea_ipm_Edge_count(ea_context_after(ctx), NULL, NULL, &count) != Ok)
+		return Error;
+	if (count == 0u)
+		return Pass;
+
+	ea_ipm_EdgeRef_t edge;
+	ea_ipm_LogicalRef_t source;
+	ea_ipm_LogicalRef_t target;
+	ea_ipm_Edge_t attrs;
+	if (ea_ipm_Edge_ref_at(ea_context_after(ctx), NULL, NULL, 0u, &edge, &source, &target, &attrs) != Ok)
+		return Error;
+
+	ea_ipm_Logical_t item = {0u};
+	if (ea_ipm_Logical_read(ea_context_after(ctx), target, &item) != Ok)
+		return Error;
+	if (item.state == 14u)
+		return Reject;
+	return Pass;
+}
+
 ea_policy_result_t ea_ipm_Ops_preserve_constraint(const ea_context_t *ctx)
 {
 	uint64_t count = 0u;

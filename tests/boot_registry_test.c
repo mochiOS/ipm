@@ -276,6 +276,41 @@ static void resource_constraints(void) {
 	Assert(ipm_boot_check_candidate(&rules, &after, &before) == IpmPolicyInvalid);
 }
 
+/* 関係のないモジュールでも、起動時と変更・修復時で同じ構造を要求する。 */
+static void check_unregistered_fact(const ipm_certificates_t *before, ipm_fact_t extra) {
+	ipm_certificates_t candidate = *before;
+	candidate.facts[candidate.count++] = extra;
+	Assert(ipm_check_boot_modules(image, size, &candidate, &rules) == IpmBootPolicy);
+	Assert(!rules.count && !rules.query_count);
+	Assert(ipm_check_boot_modules(image, size, before, &rules) == IpmBootOk);
+	Assert(!rules.relations && !rules.automatic);
+
+	Assert(ipm_boot_check_candidate(&rules, before, &candidate) == IpmPolicyReject);
+	Assert(ipm_boot_check_candidate(&rules, &candidate, &candidate) == IpmPolicyReject);
+	Assert(ipm_boot_check_repair(&rules, before, &candidate) == IpmPolicyReject);
+	Assert(ipm_boot_check_resume(&rules, before, &candidate) == IpmPolicyReject);
+}
+
+static void relation_free_state(void) {
+	const ipm_fact_t facts[] = {
+		{.ref = {1, 1}, .kind = IpmCapability, .state = 1},
+		{.ref = {2, 1}, .kind = IpmCapability, .state = 1},
+		{.ref = {32, 1}, .kind = IpmLogical, .state = 7},
+		{.ref = {33, 1}, .kind = IpmLogical, .state = 8}};
+	ipm_certificates_t before = {0};
+	Assert(ipm_certify(&before, facts, 4, active));
+	Assert(ipm_check_boot_modules(image, size, &before, &rules) == IpmBootOk);
+	Assert(ipm_boot_check_candidate(&rules, &before, &before) == IpmPolicyPass);
+
+	check_unregistered_fact(&before, (ipm_fact_t){
+		.ref = {96, 1}, .kind = IpmEdge, .links = {{32, 1}, {33, 1}}});
+	check_unregistered_fact(&before, (ipm_fact_t){
+		.ref = {34, 1}, .kind = IpmProjection, .links = {{32, 1}}});
+	check_unregistered_fact(&before, (ipm_fact_t){.ref = {96, 1}, .kind = IpmLogical});
+	check_unregistered_fact(&before, (ipm_fact_t){.ref = {34, 2}, .kind = IpmLogical});
+	check_unregistered_fact(&before, (ipm_fact_t){.ref = {34, 1}, .kind = IpmLogical, .retiring = true});
+}
+
 static void shifted_instances(void) {
 	const ipm_fact_t facts[] = {
 		{.ref = {1, 1}, .kind = IpmCapability, .state = 1},
@@ -586,6 +621,33 @@ static void edge_integrity(void) {
 	graph.facts[2].links[0].generation--;
 	graph.facts[1].kind = IpmCapability;
 	Assert(!ipm_boot_graph(&graph, &schema));
+}
+
+static void endpoint_constraint(void) {
+	ipm_effect_store_t store = {.current = initial};
+	const uint64_t both = logical_bit(32) | logical_bit(95);
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	Assert(rules.resource_count == 2);
+	Assert(batch(&store, "::ipm::Ops::duo", both, 0, 7) == IpmPolicyPass);
+	Assert(batch(&store, "::ipm::Ops::tie", both, 1, 0) == IpmPolicyPass);
+
+	/* set の書き込み先は端点だけ。関係の定義元に属する制約も適用する。 */
+	const ipm_certificates_t before = store.current;
+	Assert(change(&store, "::ipm::Ops::set", 32, 0, 14) == IpmPolicyReject);
+	Assert(store.version == 2 && ipm_same_projection(&before, &store.current));
+
+	ipm_certificates_t target = before;
+	Assert(target.facts[1].ref.id == 32);
+	target.facts[1].state = 14;
+	Assert(ipm_boot_recheck(&rules, &target) == IpmPolicyPass);
+	Assert(ipm_boot_check_candidate(&rules, &before, &target) == IpmPolicyReject);
+	Assert(ipm_boot_check_repair(&rules, &before, &target) == IpmPolicyReject);
+	Assert(ipm_boot_check_resume(&rules, &before, &target) == IpmPolicyReject);
+
+
+	Assert(batch(&store, "::ipm::Ops::cut", both, 0, 0) == IpmPolicyPass);
+	Assert(change(&store, "::ipm::Ops::set", 32, 0, 14) == IpmPolicyPass);
+	Assert(store.version == 4 && store.current.facts[1].state == 14);
 }
 
 static void relations(void) {
@@ -2738,6 +2800,7 @@ int main(int argc, char **argv) {
 	RunTest(rejects_partial_registration);
 	if (!load(argv[2])) return 1;
 	RunTest(resource_constraints);
+	RunTest(relation_free_state);
 	RunTest(shifted_instances);
 	if (!load(argv[3])) return 1;
 	RunTest(malformed_effects);
@@ -2755,6 +2818,7 @@ int main(int argc, char **argv) {
 	RunTest(malformed_relations);
 	RunTest(reversed_endpoint_signature);
 	RunTest(edge_integrity);
+	RunTest(endpoint_constraint);
 	RunTest(relations);
 	RunTest(strong_graphs);
 	RunTest(distinct_relations);

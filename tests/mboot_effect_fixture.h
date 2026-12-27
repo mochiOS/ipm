@@ -121,6 +121,15 @@ static void test_pending_change(uint8_t *submit, size_t size, const uint8_t *val
 	submit[4] = 3;
 	request(IpmEa01Submit, 20, submit, size, denied, sizeof(denied));
 	report("EA01 EFFECT: private state denied pending and new disclosure\n");
+
+	/* 変更4の応答を確認した後、端点への同じ変更を関係の解除前後で比較する。 */
+	const uint8_t applied[] = {0x82, 0x82, 22, 1, 4};
+	request(IpmEa01Ack, 21, applied, sizeof(applied), released, sizeof(released));
+	test_effect("tie", 6, 23, 1, 0, 0);
+	test_effect("set", 7, 23, 0, 14, 1);
+	test_effect("cut", 8, 23, 0, 0, 0);
+	test_effect("set", 9, 23, 0, 14, 0);
+	report("EA01 EFFECT: relation constrained endpoint until unlink\n");
 }
 #endif
 

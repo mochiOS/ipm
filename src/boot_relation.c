@@ -209,6 +209,9 @@ bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t 
 		} else if (rules->automatic & (1u << item->kind)) requires_holder |= bit;
 	}
 
+	/* 未宣言の辺と参照属性は上で拒否済み。保持元も破棄を保留する依存先も存在しない。 */
+	if (!rules->relations) return !requires_holder && !waiting;
+
 	struct retention graph = {.roots = nodes};
 	for (size_t i = 0; i < candidate->count; i++) {
 		const ipm_fact_t *item = &candidate->facts[i];
