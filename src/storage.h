@@ -7,10 +7,19 @@
 #define IPM_STORAGE_H
 
 #include "ea01_dispatch.h"
+#include "memory.h"
 
 enum { IpmStorageBlock = 512, IpmStorageLimit = 4096 };
 
+/* 信頼された登録元が同じ空間へ解決した区画。base と blocks の単位は 512 バイト。 */
+typedef struct ipm_storage_backing {
+	ipm_resource_ref_t space, resource;
+	uint64_t base, blocks;
+} ipm_storage_backing_t;
+
 typedef struct ipm_write_ticket {
+	/* 発行と完了報告の範囲は区画先頭からの相対位置ではなく、共通空間上の位置。 */
+	ipm_storage_backing_t backing;
 	ipm_ea01_ref_t scope, file, medium, buffer, adapter;
 	uint64_t extent_start, extent_blocks;
 	uint64_t serial, version, input_version;
@@ -36,6 +45,7 @@ typedef bool (*ipm_storage_handoff_fn)(void *, const ipm_write_ticket_t *, const
 
 typedef struct ipm_storage_extent {
 	struct ipm_storage *storage;
+	ipm_storage_backing_t backing;
 	const ipm_ea01_scope_t *receiver;
 	ipm_ea01_ref_t scope, owner, recipient, file, medium, adapter;
 	uint64_t first_block, blocks;
@@ -47,12 +57,17 @@ typedef struct ipm_storage_extent {
 typedef struct ipm_storage_registry {
 	const ipm_storage_extent_t *entries;
 	size_t count;
+
+	bool changed, unknown;
+	size_t conflict_slot;
+	ipm_storage_backing_t conflict;
 } ipm_storage_registry_t;
 
 /* 一つの排他的な連続領域を一つの受信処理が管理する。登録後は対応を変更しない。
  * 入力は IPM 所有の固定版。アダプターへ渡すのは保護領域に保存した写しだけ。 */
 typedef struct ipm_storage {
 	ipm_ea01_scope_t *scope;
+	ipm_storage_backing_t backing;
 	ipm_ea01_ref_t file, medium, adapter, buffer;
 	uint64_t first_block, blocks, version, input_version;
 	ipm_cbor_span_t input;
@@ -74,6 +89,10 @@ typedef struct ipm_storage {
 /* 起動時に同一管理領域の全件を登録する。呼び出し元は各行の storage だけを設定し、
  * 受付開始から停止後まで表を保持する。再登録、部分登録、共有範囲は認めない。 */
 bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries, size_t count);
+
+/* 登録元の観測を受付処理と直列に反映する。対応不明は NULL で通知する。 */
+bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
+				 const ipm_storage_backing_t *observed);
 
 ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *submit);
 

@@ -16,6 +16,9 @@ static const ipm_ea01_result_t success = {IpmEa01Completed, IpmEa01OutcomeSucces
 static const ipm_ea01_result_t failure = {
 	IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
 
+static const ipm_ea01_result_t unknown_write = {
+	IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+
 static bool bound(const ipm_storage_t *storage) {
 	if (!storage || !storage->scope || !storage->authorize || !storage->handoff ||
 	    !valid_ref(storage->file) || !valid_ref(storage->medium) || !valid_ref(storage->adapter) ||
@@ -29,19 +32,43 @@ static bool bound(const ipm_storage_t *storage) {
 	       same_ref(config->controls.records[0].target, storage->file);
 }
 
-/* 同じ媒体の別世代は、旧世代の停止と再初期化の証拠なしに併存させない。 */
+static bool same_resource(ipm_resource_ref_t a, ipm_resource_ref_t b) {
+	return a.id == b.id && a.generation == b.generation;
+}
+
+static bool same_backing(const ipm_storage_backing_t *a, const ipm_storage_backing_t *b) {
+	return same_resource(a->space, b->space) && same_resource(a->resource, b->resource) &&
+	       a->base == b->base && a->blocks == b->blocks;
+}
+
+/* 区画全体とファイルの包含を先に検証し、後続の半開区間の計算を保証する。 */
+static bool covers(const ipm_storage_backing_t *map, uint64_t first, uint64_t blocks) {
+	return map->space.id && map->space.generation && map->resource.id && map->resource.generation &&
+	       map->blocks && map->blocks <= UINT64_MAX - map->base &&
+	       first <= map->blocks && blocks <= map->blocks - first;
+}
+
+static uint64_t extent_start(const ipm_storage_t *file) {
+	return file->backing.base + file->first_block;
+}
+
+/* 識別子や担当が異なっても、同じ空間で比較できない範囲は受け付けない。 */
 static bool disjoint(const ipm_storage_t *a, const ipm_storage_t *b) {
 	if (a->file.id == b->file.id || a->scope->config.scope.id == b->scope->config.scope.id)
 		return false;
-	if (a->medium.id != b->medium.id) return true;
-	if (a->medium.generation != b->medium.generation) return false;
+	if (!same_resource(a->backing.space, b->backing.space)) return false;
+	if (a->medium.id == b->medium.id && !same_ref(a->medium, b->medium)) return false;
+	if ((a->medium.id == b->medium.id || a->backing.resource.id == b->backing.resource.id) &&
+	    !same_backing(&a->backing, &b->backing))
+		return false;
 
-	return a->first_block + a->blocks <= b->first_block ||
-	       b->first_block + b->blocks <= a->first_block;
+	const uint64_t left = extent_start(a), right = extent_start(b);
+	return left + a->blocks <= right || right + b->blocks <= left;
 }
 
 static bool available(const ipm_storage_t *file, const ipm_storage_extent_t *entries, size_t count) {
-	if (!bound(file) || file->registry || file->closed || file->phase != IpmStorageReady ||
+	if (!bound(file) || !covers(&file->backing, file->first_block, file->blocks) ||
+	    file->registry || file->closed || file->phase != IpmStorageReady ||
 	    !valid_ref(file->scope->config.scope) || !valid_ref(file->scope->config.owner) ||
 	    file->scope->config.controls.records[0].closed)
 		return false;
@@ -53,7 +80,7 @@ static bool available(const ipm_storage_t *file, const ipm_storage_extent_t *ent
 }
 
 bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries, size_t count) {
-	if (!registry || registry->entries || registry->count || !entries || !count) return false;
+	if (!registry || registry->changed || registry->entries || registry->count || !entries || !count) return false;
 
 	/* 検査中はどの受付先にも公開しない。末尾の候補で失敗しても先頭に予約を残さない。 */
 	for (size_t i = 0; i < count; ++i) {
@@ -65,19 +92,19 @@ bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t
 			.storage = file, .receiver = file->scope, .scope = file->scope->config.scope,
 			.owner = file->scope->config.owner, .recipient = file->scope->config.recipient,
 			.file = file->file, .medium = file->medium, .adapter = file->adapter,
-			.first_block = file->first_block, .blocks = file->blocks,
+			.backing = file->backing, .first_block = file->first_block, .blocks = file->blocks,
 			.authorize = file->authorize, .handoff = file->handoff, .context = file->context};
 		file->registry = registry;
 		file->slot = i;
 	}
-	*registry = (ipm_storage_registry_t){entries, count};
+	*registry = (ipm_storage_registry_t){.entries = entries, .count = count};
 	return true;
 }
 
 /* 登録時の対応だけを照合する。書き込みや公開のたびに媒体全体を走査しない。 */
 static bool registered(const ipm_storage_t *file) {
 	const ipm_storage_registry_t *registry = file->registry;
-	if (!registry || !registry->entries || file->slot >= registry->count) return false;
+	if (!registry || registry->changed || !registry->entries || file->slot >= registry->count) return false;
 
 	const ipm_storage_extent_t *entry = &registry->entries[file->slot];
 	const ipm_ea01_scope_config_t *config = &file->scope->config;
@@ -85,6 +112,7 @@ static bool registered(const ipm_storage_t *file) {
 	       same_ref(entry->scope, config->scope) && same_ref(entry->owner, config->owner) &&
 	       same_ref(entry->recipient, config->recipient) && same_ref(entry->file, file->file) &&
 	       same_ref(entry->medium, file->medium) && same_ref(entry->adapter, file->adapter) &&
+	       same_backing(&entry->backing, &file->backing) &&
 	       entry->first_block == file->first_block && entry->blocks == file->blocks &&
 	       entry->authorize == file->authorize && entry->handoff == file->handoff &&
 	       entry->context == file->context;
@@ -104,14 +132,15 @@ static ipm_write_ticket_t binding(const ipm_storage_t *storage) {
 	return (ipm_write_ticket_t){
 		.scope = storage->scope->config.scope, .file = storage->file, .medium = storage->medium,
 		.adapter = storage->adapter, .version = storage->version,
-		.extent_start = storage->first_block, .extent_blocks = storage->blocks};
+		.backing = storage->backing, .extent_start = extent_start(storage), .extent_blocks = storage->blocks};
 }
 
 static bool current_binding(const ipm_storage_t *storage, const ipm_write_ticket_t *ticket) {
 	return same_ref(ticket->scope, storage->scope->config.scope) &&
 	       same_ref(ticket->file, storage->file) && same_ref(ticket->medium, storage->medium) &&
 	       same_ref(ticket->adapter, storage->adapter) && ticket->version == storage->version &&
-	       ticket->extent_start == storage->first_block && ticket->extent_blocks == storage->blocks;
+	       same_backing(&ticket->backing, &storage->backing) &&
+	       ticket->extent_start == extent_start(storage) && ticket->extent_blocks == storage->blocks;
 }
 
 static bool permitted(ipm_storage_t *storage, ipm_storage_boundary_t boundary,
@@ -164,7 +193,7 @@ static ipm_ea01_result_t write_extent(ipm_storage_t *storage, const ipm_ea01_sub
 	ticket.buffer = buffer;
 	ticket.serial = submit->serial;
 	ticket.input_version = storage->input_version;
-	ticket.first_block = storage->first_block + offset / IpmStorageBlock;
+	ticket.first_block = ticket.extent_start + offset / IpmStorageBlock;
 	ticket.blocks = size / IpmStorageBlock;
 	memcpy(storage->snapshot, storage->input.data, (size_t)size);
 
@@ -176,9 +205,9 @@ static ipm_ea01_result_t write_extent(ipm_storage_t *storage, const ipm_ea01_sub
 	storage->request = *submit;
 	storage->ticket = ticket;
 	storage->phase = IpmStorageWriting;
-	if (!storage->handoff(storage->context, &storage->ticket, storage->snapshot, (size_t)size))
-		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone,
-					  IpmEa01ReasonResultUnavailable};
+	if (!storage->handoff(storage->context, &storage->ticket, storage->snapshot, (size_t)size) ||
+	    !bound(storage) || !registered(storage))
+		return unknown_write;
 	return (ipm_ea01_result_t){IpmEa01InProgress, IpmEa01OutcomeNone, IpmEa01ReasonNone};
 }
 
@@ -207,7 +236,8 @@ ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *subm
 }
 
 static bool same_write(const ipm_write_ticket_t *a, const ipm_write_ticket_t *b) {
-	return same_ref(a->scope, b->scope) && same_ref(a->file, b->file) &&
+	return same_backing(&a->backing, &b->backing) &&
+	       same_ref(a->scope, b->scope) && same_ref(a->file, b->file) &&
 	       same_ref(a->medium, b->medium) && same_ref(a->buffer, b->buffer) &&
 	       a->serial == b->serial && a->version == b->version && a->input_version == b->input_version &&
 	       same_ref(a->adapter, b->adapter) && a->extent_start == b->extent_start &&
@@ -226,6 +256,43 @@ static bool quarantine(ipm_storage_t *storage, ipm_ea01_record_t *record) {
 	storage->phase = IpmStorageQuarantined;
 	storage->closed = true;
 	if (record) record->result = failure;
+	return false;
+}
+
+/* すでに渡した書き込みは停止済みとみなさず、発行時の記録と写しを残す。 */
+static void invalidate_extent(ipm_storage_t *storage) {
+	storage->closed = true;
+	if (storage->phase != IpmStorageWriting) {
+		quarantine(storage, storage->phase == IpmStorageRecorded ? issued(storage) : NULL);
+		return;
+	}
+
+	ipm_ea01_record_t *record = issued(storage);
+	if (record) record->result = unknown_write;
+}
+
+bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
+				 const ipm_storage_backing_t *observed) {
+	if (!registry || !registry->entries || !registry->count) return false;
+	const ipm_storage_extent_t *entry = slot < registry->count ? &registry->entries[slot] : NULL;
+	if (entry && observed && same_backing(&entry->backing, observed)) return !registry->changed;
+
+	/* 最初の矛盾は上書きしない。別の矛盾まで届いた場合は影響範囲を不明とする。 */
+	if (registry->changed) {
+		if (!observed || slot != registry->conflict_slot || !same_backing(&registry->conflict, observed))
+			registry->unknown = true;
+		return false;
+	}
+
+	registry->changed = true;
+	registry->conflict_slot = slot;
+	if (observed) registry->conflict = *observed;
+	registry->unknown = !entry || !observed || !covers(observed, entry->first_block, entry->blocks) ||
+			    !same_resource(entry->backing.space, observed->space);
+
+	/* 同じ空間の別名も含めて受付を閉じる。登録時の割当と封印には触れない。 */
+	for (size_t i = 0; i < registry->count; ++i)
+		invalidate_extent(registry->entries[i].storage);
 	return false;
 }
 
