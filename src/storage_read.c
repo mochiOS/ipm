@@ -1,0 +1,93 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "storage_internal.h"
+#include "clock_page.h"
+#include "ea01_ref.h"
+
+#include <string.h>
+
+/* 要求はファイル先頭からのバイト位置。端のブロックの余分な部分は開示しない。 */
+static bool read_range(ipm_cbor_reader_t *reader, ipm_storage_ticket_t *ticket) {
+	if (ipm_cbor_read_uint(reader, &ticket->offset) != IpmCborOk ||
+	    ipm_cbor_read_uint(reader, &ticket->length) != IpmCborOk ||
+	    !read_ref(reader, &ticket->recipient) || ipm_cbor_finish(reader) != IpmCborOk ||
+	    !ticket->length || ticket->length > IpmStorageLimit || ticket->offset > UINT64_MAX - ticket->length)
+		return false;
+
+	const uint64_t first = ticket->offset / IpmStorageBlock;
+	const uint64_t last = (ticket->offset + ticket->length - 1) / IpmStorageBlock;
+	if (last >= ticket->extent_blocks) return false;
+	ticket->first_block = ticket->extent_start + first;
+	ticket->blocks = last - first + 1;
+	return true;
+}
+
+static bool current(const ipm_storage_t *storage, const ipm_storage_ticket_t *ticket) {
+	return storage->phase == IpmStorageReading && ipm_storage_open(storage) &&
+	       ipm_storage_current(storage, ticket) &&
+	       same_ref(ticket->recipient, storage->scope->config.recipient);
+}
+
+static bool permitted(ipm_storage_t *storage, ipm_time_limit_t *limit, ipm_storage_boundary_t boundary,
+		      const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
+	if (storage->limit != limit || !current(storage, ticket)) return false;
+	if (!storage->authorize(storage->context, boundary, submit, ticket)) return false;
+	return storage->limit == limit && current(storage, ticket) && ipm_time_permits(limit);
+}
+
+/* 読み取り後に確認を失っても内容を残さない。保持するのは発行記録だけ。 */
+static void clear_snapshot(ipm_storage_t *storage, size_t size) {
+	volatile uint8_t *bytes = storage->snapshot;
+	for (size_t i = 0; i < size; ++i) bytes[i] = 0;
+}
+
+static ipm_ea01_result_t deliver(ipm_storage_t *storage, const ipm_ea01_submit_t *submit,
+				 const ipm_storage_ticket_t *ticket) {
+	storage->ticket = *ticket;
+	storage->request = *submit;
+	storage->phase = IpmStorageDelivering;
+	const ipm_cbor_span_t bytes = {storage->snapshot, (size_t)ticket->length};
+	const ipm_storage_delivery_t result = storage->reader.deliver(storage->context, ticket, bytes);
+	if (result != IpmStorageDelivered && result != IpmStorageNotDelivered) {
+		storage->phase = IpmStorageUnconfirmed;
+		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+	}
+
+	if (result == IpmStorageDelivered)
+		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
+}
+
+ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit_t *submit,
+				    ipm_cbor_reader_t *reader, ipm_storage_ticket_t ticket) {
+	const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+	if (!ticket.version || !storage->reader.fetch || !storage->reader.deliver ||
+	    !read_range(reader, &ticket) || !same_ref(ticket.recipient, storage->scope->config.recipient))
+		return denied;
+
+	ipm_time_limit_t *const limit = storage->limit;
+	ticket.serial = submit->serial;
+	storage->phase = IpmStorageReading;
+	if (!permitted(storage, limit, IpmStorageRead, submit, &ticket)) {
+		if (storage->phase == IpmStorageReading) storage->phase = IpmStorageReady;
+		return denied;
+	}
+
+	const size_t size = (size_t)ticket.length;
+	memset(storage->snapshot, 0, size);
+	const size_t received = storage->reader.fetch(storage->context, &ticket, storage->snapshot, size);
+	ipm_ea01_result_t result = {IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
+	if (received == size) {
+		result.reason = IpmEa01ReasonDenied;
+		if (permitted(storage, limit, IpmStorageDisclose, submit, &ticket))
+			result = deliver(storage, submit, &ticket);
+	}
+
+	clear_snapshot(storage, size);
+	if (storage->phase == IpmStorageReading || storage->phase == IpmStorageDelivering)
+		storage->phase = ipm_storage_registered(storage) ? IpmStorageReady : IpmStorageQuarantined;
+	return result;
+}

@@ -22,14 +22,14 @@ struct fixture {
 	ipm_storage_t storage;
 	ipm_storage_extent_t extent;
 	ipm_storage_registry_t registry;
-	ipm_write_ticket_t ticket;
+	ipm_storage_ticket_t ticket;
 	uint64_t sequence;
 	unsigned calls;
 	bool lost, revoked, move_on_seal, disconnect;
 };
 
 static bool authorize(void *context, ipm_storage_boundary_t boundary,
-		      const ipm_ea01_submit_t *submit, const ipm_write_ticket_t *ticket) {
+		      const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
 	struct fixture *test = context;
 	if (test->revoked || submit->authority.generation != 1) return false;
 	if (boundary == IpmStorageSeal) {
@@ -39,7 +39,7 @@ static bool authorize(void *context, ipm_storage_boundary_t boundary,
 	return ticket && submit->authority.id == 8 && ticket->buffer.id == 4;
 }
 
-static bool handoff(void *context, const ipm_write_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+static bool handoff(void *context, const ipm_storage_ticket_t *ticket, const uint8_t *bytes, size_t size) {
 	struct fixture *test = context;
 	Assert(test->storage.phase == IpmStorageWriting);
 	Assert(ticket->first_block == test->storage.backing.base + 21);
@@ -151,6 +151,25 @@ static void partition(struct fixture *test, uint64_t base, uint64_t blocks) {
 	test->storage.backing.resource.id++;
 	test->storage.backing.base = base;
 	test->storage.backing.blocks = blocks;
+}
+
+static inline ipm_ea01_result_t read_request(struct fixture *test, uint8_t serial, uint8_t authority,
+				 uint64_t offset, uint64_t length, uint8_t generation) {
+	static const char name[] = "::ea::core::file_read";
+	uint8_t payload[96] = {0x8a, 0x82, 11, 1, serial, 0, 0x60 + sizeof(name) - 1};
+	const uint8_t args[] = {1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 17, 1, 0x84, 0x82, 3, 1};
+	memcpy(payload + 7, name, sizeof(name) - 1);
+	size_t at = 7 + sizeof(name) - 1;
+	memcpy(payload + at, args, sizeof(args));
+	at += sizeof(args);
+	at += ipm_write_cbor_uint(payload + at, offset);
+	at += ipm_write_cbor_uint(payload + at, length);
+	memcpy(payload + at, (uint8_t[]){0x82, 17, generation}, 3);
+	uint8_t reply[IpmEa01ReplyCapacity] = {0};
+	const size_t size = exchange(test, IpmEa01Submit, payload, at + 3, reply);
+	Assert(size == IpmFrameHeaderSize + 12 && reply[IpmFrameHeaderSize + 7] == serial);
+	const uint8_t *result = reply + IpmFrameHeaderSize + 8;
+	return (ipm_ea01_result_t){result[0], result[1], result[2]};
 }
 
 static inline void expect_stop(struct fixture *test, ipm_ea01_control_phase_t phase) {

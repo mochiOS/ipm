@@ -30,6 +30,7 @@ set(IPM_CORE_SOURCES
         src/directory.c
         src/directory_catalog.c
         src/storage.c
+        src/storage_read.c
         src/data_volume.c
         src/display.c
         src/input.c
@@ -57,7 +58,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian device frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage file_binding data_volume display input network repair invariant stream)
+foreach (test_name IN ITEMS endian device frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input network repair invariant stream)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
@@ -82,7 +83,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(${target} PRIVATE Threads::Threads)
         target_compile_definitions(${target} PRIVATE IPM_TEST_CONCURRENCY _POSIX_C_SOURCE=200809L)
     endforeach ()
-    foreach (target IN ITEMS ipm_storage_test ipm_file_binding_test ipm_data_volume_test ipm_network_test)
+    foreach (target IN ITEMS ipm_storage_test ipm_storage_read_test ipm_file_binding_test ipm_data_volume_test ipm_network_test)
         target_compile_definitions(${target} PRIVATE IPM_TEST_POSIX _POSIX_C_SOURCE=200809L)
     endforeach ()
 endif ()

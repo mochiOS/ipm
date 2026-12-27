@@ -22,6 +22,7 @@ struct named_file {
 	uint8_t envelopes[8 * 96];
 	uint8_t media[11 * IpmStorageBlock];
 	bool write, link;
+	unsigned reads, deliveries;
 #ifdef IPM_TEST_POSIX
 	int fd;
 #endif
@@ -60,15 +61,17 @@ static bool change_name(struct named_file *test, uint8_t serial, bool create) {
 }
 
 static bool extent_permission(void *context, ipm_storage_boundary_t action,
-			      const ipm_ea01_submit_t *submit, const ipm_write_ticket_t *ticket) {
+			      const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
 	const struct named_file *test = context;
+	if (action == IpmStorageRead || action == IpmStorageDisclose)
+		return submit->authority.id == 7 && submit->authority.generation == 1;
 	if (action != IpmStorageBind && action != IpmStorageBindPublish)
 		return authorize(context, action, submit, ticket);
 	return test->write && test->link && ticket && !ticket->version &&
 	       submit->authority.id == 10 && submit->authority.generation == 1;
 }
 
-static bool media_write(void *context, const ipm_write_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+static bool media_write(void *context, const ipm_storage_ticket_t *ticket, const uint8_t *bytes, size_t size) {
 	struct named_file *test = context;
 	if (ticket->first_block < 20 || ticket->first_block >= 29 || size > IpmStorageLimit ||
 	    size != ticket->blocks * IpmStorageBlock || ticket->blocks > 29 - ticket->first_block)
@@ -118,6 +121,48 @@ static ipm_ea01_result_t bind_request(struct fixture *test, uint8_t serial, uint
 	return (ipm_ea01_result_t){result[0], result[1], result[2]};
 }
 
+static size_t media_read(void *context, const ipm_storage_ticket_t *ticket, uint8_t *out, size_t size) {
+	struct named_file *test = context;
+	if (ticket->extent_start != 20 || ticket->extent_blocks != 9 || ticket->version != 1 ||
+	    size > 9 * IpmStorageBlock || ticket->offset > 9 * IpmStorageBlock - size) return 0;
+	test->reads++;
+	memcpy(out, test->media + IpmStorageBlock + ticket->offset, size);
+	return size;
+}
+
+static ipm_storage_delivery_t receive_zeroes(void *context, const ipm_storage_ticket_t *ticket,
+					     ipm_cbor_span_t bytes) {
+	struct named_file *test = context;
+	static const uint8_t zero[2];
+	Assert(ticket->offset == 4095 && bytes.len == sizeof(zero));
+	Assert(!memcmp(bytes.data, zero, sizeof(zero)));
+	test->deliveries++;
+	return IpmStorageDelivered;
+}
+
+static void read_published_extent(void) {
+	struct named_file test;
+	prepare_named(&test);
+	struct fixture *request = &test.file;
+	ipm_storage_t *file = &request->storage;
+	file->reader = (ipm_storage_reader_t){media_read, receive_zeroes};
+	register_file(request);
+
+	Assert(read_request(request, 1, 7, 4095, 2, 1).phase == IpmEa01NotIssued);
+	Assert(bind_request(request, 2, 2, 20, 9).phase == IpmEa01InProgress);
+	Assert(complete(request, 4096, true));
+	Assert(read_request(request, 3, 7, 4095, 2, 1).phase == IpmEa01NotIssued);
+	Assert(ipm_storage_initialize_next(file) && complete(request, 512, true));
+	Assert(read_request(request, 4, 7, 4095, 2, 1).phase == IpmEa01NotIssued);
+	Assert(!test.reads && !test.deliveries);
+
+	Assert(ipm_storage_publish(file));
+	Assert(read_request(request, 5, 7, 4095, 2, 1).outcome == IpmEa01OutcomeSuccess);
+	Assert(change_name(&test, 2, false) && change_name(&test, 3, true));
+	Assert(read_request(request, 6, 7, 4095, 2, 1).phase == IpmEa01NotIssued);
+	Assert(test.reads == 1 && test.deliveries == 1);
+}
+
 static void initialize_before_publication(void) {
 	struct named_file test;
 	prepare_named(&test);
@@ -128,7 +173,7 @@ static void initialize_before_publication(void) {
 	Assert(submit(request, 1, 8, false, 512, 512).phase == IpmEa01NotIssued);
 	Assert(submit(request, 2, 9, true, 0, 0).phase == IpmEa01NotIssued);
 	Assert(bind_request(request, 3, 2, 20, 9).phase == IpmEa01InProgress);
-	const ipm_write_ticket_t first = request->ticket;
+	const ipm_storage_ticket_t first = request->ticket;
 	Assert(first.first_block == 20 && first.blocks == 8 && request->calls == 1);
 	Assert(!change_name(&test, 2, false));
 	Assert(!ipm_storage_initialize_next(file) && !ipm_storage_publish(file));
@@ -260,7 +305,7 @@ static void incomplete_initialization_stays_private(void) {
 }
 
 #ifdef IPM_TEST_POSIX
-static bool sync_extent(void *context, const ipm_write_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+static bool sync_extent(void *context, const ipm_storage_ticket_t *ticket, const uint8_t *bytes, size_t size) {
 	struct named_file *test = context;
 	test->file.ticket = *ticket;
 	const off_t offset = (off_t)(ticket->first_block * IpmStorageBlock);
@@ -309,6 +354,7 @@ int main(void) {
 	RunTest(binding_requires_both_rights_and_exact_range);
 	RunTest(stop_during_initialization);
 	RunTest(incomplete_initialization_stays_private);
+	RunTest(read_published_extent);
 	RunTest(initialize_before_publication);
 	return ipm_test_end();
 }

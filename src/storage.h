@@ -17,20 +17,26 @@ typedef struct ipm_storage_backing {
 	uint64_t base, blocks;
 } ipm_storage_backing_t;
 
-typedef struct ipm_write_ticket {
+typedef struct ipm_storage_ticket {
 	/* 発行と完了報告の範囲は区画先頭からの相対位置ではなく、共通空間上の位置。 */
 	ipm_storage_backing_t backing;
 	ipm_ea01_ref_t scope, file, medium, buffer, adapter;
 	uint64_t extent_start, extent_blocks;
 	uint64_t serial, version, input_version;
 	uint64_t first_block, blocks;
-} ipm_write_ticket_t;
+	/* 読み取りでは、ブロック範囲内で渡せる正確なバイト範囲と受取先も固定する。 */
+	ipm_ea01_ref_t recipient;
+	uint64_t offset, length;
+} ipm_storage_ticket_t;
 
 typedef enum ipm_storage_phase {
 	IpmStorageReady,
 	IpmStorageWriting,
 	IpmStorageRecorded,
 	IpmStorageQuarantined,
+	IpmStorageReading,
+	IpmStorageDelivering,
+	IpmStorageUnconfirmed,
 } ipm_storage_phase_t;
 
 typedef enum ipm_storage_boundary {
@@ -40,11 +46,26 @@ typedef enum ipm_storage_boundary {
 	/* 初期化の各発行と最終公開で、ファイルの WRITE と媒体への LINK を両方検査する。 */
 	IpmStorageBind,
 	IpmStorageBindPublish,
+	IpmStorageRead,
+	IpmStorageDisclose,
 } ipm_storage_boundary_t;
 
 typedef bool (*ipm_storage_authorize_fn)(void *, ipm_storage_boundary_t, const ipm_ea01_submit_t *,
-					 const ipm_write_ticket_t *);
-typedef bool (*ipm_storage_handoff_fn)(void *, const ipm_write_ticket_t *, const uint8_t *, size_t);
+					 const ipm_storage_ticket_t *);
+typedef bool (*ipm_storage_handoff_fn)(void *, const ipm_storage_ticket_t *, const uint8_t *, size_t);
+
+typedef enum ipm_storage_delivery {
+	IpmStorageUncertain,
+	IpmStorageDelivered,
+	IpmStorageNotDelivered,
+} ipm_storage_delivery_t;
+
+/* 信頼されたアダプターが、指定版の指定バイトだけを同期的に転送する。
+ * 戻った後はバッファを保持しない。未送出は一切渡らなかった場合に限る。 */
+typedef struct ipm_storage_reader {
+	size_t (*fetch)(void *, const ipm_storage_ticket_t *, uint8_t *, size_t);
+	ipm_storage_delivery_t (*deliver)(void *, const ipm_storage_ticket_t *, ipm_cbor_span_t);
+} ipm_storage_reader_t;
 
 typedef struct ipm_storage_extent {
 	struct ipm_storage *storage;
@@ -55,6 +76,7 @@ typedef struct ipm_storage_extent {
 	uint64_t first_block, blocks;
 	ipm_storage_authorize_fn authorize;
 	ipm_storage_handoff_fn handoff;
+	ipm_storage_reader_t reader;
 	void *context;
 } ipm_storage_extent_t;
 
@@ -80,6 +102,7 @@ typedef struct ipm_storage {
 	ipm_cbor_span_t input;
 	ipm_storage_authorize_fn authorize;
 	ipm_storage_handoff_fn handoff;
+	ipm_storage_reader_t reader;
 	const ipm_storage_registry_t *registry;
 	size_t slot;
 	void *context;
@@ -88,7 +111,7 @@ typedef struct ipm_storage {
 	bool closed;
 	uint64_t sealed;
 	ipm_storage_phase_t phase;
-	ipm_write_ticket_t ticket;
+	ipm_storage_ticket_t ticket;
 	ipm_ea01_submit_t request;
 	uint8_t snapshot[IpmStorageLimit];
 } ipm_storage_t;
@@ -103,9 +126,13 @@ bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
 
 ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *submit);
 
+/* 送出後の確認を失った場合だけ、保護経路が確定した受取先と元の記録を照合する。 */
+bool ipm_storage_confirm_read(ipm_storage_t *storage, ipm_ea01_ref_t sender,
+			      const ipm_storage_ticket_t *ticket, ipm_storage_delivery_t result);
+
 /* 報告元は保護された通信路から取得する。通知単独では内容の版を変更しない。 */
 bool ipm_storage_observe(ipm_storage_t *storage, ipm_ea01_ref_t sender,
-			 const ipm_write_ticket_t *ticket, uint64_t written, bool durable);
+			 const ipm_storage_ticket_t *ticket, uint64_t written, bool durable);
 /* 初期化の途中では、直前の永続化報告を受けて次の部分だけを発行する。 */
 bool ipm_storage_initialize_next(ipm_storage_t *storage);
 bool ipm_storage_publish(ipm_storage_t *storage);

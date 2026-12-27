@@ -19,7 +19,7 @@ static void setup(struct fixture *test) {
 }
 
 static void fill_records(struct fixture *test, uint64_t base) {
-	const ipm_write_ticket_t old = test->ticket;
+	const ipm_storage_ticket_t old = test->ticket;
 	Assert(submit(test, base + 1, 8, true, 0, 0).phase == IpmEa01NotIssued);
 	Assert(submit(test, base + 3, 8, false, 512, 512).phase == IpmEa01IssuedUnknown);
 	if (old.serial)
@@ -341,7 +341,7 @@ static void lost_write_needs_exact_evidence(void) {
 	Assert(exchange(&test, IpmEa01Ack, ack, sizeof(ack), reply) && reply[27] == 1);
 	Assert(submit(&test, 2, 9, true, 0, 0).phase == IpmEa01NotIssued);
 	Assert(!ipm_storage_observe(file, (ipm_ea01_ref_t){2, 2}, &test.ticket, 512, true));
-	ipm_write_ticket_t stale;
+	ipm_storage_ticket_t stale;
 	uint64_t *fields[] = {&stale.scope.generation, &stale.file.generation, &stale.medium.generation,
 			      &stale.buffer.generation, &stale.serial, &stale.version,
 			      &stale.input_version, &stale.first_block, &stale.blocks,
@@ -360,7 +360,7 @@ static void lost_write_needs_exact_evidence(void) {
 }
 
 static bool replace_input(void *context, ipm_storage_boundary_t boundary,
-			  const ipm_ea01_submit_t *submit, const ipm_write_ticket_t *ticket) {
+			  const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
 	struct fixture *test = context;
 	if (!authorize(context, boundary, submit, ticket) || boundary != IpmStorageWrite) return false;
 	if (submit->serial == 1) test->storage.buffer.generation++;
@@ -439,7 +439,7 @@ static void another_scope_cannot_borrow_the_record(void) {
 	Assert(complete(&owner, 512, true) && ipm_storage_publish(&owner.storage));
 
 	Assert(submit(&owner, 2, 8, false, 512, 512).phase == IpmEa01InProgress);
-	ipm_write_ticket_t stale = owner.ticket;
+	ipm_storage_ticket_t stale = owner.ticket;
 	stale.serial--;
 	stale.version--;
 	Assert(!ipm_storage_observe(&owner.storage, owner.storage.adapter, &stale, 512, true));
@@ -493,7 +493,7 @@ struct disk {
 	ssize_t written;
 };
 
-static bool write_block(void *context, const ipm_write_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+static bool write_block(void *context, const ipm_storage_ticket_t *ticket, const uint8_t *bytes, size_t size) {
 	struct disk *disk = context;
 	disk->test.calls++;
 	disk->test.ticket = *ticket;
@@ -538,7 +538,7 @@ static int transfer_blocks(const struct transfer *run, int channel, const uint8_
 	return 0;
 }
 
-static bool start_transfer(void *context, const ipm_write_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+static bool start_transfer(void *context, const ipm_storage_ticket_t *ticket, const uint8_t *bytes, size_t size) {
 	struct transfer *run = context;
 	run->test.calls++;
 	run->test.ticket = *ticket;
