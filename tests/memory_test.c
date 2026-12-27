@@ -985,6 +985,26 @@ static void changed_registrations_close_the_batch(void) {
 	}
 }
 
+static void unchanged_backings_retry_a_pending_registry_stop(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_registration_t registration = {0};
+	test.policy.registration = &registration;
+	test.policy.fallback = test.objects[4].ref;
+	Assert(ipm_memory_certify(&test.policy));
+	Assert(!ipm_memory_confirm_quarantine(&test.policy) && !test.closes && test.policy.registry.rule);
+
+	/* 索引だけが壊れた場合、実体が同じでも停止の再試行が必要。 */
+	test.objects[4].ref = test.objects[5].ref;
+	Assert(!ipm_memory_certify(&test.policy));
+	Assert(test.policy.quarantined && !test.policy.gate_closed && test.closes == 1);
+	Assert(!ipm_memory_observe_backings(&test.policy, test.backings, test.policy.backing_count));
+	Assert(test.policy.gate_closed && !test.policy.registry.rule && test.closes == 2);
+	Assert(!registration.changed && !registration.unknown && !registration.conflict_count);
+	Assert(ipm_memory_confirm_quarantine(&test.policy) && test.closes == 2);
+	Assert(!ipm_memory_certify(&test.policy) && !test.issued);
+}
+
 static void failed_registry_closes_the_fixed_gate(void) {
 	struct fixture test;
 	setup(&test);
@@ -1458,6 +1478,7 @@ int main(void) {
 	RunTest(changed_alias_preserves_first_observation);
 	RunTest(changed_registrations_close_the_batch);
 	RunTest(failed_registry_closes_the_fixed_gate);
+	RunTest(unchanged_backings_retry_a_pending_registry_stop);
 	RunTest(invalid_authority_does_not_stop_the_gate);
 	RunTest(mapping_reads_resource_extent);
 	RunTest(mapping_authority_charges_only_on_issue);

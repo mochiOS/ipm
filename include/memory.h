@@ -222,6 +222,9 @@ typedef struct ipm_memory_policy {
 bool ipm_memory_observe_backings(ipm_memory_policy_t *policy, const ipm_memory_backing_t *entries,
 				 size_t count);
 
+/* 隔離済みの固定ゲートだけを再停止する。成功しても新規の発行は許さない。 */
+bool ipm_memory_confirm_quarantine(ipm_memory_policy_t *policy);
+
 bool ipm_memory_certify(ipm_memory_policy_t *policy);
 bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mapping_t *previous,
 			    ipm_ea01_ref_t authority);

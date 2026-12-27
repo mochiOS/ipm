@@ -234,7 +234,16 @@ static bool close_mapping(void *context, ipm_ea01_ref_t target) {
 #ifdef IPM_TEST_CAPACITY
 	fill_control_slots(context);
 #endif
-	return close_gate(context, MappingRevoked);
+	const bool closed = close_gate(context, MappingRevoked);
+#ifdef IPM_TEST_ALIAS_CHANGE
+	/* mBoot で停止が成立した後の最初の完了通知だけを破棄する。 */
+	static bool dropped;
+	if (closed && !dropped) {
+		dropped = true;
+		return false;
+	}
+#endif
+	return closed;
 }
 
 static bool mapping_stopped(ipm_eap1_status_session_t *session) {

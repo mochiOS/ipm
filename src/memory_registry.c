@@ -173,14 +173,24 @@ static bool certify_current(ipm_memory_policy_t *policy) {
 
 static bool quarantine(ipm_memory_policy_t *policy) {
 	/* 検査対象は現在の事実。候補の棄却と異なり、以前の証票へ戻せない。 */
-	ipm_invalidate(&policy->registry);
-	if (!policy->registration && !valid_ref(policy->fallback)) return false;
+	if (!policy->registration && !valid_ref(policy->fallback)) {
+		ipm_invalidate(&policy->registry);
+		return false;
+	}
 
 	policy->quarantined = true;
+	ipm_memory_confirm_quarantine(policy);
+	return false;
+}
+
+bool ipm_memory_confirm_quarantine(ipm_memory_policy_t *policy) {
+	if (!policy || !policy->quarantined) return false;
+
+	ipm_invalidate(&policy->registry);
 	if (policy->batch) policy->batch->closed = true;
 	if (!policy->gate_closed && policy->close && valid_ref(policy->fallback))
 		policy->gate_closed = policy->close(policy->context, policy->fallback);
-	return false;
+	return policy->gate_closed;
 }
 
 static bool same_backings(const ipm_memory_backing_t *left, const ipm_memory_backing_t *right, size_t count) {
@@ -209,7 +219,10 @@ bool ipm_memory_observe_backings(ipm_memory_policy_t *policy, const ipm_memory_b
 	ipm_memory_registration_t *record = policy->registration;
 	const bool readable = entries && count && count <= IpmMemoryBackingCapacity;
 	if (!record->changed && readable && count == record->initial_count &&
-	    same_backings(entries, record->initial, count)) return !policy->quarantined;
+	    same_backings(entries, record->initial, count)) {
+		if (policy->quarantined) return quarantine(policy);
+		return true;
+	}
 
 	/* 範囲の計算ができない登録も、読み取れた事実は停止前に保存する。 */
 	if (!readable) {

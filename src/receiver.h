@@ -474,6 +474,12 @@ static bool shorten_parent(void *context, ipm_ea01_ref_t target) {
 }
 #endif
 
+/* 停止応答を失ったまま次の要求や受信待ちへ進まない。再試行でも不明なら監視を終了する。 */
+static void require_memory_stop(ipm_memory_policy_t *policy) {
+	if (policy->quarantined && !policy->gate_closed && !ipm_memory_confirm_quarantine(policy))
+		finish(91);
+}
+
 /* The measured boot registry owns the scope, parent grant and stop record.
  * Only the protected receiver can modify them during this boot. */
 static ipm_memory_capability_t serve(
@@ -739,6 +745,7 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_RECOVERY
 			if (port == RecoveryPort) {
 				receive_recovery(size, &policy, (connected & (UINT64_C(1) << 11)) != 0);
+				require_memory_stop(&policy);
 				continue;
 			}
 #endif
@@ -761,8 +768,9 @@ static ipm_memory_capability_t serve(
 				ipm_memory_backing_t observed[] = {backings[0], backings[1]};
 				observed[1].base--;
 				if (ipm_memory_observe_backings(&policy, observed, 2) || !policy.quarantined ||
-				    !policy.gate_closed || policy.registry.rule || registration.conflict_count != 2 ||
-				    observe_mapping(&policy, control.target) != IpmEa01ControlStopped) finish(90);
+				    policy.gate_closed || policy.registry.rule || registration.conflict_count != 2) finish(90);
+				require_memory_stop(&policy);
+				if (observe_mapping(&policy, control.target) != IpmEa01ControlStopped) finish(90);
 				static const char changed[] = "EA MAP: alias changed; original access stopped\n";
 				call(Console, (uintptr_t)changed, sizeof(changed) - 1);
 			}
@@ -776,6 +784,7 @@ static ipm_memory_capability_t serve(
 			if (stream.in && port == 11 && size == IpmStreamNotice &&
 			    memcmp(frame, "EAS1", 4) == 0) {
 				serve_stream(&scope, source, stream, frame, &last_ticket);
+				require_memory_stop(&policy);
 				continue;
 			}
 			ipm_ea01_scope_t *selected = &scope;
@@ -869,6 +878,7 @@ static ipm_memory_capability_t serve(
 				notify_recovery();
 			}
 #endif
+			require_memory_stop(&policy);
 			/* 後続ポートで通信ページを再利用する前に返却する。 */
 			if (reply != 0 && (ready >> (port + 1))) {
 				call(Send, port, reply);
