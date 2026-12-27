@@ -92,6 +92,8 @@ typedef struct ipm_query_transfer {
 
 /* IPM 内の転送担当だけが登録する。epoch と登録内容はスコープの寿命中固定する。
  * handoff は戻る前に識別情報と本文を複製する。未確定なら IpmQueryUncertain を返す。
+ * 委任付き照会では handoff を NULL とし、本文は deliver で同期送出する。
+ * この場合は起動世代に固定した poll だけが、送出済みの一単位の結果を回収できる。
  * poll は待機せず、転送担当が記録した識別情報と結果を返す。受信者の ACK は使わない。
  * grant が取消済みなら未受信分の撤回を試み、結果を確認できるまで IpmQueryUncertain を返す。 */
 typedef struct ipm_query_transport {

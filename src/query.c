@@ -20,10 +20,14 @@ bool ipm_query_bound(const ipm_ea01_scope_config_t *config) {
 	const ipm_query_t *query = config->query;
 	const ipm_delegation_t *delegation = config->delegation;
 	const ipm_query_transport_t *transport = config->transport;
-	if (transport && (delegation || query->deliver || !transport->epoch ||
-			  !transport->handoff || !transport->poll)) return false;
+	if (transport && (!transport->epoch || !transport->poll)) return false;
+	if (transport && !delegation && (query->deliver || !transport->handoff)) return false;
 	if (config->disclosure && !disclosure_bound(config)) return false;
 	if (delegation) {
+		/* 委任の再検査と同期送出を分離しない。遅延を許すのは受領確認だけ。 */
+		if (!query->deliver || (transport && (transport->handoff ||
+		    transport->epoch != delegation->ref.generation))) return false;
+
 		const ipm_logical_delegation_t *binding = delegation->logical;
 		if (query->resolve || !binding || binding->query != query || !binding->operation || binding->operation->effect ||
 		    binding->operation->modes != BootDelegated || binding->targets || query->snapshot ||
@@ -288,7 +292,7 @@ bool ipm_query_send(ipm_ea01_scope_t *scope, ipm_query_grant_t *grant,
 	grant->uncertain = true;
 	const ipm_cbor_span_t bytes = {frame, end};
 	ipm_query_delivery_t delivery;
-	if (config->transport) {
+	if (config->transport && config->transport->handoff) {
 		const ipm_query_transfer_t unit = transfer(config->transport, grant);
 		delivery = config->transport->handoff(config->context, &unit, bytes);
 	} else {

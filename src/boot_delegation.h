@@ -47,6 +47,7 @@ static ipm_ea01_result_t no_direct_change(void *context, const ipm_ea01_submit_t
 
 struct delegated_reply {
 	const ipm_query_t *query;
+	const ipm_query_transport_t *receipts;
 	ipm_ea01_controls_t controls;
 	void *context;
 };
@@ -60,6 +61,7 @@ static bool bind_document_peer(struct delegation_peer *peer, ipm_delegation_t *g
 	if (reply) {
 		config.issue = NULL;
 		config.query = reply->query;
+		config.transport = reply->receipts;
 		config.controls = reply->controls;
 		config.context = reply->context;
 	}

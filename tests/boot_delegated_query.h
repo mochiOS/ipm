@@ -13,6 +13,9 @@ struct document_read {
 	ipm_query_t query;
 	ipm_ea01_control_record_t control;
 	ipm_query_delivery_t delivery;
+	ipm_query_transport_t receipts;
+	ipm_query_transfer_t receipt;
+	ipm_query_delivery_t result;
 	size_t sends;
 	bool deny_payload;
 	bool deny_accept;
@@ -42,8 +45,21 @@ static ipm_query_delivery_t receive_value(void *context, ipm_ea01_source_t sourc
 	struct document_read *test = context;
 	Assert(source.principal.id == 1 && source.reply_endpoint.id == 1);
 	Assert(frame.len == IpmFrameHeaderSize + 12 && frame.data[frame.len - 1] == 7);
+	const ipm_query_grant_t *grant = &test->response;
+	test->receipt = (ipm_query_transfer_t){
+		.epoch = test->clock.boot_epoch, .scope = grant->scope, .source = source,
+		.serial = grant->request.serial, .target = grant->value.target,
+		.version = grant->value.version, .ordinal = grant->issued.deliveries,
+		.first = 0, .end = grant->end};
 	test->sends++;
 	return test->delivery;
+}
+
+static ipm_query_delivery_t read_receipt(void *context, uint64_t serial, ipm_query_transfer_t *receipt) {
+	struct document_read *test = context;
+	Assert(serial == test->response.request.serial);
+	*receipt = test->receipt;
+	return test->result;
 }
 
 static bool close_read(void *context, ipm_ea01_ref_t target) {
@@ -66,6 +82,7 @@ static struct delegated_reply prepare_read(struct document_read *test) {
 		.target = {16, 1}, .id = {17, 1}, .stopper = {1, 1}, .observer = {1, 1}};
 	return (struct delegated_reply){
 		.query = &test->query, .context = test,
+		.receipts = test->receipts.poll ? &test->receipts : NULL,
 		.controls = {&test->control, 1, close_read, observe_read, test}};
 }
 
@@ -105,6 +122,31 @@ static void delegated_query_registration(void) {
 
 		const uint64_t targets = i == 6 ? logical_bit(32) : 0;
 		Assert(!ipm_bind_delegation(&test.doc, &rules, &initial, &test.clock, 1, name, targets, &reply));
+		Assert(!test.doc.app.scope.config.delegation && !test.sends);
+	}
+}
+
+static ipm_query_delivery_t reject_queued_read(void *context, const ipm_query_transfer_t *unit,
+					      ipm_cbor_span_t frame) {
+	(void)context;
+	(void)unit;
+	(void)frame;
+	Assert(false);
+	return IpmQueryNotDelivered;
+}
+
+static void delegated_receipt_binding(void) {
+	for (unsigned i = 0; i < 4; i++) {
+		struct document_read test = {.receipts = {1, NULL, read_receipt}};
+		struct delegated_reply reply = prepare_read(&test);
+		Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+		if (i == 0) test.receipts.epoch++;
+		if (i == 1) test.receipts.poll = NULL;
+		if (i == 2) test.receipts.handoff = reject_queued_read;
+		if (i == 3) test.query.deliver = NULL;
+
+		Assert(!ipm_bind_delegation(&test.doc, &rules, &initial, &test.clock, 1,
+					    rules.queries[2].name, 0, &reply));
 		Assert(!test.doc.app.scope.config.delegation && !test.sends);
 	}
 }
@@ -292,6 +334,50 @@ static void delegated_query_pending(void) {
 		Assert(test.sends == 1 && test.response.issued.bytes == 1);
 		Assert(!test.response.confirmed && test.doc.system.record.serial == 7);
 	}
+}
+
+/* 受領記録は権限の失効後にも回収する。再送や残量の復元には使わない。 */
+static void delegated_query_receipt(void) {
+	for (unsigned i = 0; i < 4; i++) {
+		struct document_read test = {
+			.delivery = IpmQueryUncertain, .receipts = {1, NULL, read_receipt},
+			.result = IpmQueryUncertain};
+		Assert(bind_read(&test));
+		ipm_ea01_scope_t *scope = &test.doc.system.scope;
+		Assert(read_document(&test) == UINT8_MAX && test.response.uncertain);
+		Assert(!ipm_query_poll(scope, 0));
+
+		if (i & 1) test.doc.grant.revoked = true;
+		else test.clock.latest = 19;
+		test.result = i < 2 ? IpmQueryDelivered : IpmQueryNotDelivered;
+		test.receipt.epoch++;
+		Assert(!ipm_query_poll(scope, 0) && test.response.uncertain);
+		test.receipt.epoch--;
+		Assert(ipm_query_poll(scope, 0) && !test.response.uncertain);
+		Assert(!ipm_query_poll(scope, 0));
+		Assert(test.response.confirmed == (size_t)(i < 2));
+		Assert(test.response.cancelled == (i >= 2));
+		read_document(&test);
+		Assert(test.doc.grant.consumed && test.sends == 1);
+		Assert(test.response.issued.deliveries == 1 && test.response.issued.bytes == 1);
+	}
+}
+
+static void delegated_query_repeated_receipt(void) {
+	struct document_read test = {
+		.delivery = IpmQueryUncertain, .receipts = {1, NULL, read_receipt},
+		.result = IpmQueryDelivered};
+	Assert(bind_read(&test));
+	ipm_ea01_scope_t *scope = &test.doc.system.scope;
+	Assert(read_document(&test) == UINT8_MAX && ipm_query_poll(scope, 0));
+	const ipm_query_transfer_t first = test.receipt;
+	Assert(read_document(&test) == UINT8_MAX && test.sends == 2);
+	const ipm_query_transfer_t second = test.receipt;
+	test.receipt = first;
+	Assert(!ipm_query_poll(scope, 0) && test.response.uncertain);
+	test.receipt = second;
+	Assert(ipm_query_poll(scope, 0) && test.response.spent);
+	Assert(read_document(&test) == 1 && test.sends == 2);
 }
 
 static void delegated_query_lost_reply(void) {
