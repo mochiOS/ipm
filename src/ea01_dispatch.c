@@ -497,8 +497,8 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 
 		/* 本文のない状態応答にも同じ時限を適用する。 */
 		ipm_time_limit_t *limit = scope->config.query->limit;
-		if (limit && (value->cancelled || !ipm_time_permits(limit)))
-			return no_result(reply, header.sequence);
+		if (limit && !value->cancelled && !ipm_time_permits(limit)) ipm_query_cancel(value);
+		if (limit && value->cancelled) return no_result(reply, header.sequence);
 	}
 
 	/* 本文を渡せなかった場合も、状態照会には詳細な理由や委任参照を含めない。 */

@@ -3367,6 +3367,7 @@ int main(int argc, char **argv) {
 	RunTest(delegated_query_deadline);
 	RunTest(delegated_query_status_only);
 	RunTest(delegated_query_status_deadline);
+	RunTest(delegated_query_pending);
 	RunTest(delegated_query_lost_reply);
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(concurrent_delegated_creation);

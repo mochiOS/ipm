@@ -254,6 +254,28 @@ static void delegated_query_status_deadline(void) {
 	}
 }
 
+/* 代理照会では、応答が不明でも再発行せず消費済みの枠を維持する。 */
+static void delegated_query_pending(void) {
+	for (size_t i = 0; i < 4; i++) {
+		struct document_read test = {.delivery = IpmQueryUncertain};
+		if (!bind_read(&test)) {
+			Assert(false);
+			return;
+		}
+
+		Assert(read_document(&test) == UINT8_MAX && test.response.uncertain);
+		if (i == 0) test.doc.grant.revoked = true;
+		if (i == 1) test.clock.latest = 19;
+		if (i == 2) test.doc.store.version++;
+		if (i == 3) test.deny_payload = true;
+
+		read_document(&test);
+		Assert(test.doc.grant.consumed && test.response.uncertain);
+		Assert(test.sends == 1 && test.response.issued.bytes == 1);
+		Assert(!test.response.confirmed && test.doc.system.record.serial == 7);
+	}
+}
+
 static void delegated_query_lost_reply(void) {
 	struct document_read test = {.delivery = IpmQueryUncertain};
 	if (!bind_read(&test)) {

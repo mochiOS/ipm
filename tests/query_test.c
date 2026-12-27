@@ -258,7 +258,8 @@ static void expiry_keeps_unconfirmed_disclosure(void) {
 	page.latest = 20;
 	Assert(send(&test, IpmEa01Status, status, sizeof(status)) == 28 && limit.closed);
 	Assert(send(&test, IpmEa01Ack, ack, sizeof(ack)) && test.reply[27] == 1);
-	Assert(test.grant.uncertain && test.grant.issued.bytes == 3 && test.sends == 1);
+	Assert(test.grant.cancelled && test.grant.uncertain);
+	Assert(test.grant.issued.bytes == 3 && test.sends == 1);
 
 	const uint8_t stop[] = {0x81, 0x82, 8, 1};
 	Assert(send(&test, IpmEa01ControlStop, stop, sizeof(stop)) && !test.control.closed);
@@ -633,6 +634,7 @@ int main(void) {
 	RunTest(stop_between_units);
 	RunTest(uncertain_middle_unit_stays_reserved);
 	RunTest(delayed_unit_identity);
+	RunTest(delayed_unit_deadline);
 	RunTest(delayed_repeat_identity);
 	RunTest(delayed_unit_cutoff);
 	RunTest(validate_tail_before_first_delivery);
