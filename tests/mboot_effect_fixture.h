@@ -130,6 +130,20 @@ static void test_pending_change(uint8_t *submit, size_t size, const uint8_t *val
 	test_effect("cut", 8, 23, 0, 0, 0);
 	test_effect("set", 9, 23, 0, 14, 0);
 	report("EA01 EFFECT: relation constrained endpoint until unlink\n");
+
+	/* 監査関係の両端は95。設定32だけの書き換えも制約の対象になる。 */
+	test_effect("aud", 10, 23, 1, 1, 1);
+	test_effect("set", 11, 23, 0, 7, 0);
+	test_effect("aud", 12, 23, 1, 1, 0);
+	test_effect("set", 13, 23, 0, 14, 1);
+
+	release[4] = 3;
+	request(IpmEa01Ack, 56, release, sizeof(release), released, sizeof(released));
+	const uint8_t unchanged[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 4, 2, 1, 0, 7};
+	submit[4] = release[4] = 4;
+	request(IpmEa01Submit, 57, submit, size, unchanged, sizeof(unchanged));
+	request(IpmEa01Ack, 58, release, sizeof(release), released, sizeof(released));
+	report("EA01 EFFECT: independent setting and audit relation enforced both ways\n");
 }
 #endif
 

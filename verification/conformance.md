@@ -105,7 +105,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | EA 試験 | 対象 | 現状 |
 | --- | --- | --- |
 | T01 | 封印 | transition_test、boot_registry_test、modules-seal で確認。mBoot が署名を検証した ::ipm と ::maintenance の操作を IPM 内の試験用状態（文書 32、世代 1）で逐次評価。双方で封印に成功し、両状態が不変条件を満たしても共通の資源制約が解除を拒否。版・参照・封印を保持。modules-seal-disabled では追加登録を拒否。通常起動での保守権限は付与しない |
-| T02 | 関係・型と制約 | 部分（memory_test）。固定の登録原本と照合し、削除、型・親・保有者の付替え、範囲や権限の拡大を拒否。boot_registry_test と modules-effect-pending で関係が制限する終点だけの更新を検査。任意の遠隔設定は未確認 |
+| T02 | 関係・型と制約 | 部分（memory_test）。固定の登録原本と照合し、削除、型・親・保有者の付替え、範囲や権限の拡大を拒否。boot_registry_test と modules-effect-pending で関係が制限する終点だけの更新と、端点に含まれない設定の更新を検査。任意のモジュールをまたぐ設定は未確認 |
 | T03 | 代理要求の真正性 | 部分（delegation_test、boot_registry_test、modules-delegate）。本人専用・代理専用・両用の区別を検査。署名済みの代理専用操作について System の SELF と未登録の代理要求を VM で拒否。通常の mnu からの代理発行は未接続 |
 | T04 | 版を固定した開示 | query_test、query、boot_registry_test、system-operations-test で論理対象を検査。公開版の読取りと非公開版への更新を別スレッドで競合させる。VM では旧要求の再送、新版の照会、再公開後の拒否記録を確認。modules-effect-pending では旧版の未受信回答を変更確定前に取り消す。外部機器由来の更新は未確認 |
 | T05 | 未送出分の失効 | 部分（query_test、query）。3単位のうち2単位で停止し残りを取り消す。送出不明の記録は停止証拠まで保持。modules-query-busy で返信先が満杯のまま再送と停止を処理し、停止状態の照会と回収を確認。query-range でキュー登録後の遅延確認と、query_test で停止中の遅延完了を検査。modules-query で受信ページ転送の確認と重複拒否、modules-query-cancel で停止時の未受信本文の取消を検査。実機での非同期転送は未確認 |
@@ -773,6 +773,12 @@ endpoint_constraint は Edge に属する資源制約で、先頭の辺の終点
 不変条件単独なら通る候補を、通常変更、修復、再開の各検査が拒否する。
 modules-effect-pending は同じ試験規則に署名し、端点だけに書き込む set が拒否され、
 辺を解除すると同じ端点・値で成功することを確認する。状態14の制限は試験モジュールに限る。
+
+remote_setting_constraint は、対象95だけを両端とする監査関係 EdgeAudit に資源制約を置く。
+設定32が状態14の間は関係の作成を拒否し、7に変えると作成を許可する。
+作成後は設定32だけを14に戻す通常変更、修復、再開を拒否する。
+modules-effect-pending でも同じ署名済みの制約で両方向を試し、拒否後に新しい照会で7を確認する。
+この設定は同一モジュール内で関係の端点から独立した論理対象である。
 照会では保護状態を変更しないため、両方のビューに現在の状態を用いる。
 
 System の本人用照会では、署名済みの読取り宣言を検査し、認可関数、操作制約、

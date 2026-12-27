@@ -623,11 +623,38 @@ static void edge_integrity(void) {
 	Assert(!ipm_boot_graph(&graph, &schema));
 }
 
+static void remote_setting_constraint(void) {
+	ipm_effect_store_t store = {.current = initial};
+	const uint64_t both = logical_bit(32) | logical_bit(95);
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	Assert(rules.resource_count == 3);
+	Assert(batch(&store, "::ipm::Ops::duo", both, 0, 14) == IpmPolicyPass);
+
+	/* 設定32が禁止値なら、95だけに関係を作る要求も拒否する。 */
+	Assert(change(&store, "::ipm::Ops::aud", 95, 1, 1) == IpmPolicyReject);
+	Assert(store.version == 1 && !store.issued);
+	Assert(change(&store, "::ipm::Ops::set", 32, 0, 7) == IpmPolicyPass);
+	Assert(change(&store, "::ipm::Ops::aud", 95, 1, 1) == IpmPolicyPass);
+	const ipm_certificates_t before = store.current;
+	const ipm_fact_t *edge = &before.facts[3];
+	Assert(edge->kind == IpmEdge + 1 && edge->links[0].id == 95 && edge->links[1].id == 95);
+
+	/* 今度は関係に触れず、設定だけを元に戻そうとする。 */
+	Assert(change(&store, "::ipm::Ops::set", 32, 0, 14) == IpmPolicyReject);
+	Assert(store.version == 3 && store.issued == 1 && ipm_same_projection(&before, &store.current));
+	ipm_certificates_t candidate = before;
+	candidate.facts[1].state = 14;
+	Assert(ipm_boot_recheck(&rules, &candidate) == IpmPolicyPass);
+	Assert(ipm_boot_check_candidate(&rules, &before, &candidate) == IpmPolicyReject);
+	Assert(ipm_boot_check_repair(&rules, &before, &candidate) == IpmPolicyReject);
+	Assert(ipm_boot_check_resume(&rules, &before, &candidate) == IpmPolicyReject);
+}
+
 static void endpoint_constraint(void) {
 	ipm_effect_store_t store = {.current = initial};
 	const uint64_t both = logical_bit(32) | logical_bit(95);
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
-	Assert(rules.resource_count == 2);
+	Assert(rules.resource_count == 3);
 	Assert(batch(&store, "::ipm::Ops::duo", both, 0, 7) == IpmPolicyPass);
 	Assert(batch(&store, "::ipm::Ops::tie", both, 1, 0) == IpmPolicyPass);
 
@@ -643,7 +670,6 @@ static void endpoint_constraint(void) {
 	Assert(ipm_boot_check_candidate(&rules, &before, &target) == IpmPolicyReject);
 	Assert(ipm_boot_check_repair(&rules, &before, &target) == IpmPolicyReject);
 	Assert(ipm_boot_check_resume(&rules, &before, &target) == IpmPolicyReject);
-
 
 	Assert(batch(&store, "::ipm::Ops::cut", both, 0, 0) == IpmPolicyPass);
 	Assert(change(&store, "::ipm::Ops::set", 32, 0, 14) == IpmPolicyPass);
@@ -2818,6 +2844,7 @@ int main(int argc, char **argv) {
 	RunTest(malformed_relations);
 	RunTest(reversed_endpoint_signature);
 	RunTest(edge_integrity);
+	RunTest(remote_setting_constraint);
 	RunTest(endpoint_constraint);
 	RunTest(relations);
 	RunTest(strong_graphs);
