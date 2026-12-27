@@ -92,7 +92,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T26 | アプリの隔離 | 部分（service、write、execute） |
 | T27 | 観測に伴う保守的遮断 | 部分（memory_test）。固定メモリ構成で登録状態の再検査に失敗すると観測値を残し、証票を破棄して索引に依存しない停止を要求。応答消失後は再検査時に再試行し、停止成功後も隔離を継続。一般の観測入力と隔離解除は未接続。recovery で発行前障害の通知、復旧専用ドメインからの申請、消費済み権限の拒否を確認 |
 | T28 | 観測と世代の照合 | 部分（mBoot）。別の操作・世代の解除証拠を拒否。共有解除前に全ページのアドレス、権限と書き込み履歴の不一致を検査。機器を含む範囲逸脱は未確認 |
-| T29–T30 | EAM、署名と信頼 | 部分（modules、modules-import、modules-reject、modules-replaced、modules-invalid-signature）。VM で別の鍵による一式の差し替えを拒否。複数モジュールの改変・欠落・余剰はホスト試験で確認。固定メモリと別名について、正しく署名された外部の型定義を拒否。その他の提供元と権限は未確認 |
+| T29–T30 | EAM、署名と信頼 | 部分（modules、modules-import、modules-reject、modules-replaced、modules-invalid-signature）。VM で別の鍵による一式の差し替えを拒否。複数モジュールの改変・欠落・余剰をホストと KVM で確認。固定メモリと別名について、正しく署名された外部の型定義を拒否。その他の提供元と権限は未確認 |
 | T31 | CBOR | 部分。非最短表現・長さ過大・末尾余剰・型違いを EA01 の6種で拒否し、受付・停止・委任の状態を維持。EAP1 の公開と状態照会では応答待ちを維持。mBoot の8種の要求で正しい同番号の再送だけを1回受理。個別の入れ子の全項目と全応答経路は未確認 |
 | T32 | 命令と制御フロー | 部分（boot_policy_test）。未知命令、分岐先、型の不一致、未初期化の読み取りを拒否 |
 | T33 | 実行上限 | boot_policy_test で無限ループの燃料切れ、相互再帰・未使用関数の循環の拒否、深さ32と33の境界を確認。boot_registry_test で集合走査中の停止と隔離、modules-budget-limit で上限到達後の停止、modules-budget-stop で評価中に待機していた停止要求の処理を確認 |
@@ -1575,6 +1575,22 @@ modules-invalid-signature は同じカタログ、ヘッダー、ペイロード
 ゼロにしてから起動設定を生成する。一式の照合を通過し、個別の署名検証で
 ModuleSignature を返して起動を拒否することを確認する。
 
+複数件の試験は認可表と先頭の正常な EAM を維持し、試験用の一式を起動設定に固定する。
+3 vCPU の KVM で次の拒否理由と、検証完了・ゲスト実行・マッピング発行に進まないことを確認する。
+
+| 試験名の接頭辞 | 末尾 | 期待する拒否理由 |
+| --- | --- | --- |
+| modules-import-header- | magic、version、size、reserved | Format |
+| modules-import-header- | hash | ModuleDigest |
+| modules-import-file- | missing、extra | MissingOrExtraModule |
+| modules-import-file- | digest（同じ版と鍵で別の内容を署名） | ModuleDigest |
+| modules-import-file- | key（同じ内容を別の鍵で署名）、signature（署名をゼロ化） | ModuleSignature |
+
+ヘッダー試験では2件目の指定フィールドの先頭1バイトの下位ビットを反転する。
+size はヘッダー長を指す。署名用バッファは一式の照合とファイル境界の検査後に
+最大の1件の署名対象長だけを要求する。ホスト試験では長さの異なる2件を使い、
+必要量での成功、1バイト不足時の拒否、欠落・余剰時に確保を呼ばないことを確認する。
+
 eac は不変条件から別の不変条件への呼び出しに対応する。呼び出し先の読み取り対象は
 呼び出し元の宣言に含まれる必要がある。modules は先頭規則から次の規則を呼び、
 modules-reject は呼び出し先の拒否を返す。modules-import は依存先が後に並ぶ署名済みの
@@ -1715,6 +1731,10 @@ mBoot のルートで次のように実行すると、試行ごとに新しい�
 EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-import
 EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-replaced
 EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-invalid-signature
+for test in header-magic header-version header-size header-reserved header-hash \
+            file-missing file-extra file-digest file-key file-signature; do
+    HV_CPUS=3 EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh "modules-import-$test" || exit 1
+done
 ```
 
 `environment` は試験条件と関連する試験番号、`sha256` は起動設定、実行ファイル、
