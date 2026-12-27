@@ -418,6 +418,8 @@ static ipm_ea01_result_t issue_mapping(void *context, const ipm_ea01_submit_t *s
 	return resolve_mapping(context, submit, mapping, registered);
 }
 
+extern const uint8_t __ipm_end[];
+
 void domain_entry(const struct boot_prefix *info) {
 	backend = info->backend;
 	if (info->magic != UINT64_C(0x00004d4f44554e4d) || info->version != 14 ||
@@ -427,12 +429,26 @@ void domain_entry(const struct boot_prefix *info) {
 
 	if (!ipm_clock_read(&boot_clock, NULL)) finish(49);
 
+#ifdef IPM_TEST_TEXT_WRITE
+	extern volatile uint8_t __ipm_text[];
+	static const char message[] = "IPM: checking executable page protection\n";
+	call(Console, (uintptr_t)message, sizeof(message) - 1);
+	__ipm_text[0] = 0;
+	finish(8);
+#elif defined(IPM_TEST_DATA_EXECUTE)
+	extern uint8_t __ipm_private[];
+	static const char message[] = "IPM: checking private page protection\n";
+	call(Console, (uintptr_t)message, sizeof(message) - 1);
+	((void (*)(void))(uintptr_t)__ipm_private)();
+	finish(8);
+#endif
+
 #ifdef IPM_TEST_CODE_RULE
 	if (!test_code_rule()) finish(50);
 #endif
 
 	if (info->module_start != 0 || info->module_size != 0) {
-		if (!info->module_size || info->module_start < (uintptr_t)&clock_page + sizeof(clock_page) ||
+		if (!info->module_size || info->module_start < (uintptr_t)__ipm_end ||
 		    (info->module_start & 4095) != 0 ||
 		    info->module_start > info->memory_size ||
 		    info->module_size > info->memory_size - info->module_start)

@@ -173,12 +173,12 @@ if (UNIX)
     target_link_libraries(ipm_relation_benchmark PRIVATE ipm_core)
 endif ()
 
-# モジュールの検証・評価処理を固定された通信領域の手前に収める。
+# モジュールの検証・評価処理ではコードサイズを優先する。
 set_source_files_properties(src/boot_link.c src/boot_modules.c src/boot_policy.c
         src/boot_query.c src/boot_effect.c src/boot_relation.c src/retirement.c
         PROPERTIES COMPILE_OPTIONS "-Os")
 
-function(ipm_configure_domain target optimization)
+function(ipm_configure_domain target optimization layout)
     target_compile_options(${target} PRIVATE
             -Wall -Wextra -Werror
             "$<$<C_COMPILER_ID:Clang>:-Wno-error=newline-eof>"
@@ -186,15 +186,15 @@ function(ipm_configure_domain target optimization)
             -mno-red-zone -mgeneral-regs-only -fno-stack-protector)
     target_link_options(${target} PRIVATE
             -no-pie -static -nostdlib -Wl,--build-id=none -Wl,--gc-sections
-            "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/src/domain.ld")
+            "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/src/${layout}")
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/domain.ld")
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/${layout}")
 endfunction()
 
 add_executable(ipm_domain EXCLUDE_FROM_ALL src/main.c ${IPM_CORE_SOURCES})
 target_include_directories(ipm_domain PRIVATE include)
 # 保護ページの位置を固定したまま、照会・変更・復旧を同時に組み込む。
-ipm_configure_domain(ipm_domain -Os)
+ipm_configure_domain(ipm_domain -Os ipm.ld)
 set_target_properties(ipm_domain PROPERTIES OUTPUT_NAME "IPM" SUFFIX ".ELF"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/domain")
 
@@ -213,7 +213,7 @@ if (NOT IPM_RECOVERY STREQUAL "")
 
     add_executable(ipm_recovery EXCLUDE_FROM_ALL src/recovery.c src/endian.c)
     target_include_directories(ipm_recovery PRIVATE include)
-    ipm_configure_domain(ipm_recovery -O2)
+    ipm_configure_domain(ipm_recovery -O2 domain.ld)
     set_target_properties(ipm_recovery PROPERTIES OUTPUT_NAME "RECOVERY" SUFFIX ".ELF"
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/domain")
     add_dependencies(ipm_domain ipm_recovery)
@@ -433,6 +433,17 @@ if (IPM_BUILD_MBOOT_STATUS_GUESTS)
     set(IPM_MBOOT_TEST "status" CACHE STRING "mBoot fixture: status, failure, service, query, modules-query, execute-loss, publish-close, submit, range, revoke, write, execute, clock-write, clock-execute, text-write or data-execute")
     if (NOT IPM_MBOOT_TEST MATCHES "^(status|failure|service|query|modules-query|execute-loss|publish-close|submit|range|revoke|write|execute|clock-write|clock-execute|text-write|data-execute)$")
         message(FATAL_ERROR "Unknown mBoot fixture: ${IPM_MBOOT_TEST}")
+    endif ()
+    if (DEFINED IPM_TEST_LAYOUT)
+        if (NOT IPM_MBOOT_TEST STREQUAL "service")
+            message(FATAL_ERROR "Layout checks require the IPM service")
+        elseif (IPM_TEST_LAYOUT STREQUAL "text-write")
+            target_compile_definitions(ipm_domain PRIVATE IPM_TEST_TEXT_WRITE)
+        elseif (IPM_TEST_LAYOUT STREQUAL "data-execute")
+            target_compile_definitions(ipm_domain PRIVATE IPM_TEST_DATA_EXECUTE)
+        else ()
+            message(FATAL_ERROR "Invalid IPM layout check")
+        endif ()
     endif ()
     if (IPM_MBOOT_TEST STREQUAL "query")
         target_compile_definitions(ipm_domain PRIVATE IPM_TEST_QUERY)
@@ -815,7 +826,7 @@ if (IPM_BUILD_MBOOT_STATUS_GUESTS)
                 target_sources(${target} PRIVATE src/endian.c src/abi/frame.c src/abi/message.c src/cbor.c)
             endif ()
         endif ()
-        ipm_configure_domain(${target} -O2)
+        ipm_configure_domain(${target} -O2 domain.ld)
         if (domain EQUAL 4)
             target_compile_definitions(${target} PRIVATE IPM_MAPPING_LIMIT=${IPM_MAPPING_LIMIT})
             target_sources(${target} PRIVATE ${IPM_CORE_SOURCES})
