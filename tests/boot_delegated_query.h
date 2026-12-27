@@ -57,38 +57,56 @@ static ipm_ea01_control_phase_t observe_read(void *context, ipm_ea01_ref_t targe
 	return test->response.uncertain ? IpmEa01ControlDraining : IpmEa01ControlStopped;
 }
 
-static bool bind_read(struct document_read *test) {
-	struct delegated_document *doc = &test->doc;
-	if (ipm_check_boot_modules(image, size, &initial, &rules) != IpmBootOk ||
-	    !bind_test_document(doc, &initial, &test->clock)) return false;
-
-	const ipm_fact_t item = {.ref = {32, 1}, .kind = IpmLogical, .state = 7};
-	if (!ipm_certify(&doc->store.current, &item, 1, active)) return false;
-	doc->store.version = 1;
-
+static struct delegated_reply prepare_read(struct document_read *test) {
+	test->clock = document_clock(1);
 	test->query = (ipm_query_t){
 		.grants = &test->response, .count = 1, .byte_limit = 2, .chunk_limit = 1,
 		.authorize = allow_read, .deliver = receive_value};
 	test->control = (ipm_ea01_control_record_t){
 		.target = {16, 1}, .id = {17, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+	return (struct delegated_reply){
+		.query = &test->query, .context = test,
+		.controls = {&test->control, 1, close_read, observe_read, test}};
+}
+
+static bool bind_read(struct document_read *test) {
+	struct delegated_document *doc = &test->doc;
+	const struct delegated_reply reply = prepare_read(test);
+	if (ipm_check_boot_modules(image, size, &initial, &rules) != IpmBootOk ||
+	    !ipm_bind_delegation(doc, &rules, &initial, &test->clock, 1, rules.queries[2].name, 0, &reply))
+		return false;
+
+	const ipm_fact_t item = {.ref = {32, 1}, .kind = IpmLogical, .state = 7};
+	if (!ipm_certify(&doc->store.current, &item, 1, active)) return false;
+	doc->store.version = 1;
 	doc->grant.authorize = read_authority;
 	doc->grant.context = test;
-	doc->binding.operation = &rules.queries[2];
-	doc->binding.targets = 0;
-	doc->binding.query = &test->query;
 
-	ipm_ea01_scope_config_t config = doc->system.scope.config;
-	config.issue = NULL;
-	config.query = &test->query;
-	config.context = test;
-	config.controls = (ipm_ea01_controls_t){&test->control, 1, close_read, observe_read, test};
-	if (!ipm_ea01_bind(&doc->system.scope, &config)) return false;
 	return deliver_document(&doc->app, IpmEa01Delegate, delegate_read, sizeof(delegate_read)) == 4 &&
 	       doc->grant.reference_sent;
 }
 
 static uint8_t read_document(struct document_read *test) {
 	return deliver_document(&test->doc.system, IpmEa01Submit, delegated_read, sizeof(delegated_read));
+}
+
+static void delegated_query_registration(void) {
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	for (unsigned i = 0; i < 7; i++) {
+		struct document_read test = {0};
+		struct delegated_reply reply = prepare_read(&test);
+		ipm_cbor_span_t name = rules.queries[2].name;
+		if (i == 0) name = rules.queries[0].name;
+		if (i == 1) name = rules.queries[1].name;
+		if (i == 2) test.control.target.id++;
+		if (i == 3) test.control.target.generation++;
+		if (i == 4) reply.controls.records = NULL;
+		if (i == 5) test.query.deliver = NULL;
+
+		const uint64_t targets = i == 6 ? logical_bit(32) : 0;
+		Assert(!ipm_bind_delegation(&test.doc, &rules, &initial, &test.clock, 1, name, targets, &reply));
+		Assert(!test.doc.app.scope.config.delegation && !test.sends);
+	}
 }
 
 static void delegated_query_binding(void) {

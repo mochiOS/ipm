@@ -3362,6 +3362,7 @@ int main(int argc, char **argv) {
 	RunTest(stale_document_creation);
 	RunTest(denied_delegated_creation);
 	RunTest(delegated_effect_deadline);
+	RunTest(delegated_query_registration);
 	RunTest(delegated_query_binding);
 	RunTest(delegated_query_budget);
 	RunTest(delegated_query_cutoff);

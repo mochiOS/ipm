@@ -43,11 +43,15 @@ static bool next_document_sample(void *context, const ipm_delegation_request_t *
 	return document_authority(&clock->boot_epoch, request, boundary);
 }
 
-static bool bind_test_epoch(struct delegated_document *doc, const ipm_certificates_t *registry,
-			    ipm_clock_page_t *clock, uint64_t epoch) {
-	*clock = (ipm_clock_page_t){
+static ipm_clock_page_t document_clock(uint64_t epoch) {
+	return (ipm_clock_page_t){
 		.version = IpmClockVersion, .epoch = 2, .sequence = 1, .guarantees = 1,
 		.earliest = 10, .latest = 11, .boundary_delay = 1, .boot_epoch = epoch};
+}
+
+static bool bind_test_epoch(struct delegated_document *doc, const ipm_certificates_t *registry,
+			    ipm_clock_page_t *clock, uint64_t epoch) {
+	*clock = document_clock(epoch);
 	if (!bind_document(doc, &rules, registry, clock, epoch)) return false;
 	doc->grant.authorize = next_document_sample;
 	doc->grant.context = clock;
@@ -291,8 +295,8 @@ static bool bind_competing_document(struct delegated_document *other, struct doc
 		.ref = {21, 1}, .issuer_scope = {19, 1}, .agent_scope = {20, 1},
 		.epoch = other->clock.epoch, .storage = other->storage, .capacity = sizeof(other->storage),
 		.authorize = next_document_sample, .context = clock, .logical = &other->binding};
-	return bind_document_peer(&other->app, &other->grant, other->grant.issuer_scope, 3) &&
-	       bind_document_peer(&other->system, &other->grant, other->grant.agent_scope, 1);
+	return bind_document_peer(&other->app, &other->grant, other->grant.issuer_scope, 3, NULL) &&
+	       bind_document_peer(&other->system, &other->grant, other->grant.agent_scope, 1, NULL);
 }
 
 static void compete_for_document(enum document_order order) {
