@@ -28,8 +28,11 @@ typedef struct ipm_data_volume {
 	const ipm_device_lease_t *lease;
 	ipm_device_lease_t original;
 	uint64_t last_time, issued, exchange;
+	/* 同期キューのため、成功した書き込みと同期済みの末尾を別々に保持できる。 */
+	uint64_t last_write, flushed_write;
 	ipm_data_request_t pending;
-	bool stopped;
+	/* 停止時に pending が残り、正当な失敗報告もなければ結果は不明。 */
+	bool stopped, reported_failure;
 } ipm_data_volume_t;
 
 bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,

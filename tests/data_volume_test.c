@@ -128,6 +128,18 @@ static void inventory_and_frames(void) {
 	frame[40] = 43;
 	Assert(ipm_data_dispatch(&volume, frame, sizeof(frame)));
 	final_exchange(&fixed, lease);
+
+	/* 正しい送信元でも未定義の結果を失敗の証拠にはしない。 */
+	frame[1] = frame[4] = 1;
+	frame[2] = 0;
+	frame[16] = 2;
+	frame[48] = 3;
+	Assert(ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	frame[1] = frame[4] = frame[2] = 2;
+	frame[48] = 4;
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	Assert(volume.stopped && !volume.reported_failure && volume.pending.serial == 2);
+	Assert(volume.last_write == 1 && !volume.flushed_write);
 }
 
 static void policy_must_fit_medium(void) {
@@ -198,11 +210,50 @@ static void uncertain_result(void) {
 	Assert(volume.stopped && volume.pending.serial == 1);
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 4));
 	Assert(!ipm_data_open(&volume, &policy, volume.lease, 4));
+	Assert(!volume.reported_failure && !volume.last_write);
+
+	setup();
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
+	other = write_last;
+	other.serial++;
+	Assert(!ipm_data_complete(&volume, policy.adapter, other, false, 3));
+	Assert(volume.stopped && !volume.reported_failure && volume.pending.serial == 1);
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, false, 4));
+	Assert(!volume.reported_failure);
 
 	setup();
 	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, false, 3));
-	Assert(volume.stopped);
+	Assert(volume.stopped && volume.reported_failure && volume.pending.serial == 1);
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 4));
+	Assert(volume.reported_failure && !volume.last_write);
+}
+
+static void flush_covers_only_confirmed_writes(void) {
+	const ipm_data_request_t flush = {2, 0, 0, IpmDataFlush};
+	const ipm_data_request_t next = {3, 8, 1, IpmDataWrite};
+	const ipm_data_request_t read = {4, 8, 1, IpmDataRead};
+	const ipm_data_request_t retry = {5, 0, 0, IpmDataFlush};
+	setup();
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 2));
+	Assert(ipm_data_complete(&volume, policy.adapter, write_last, true, 3));
+	Assert(volume.last_write == 1 && !volume.flushed_write);
+	Assert(ipm_data_issue(&volume, policy.client, flush, 4));
+	Assert(!volume.flushed_write);
+	Assert(ipm_data_complete(&volume, policy.adapter, flush, true, 5));
+	Assert(volume.flushed_write == 1);
+	Assert(ipm_data_issue(&volume, policy.client, next, 6));
+	Assert(ipm_data_complete(&volume, policy.adapter, next, true, 7));
+	Assert(ipm_data_issue(&volume, policy.client, read, 8));
+	Assert(ipm_data_complete(&volume, policy.adapter, read, true, 9));
+	Assert(volume.last_write == 3 && volume.flushed_write == 1);
+
+	/* 同期失敗の後に成功通知を受けても、未同期の書き込みを確定しない。 */
+	Assert(ipm_data_issue(&volume, policy.client, retry, 10));
+	Assert(!ipm_data_complete(&volume, policy.adapter, retry, false, 11));
+	Assert(!ipm_data_complete(&volume, policy.adapter, retry, true, 12));
+	Assert(volume.stopped && volume.reported_failure && volume.pending.serial == 5);
+	Assert(volume.last_write == 3 && volume.flushed_write == 1);
 }
 
 static void delayed_completion_after_regrouping(void) {
@@ -312,9 +363,11 @@ static void file_round_trip(void) {
 
 	const ipm_data_request_t flush = {2, 0, 0, IpmDataFlush};
 	Assert(ipm_data_issue(&volume, policy.client, flush, 4));
+	Assert(!volume.flushed_write && volume.last_write == 1);
 	Assert(fsync(fileno(file)) == 0);
 	Assert(ipm_data_complete(&volume, policy.adapter, flush, true, 5));
 
+	Assert(volume.flushed_write == 1);
 	const ipm_data_request_t read_back = {3, 24, 8, IpmDataRead};
 	Assert(ipm_data_issue(&volume, policy.client, read_back, 6));
 	Assert(pread(fileno(file), result, sizeof(result), 24 * 512) == 4096);
@@ -330,6 +383,7 @@ int main(void) {
 	RunTest(extent_and_rights);
 	RunTest(owner_and_sequence);
 	RunTest(uncertain_result);
+	RunTest(flush_covers_only_confirmed_writes);
 	RunTest(changed_assignment_stays_closed);
 	RunTest(changed_conditions_stop_delivery);
 	RunTest(clock_rollback_stops_delivery);

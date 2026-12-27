@@ -76,13 +76,22 @@ bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
 
 	/* 結果不明時は同じ媒体に再発行しない。実行中の要求は隔離のため残す。 */
 	const ipm_data_request_t expected = volume->pending;
-	if (!success || !active(volume, now) || report.serial != expected.serial ||
+	if (!active(volume, now) || report.serial != expected.serial ||
 	    report.operation != expected.operation || report.lba != expected.lba ||
 	    report.sectors != expected.sectors) {
 		ipm_data_stop(volume);
 		return false;
 	}
 
+	/* 失敗報告も部分書き込みを否定しない。停止後は遅延報告で上書きしない。 */
+	if (!success) {
+		volume->reported_failure = true;
+		ipm_data_stop(volume);
+		return false;
+	}
+
+	if (expected.operation == IpmDataWrite) volume->last_write = expected.serial;
+	if (expected.operation == IpmDataFlush) volume->flushed_write = volume->last_write;
 	volume->pending = (ipm_data_request_t){0};
 	return true;
 }
@@ -109,5 +118,9 @@ bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t s
 	};
 	if (frame[1] == 1 && !frame[2]) return ipm_data_issue(volume, sender, request, 0);
 	if (frame[1] != 2) return false;
+	if (frame[2] > 1) {
+		if (volume->pending.serial && same(sender, volume->policy.adapter)) ipm_data_stop(volume);
+		return false;
+	}
 	return ipm_data_complete(volume, sender, request, frame[2] == 1, 0);
 }
