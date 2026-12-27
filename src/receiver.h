@@ -683,6 +683,7 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_TEST_QUERY_BUSY
 	bool refused = false;
 	uint64_t stop_ticks = 0;
+	bool received_with_wait = false;
 #endif
 	while (connected != 0) {
 		/* Only defer the last reply. A failed send must not stall other clients. */
@@ -691,7 +692,8 @@ static ipm_memory_capability_t serve(
 			ready = call3(SendWait, recipient, reply, connected);
 			reply = 0;
 		}
-		if (ready == InvalidArgument && stream.in)
+		/* ブロック転送では専用の受信処理を使う。旧版の mBoot では通常の待機に戻る。 */
+		if (ready == InvalidArgument && (stream.in || !(connected & (client | adapter))))
 			ready = call(WaitMailbox, connected, 1);
 		if (ready == InvalidArgument) ready = call(WaitMailbox, connected, 0);
 #ifdef IPM_SYSTEM_QUERY
@@ -810,6 +812,7 @@ static ipm_memory_capability_t serve(
 			}
 #endif
 #ifdef IPM_TEST_QUERY_BUSY
+			if (port == SystemQueryPort && delivered) received_with_wait = true;
 			if (port == SystemQueryPort && queries.record.serial) {
 				const ipm_query_grant_t *grant = &queries.grant;
 				if (grant->issued.deliveries != 1 || grant->issued.bytes != 1 ||
@@ -883,7 +886,7 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_TEST_QUERY_BUSY
 	if (!refused || queries.record.serial || queries.scope.retired_through != 7 ||
 	    query_control(&queries)->phase != IpmEa01ControlStopped) finish(82);
-	if (!stop_ticks) finish(83);
+	if (!stop_ticks || !received_with_wait) finish(83);
 	char dispatch[] = "EA stop dispatch ticks: 00000000000000000000\n";
 	report_ticks(dispatch, sizeof(dispatch), stop_ticks);
 	static const char charged[] = "IPM: refused disclosure charged once without confirmation\n";

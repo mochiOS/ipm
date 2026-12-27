@@ -783,6 +783,7 @@ static void test_busy_query(const uint8_t *submit, size_t size, const uint8_t *e
 	const uint8_t ack[] = {0x82, 0x82, 21, 1, 7};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 
+	const uint64_t begin = timestamp();
 	queue_request(IpmEa01Status, 1, status, sizeof(status));
 	queue_request(IpmEa01Submit, 2, submit, size);
 	queue_request(IpmEa01Submit, 3, submit, size);
@@ -796,7 +797,7 @@ static void test_busy_query(const uint8_t *submit, size_t size, const uint8_t *e
 	enqueue_query(1);
 	enqueue_query(1);
 	const uint64_t end = timestamp();
-	if (sent <= start || end <= sent) finish(49);
+	if (start <= begin || sent <= start || end <= sent) finish(49);
 	queued_reply(1, hidden, sizeof(hidden));
 
 	/* 停止を再申請せず、停止応答を失った時点の状態を確認する。 */
@@ -806,8 +807,10 @@ static void test_busy_query(const uint8_t *submit, size_t size, const uint8_t *e
 	request(IpmEa01Ack, 7, ack, sizeof(ack), retired, sizeof(retired));
 	request(IpmEa01Status, 8, status, sizeof(status), hidden, sizeof(hidden));
 
+	char pending[] = "EA stop pending ticks: 00000000000000000000\n";
 	char send[] = "EA stop send ticks: 00000000000000000000\n";
 	char fence[] = "EA stop fence ticks: 00000000000000000000\n";
+	report_ticks(pending, sizeof(pending), start - begin);
 	report_ticks(send, sizeof(send), sent - start);
 	report_ticks(fence, sizeof(fence), end - sent);
 	report("EA01 QUERY: stop confirmed after lost reply on occupied mailbox\n");
