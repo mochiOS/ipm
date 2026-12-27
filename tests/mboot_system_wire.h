@@ -9,16 +9,16 @@
 #include "cbor.h"
 
 /* 通信ページを初めて使う前に、mBoot が設定したドメイン番号と起動番号を保存する。 */
-static uint8_t system_session[MailboxPrefix];
+static uint8_t client_session[MailboxPrefix];
 
-static void save_system_session(void) {
-	memcpy(system_session, mailbox, sizeof(system_session));
-	if (ipm_read_le64(system_session) != 1 || !ipm_read_le64(system_session + 8)) finish(2);
+static void save_client_session(void) {
+	memcpy(client_session, mailbox, sizeof(client_session));
+	if (ipm_read_le64(client_session) != IPM_MBOOT_DOMAIN || !ipm_read_le64(client_session + 8)) finish(2);
 }
 
 /* 世代 0 を飛ばして巡回する。復旧後も停止照会は発行当時の世代を使う。 */
 static uint64_t system_generation(uint64_t local) {
-	const uint64_t epoch = ipm_read_le64(system_session + 8);
+	const uint64_t epoch = ipm_read_le64(client_session + 8);
 	const uint64_t delta = local - 1;
 	const uint64_t remaining = UINT64_MAX - epoch;
 	return delta > remaining ? delta - remaining : epoch + delta;
@@ -33,7 +33,7 @@ static size_t system_reference(ipm_cbor_reader_t *input, uint8_t *out, size_t st
 	const size_t length = input->offset - start;
 	memcpy(out, input->buf + start, length);
 	if (ipm_cbor_read_uint(input, &generation) != IpmCborOk || !generation) finish(2);
-#ifdef IPM_TEST_SIGNED_QUERY
+#if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
 	if (id >= 19 && id <= 24) generation = system_generation(generation);
 #else
 	generation = system_generation(generation);
@@ -55,14 +55,13 @@ static size_t system_body(uint16_t kind, const uint8_t *body, size_t size, uint8
 	/* 参照ごとに最大 8 バイト増える。保存値の取得では引数内の元スコープも変換する。 */
 	bool saved = false;
 	const size_t extra = kind == IpmEa01Submit ? 16 : 8;
-	if (size < 4 || size > MailboxLimit - IpmFrameHeaderSize - extra) finish(2);
-	/* 委任用の別スコープはメモリ操作の世代変換に含めない。 */
-	const bool delegated = kind != IpmEa01Reply && (body[2] == 14 || body[2] == 15);
-	if ((kind == IpmEa01Reply && size == 4) || delegated) {
+	if (size < 4 || size > MailboxLimit - IpmFrameHeaderSize) finish(2);
+	if (kind == IpmEa01Reply && size == 4) {
 		memcpy(out, body, size);
 		return size;
 	}
 
+	if (size > MailboxLimit - IpmFrameHeaderSize - extra) finish(2);
 	ipm_cbor_reader_t input = {body, size, kind == IpmEa01Reply ? 4u : 1u};
 	size_t length = system_reference(&input, out, 0);
 	if (kind == IpmEa01Submit) {
@@ -82,11 +81,11 @@ static size_t system_body(uint16_t kind, const uint8_t *body, size_t size, uint8
 	return length + size - input.offset;
 }
 
-static size_t system_frame(uint16_t kind, uint64_t sequence, const uint8_t *body, size_t size) {
+static size_t client_frame(uint16_t kind, uint64_t sequence, const uint8_t *body, size_t size) {
 	uint8_t *frame = mailbox + MailboxPrefix;
 	const size_t length = system_body(kind, body, size, frame + IpmFrameHeaderSize);
 	ipm_write_frame_header(frame, '0', kind, (uint32_t)length, sequence);
-	memcpy(mailbox, system_session, MailboxPrefix);
+	memcpy(mailbox, client_session, MailboxPrefix);
 	return MailboxPrefix + IpmFrameHeaderSize + length;
 }
 

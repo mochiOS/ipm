@@ -720,7 +720,8 @@ static ipm_memory_capability_t serve(
 #endif
 #ifdef IPM_TEST_DELEGATE
 	struct delegated_document document = {0};
-	if (!policy.rules || !bind_document(&document, &rules, &policy.registry, &clock_page)) finish(47);
+	if (!policy.rules || !bind_document(&document, &rules, &policy.registry, &clock_page, session->boot_epoch))
+		finish(47);
 #endif
 	ipm_exec_review_t exec;
 	if (!state.gate_closed || state.permanent_closed || state.published ||

@@ -393,9 +393,7 @@ static void test_submit(void) {
 #endif
 }
 #else
-#if IPM_MBOOT_DOMAIN == 1
 #include "mboot_system_wire.h"
-#endif
 
 static const uint8_t *checked_reply(uint64_t received, uint64_t sequence, size_t expected_size) {
 	if (received != IpmFrameHeaderSize + expected_size ||
@@ -408,20 +406,13 @@ static const uint8_t *checked_reply(uint64_t received, uint64_t sequence, size_t
 	return frame + IpmFrameHeaderSize;
 }
 
-static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uint8_t *payload,
-				     size_t size, size_t expected_size) {
-#if IPM_MBOOT_DOMAIN == 1
-#ifdef IPM_TEST_SIGNED_QUERY
+static const uint8_t *exchange_message(size_t length, uint64_t sequence, size_t expected_size) {
+#if IPM_MBOOT_DOMAIN == 3
+	const unsigned port = 12;
+#elif defined(IPM_TEST_SIGNED_QUERY)
 	const unsigned port = 17;
 #else
 	const unsigned port = 11;
-#endif
-	const size_t length = system_frame(kind, sequence, payload, size);
-#else
-	const unsigned port = 12;
-	const size_t length = IpmFrameHeaderSize + size;
-	ipm_write_frame_header(mailbox, '0', kind, (uint32_t)size, sequence);
-	memcpy(mailbox + IpmFrameHeaderSize, payload, size);
 #endif
 #ifdef IPM_MBOOT_SERVICE
 	const uint64_t mask = UINT64_C(1) << port;
@@ -437,10 +428,16 @@ static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uin
 	return checked_reply(received, sequence, expected_size);
 }
 
+static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uint8_t *payload,
+				     size_t size, size_t expected_size) {
+	const size_t length = client_frame(kind, sequence, payload, size);
+	return exchange_message(length, sequence, expected_size);
+}
+
 #ifdef IPM_TEST_BUDGET_STOP
 /* 先の要求を IPM が取り込むまでポートは満杯。停止要求が受理されたら再送しない。 */
 static uint64_t queue_stop(const uint8_t *stop, size_t size) {
-	const size_t length = system_frame(IpmEa01ControlStop, 2, stop, size);
+	const size_t length = client_frame(IpmEa01ControlStop, 2, stop, size);
 
 	const uint64_t mask = UINT64_C(1) << 11;
 	for (unsigned attempt = 0; attempt < 4096; attempt++) {
@@ -583,7 +580,7 @@ static bool notify_stream(uint64_t first, unsigned count, bool registers) {
 	if (registers)
 		return call3(IpmStreamNotify, 11, ipm_read_le64(notice), ipm_read_le64(notice + 8)) == 0;
 
-	memcpy(mailbox, system_session, MailboxPrefix);
+	memcpy(mailbox, client_session, MailboxPrefix);
 	memcpy(mailbox + MailboxPrefix, notice, sizeof(notice));
 	return call(Send, 11, MailboxPrefix + sizeof(notice)) == 0;
 }
@@ -767,11 +764,11 @@ static void enqueue_query(size_t size) {
 }
 
 static void queue_request(uint8_t kind, uint64_t sequence, const uint8_t *body, size_t size) {
-	enqueue_query(system_frame(kind, sequence, body, size));
+	enqueue_query(client_frame(kind, sequence, body, size));
 }
 
 static void queue_fence(void) {
-	memcpy(mailbox, system_session, MailboxPrefix);
+	memcpy(mailbox, client_session, MailboxPrefix);
 	mailbox[MailboxPrefix] = 0;
 	enqueue_query(MailboxPrefix + 1);
 	enqueue_query(MailboxPrefix + 1);
@@ -1240,16 +1237,46 @@ static uint64_t request_after_stop(uint8_t *submit, size_t size, uint8_t expecte
 #ifdef IPM_TEST_DELEGATE
 #include "boot_delegation_wire.h"
 
+static size_t document_frame(uint16_t kind, uint64_t sequence, const struct document_packet *packet) {
+	if (!packet->size || packet->size > MailboxLimit - IpmFrameHeaderSize) finish(2);
+	memcpy(mailbox, client_session, MailboxPrefix);
+	uint8_t *frame = mailbox + MailboxPrefix;
+	ipm_write_frame_header(frame, '0', kind, (uint32_t)packet->size, sequence);
+	memcpy(frame + IpmFrameHeaderSize, packet->bytes, packet->size);
+	return MailboxPrefix + IpmFrameHeaderSize + packet->size;
+}
+
+static void check_document(uint16_t kind, uint64_t sequence, const struct document_packet *packet,
+			   const uint8_t *expected, size_t size) {
+	const size_t length = document_frame(kind, sequence, packet);
+	const uint8_t *reply = exchange_message(length, sequence, size);
+	if (memcmp(reply, expected, size)) finish(4);
+}
+
 static void test_document(void) {
-#if IPM_MBOOT_DOMAIN == 1
 	const uint8_t denied[] = {0x83, 1, 0, 0xf6};
-	request(IpmEa01Submit, 91, delegate_self, sizeof(delegate_self), denied, sizeof(denied));
-	request(IpmEa01Submit, 92, delegate_submit, sizeof(delegate_submit), denied, sizeof(denied));
+	const struct document_epochs epochs = document_epochs(system_generation(1));
+#if IPM_MBOOT_DOMAIN == 1
+	const struct document_packet direct = encode_document(DocumentDirect, epochs);
+	const struct document_packet agent = encode_document(DocumentSubmit, epochs);
+	check_document(IpmEa01Submit, 91, &direct, denied, sizeof(denied));
+	check_document(IpmEa01Submit, 92, &agent, denied, sizeof(denied));
 	report("EA01 DELEGATE: direct and unbound submissions denied\n");
 #else
-	const uint8_t rejected[] = {
-		0x83, 0, 4, 0x82, 0x86, 0x82, 14, 1, 2, 0, 2, IpmEa01ReasonDenied, 0xf6, 0xf6};
-	request(IpmEa01Delegate, 90, delegate_create, sizeof(delegate_create), rejected, sizeof(rejected));
+	struct document_epochs old = epochs;
+	old.issuer = system_generation(2);
+	const struct document_packet stale = encode_document(DocumentCreate, old);
+	const struct document_packet valid = encode_document(DocumentCreate, epochs);
+
+	const size_t length = document_frame(IpmEa01Delegate, 90, &valid);
+	mailbox[MailboxPrefix - 1] ^= 0x80;
+	if (call(Send, 12, length) != InvalidArgument) finish(7);
+	if (call3(SendWait, 12, length, UINT64_C(1) << 12) != InvalidArgument) finish(7);
+	check_document(IpmEa01Delegate, 90, &stale, denied, sizeof(denied));
+	report("EA01 DELEGATE: stale session and issuer scope rejected\n");
+
+	const struct document_packet response = encode_document(DocumentDenied, epochs);
+	check_document(IpmEa01Delegate, 90, &valid, response.bytes, response.size);
 	report("EA01 DELEGATE: unbounded clock denied creation\n");
 #endif
 }
@@ -1445,7 +1472,7 @@ static void test_submit(void) {
 	const uint8_t rejected[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 0, 2, IPM_EXPECT_POLICY_REASON, 0xf6};
 	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
 #ifdef IPM_TEST_BUDGET_STOP
-	const size_t length = system_frame(IpmEa01Submit, 1, submit, sizeof(submit));
+	const size_t length = client_frame(IpmEa01Submit, 1, submit, sizeof(submit));
 	if (call(Send, 11, length) != 0) finish(2);
 	uint64_t received = queue_stop(stop, sizeof(stop));
 	uint8_t expected[MailboxLimit];
@@ -1551,7 +1578,7 @@ static void test_submit(void) {
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 
 	/* 現在の要求と同じ本文・通番を、異なる起動番号で先に送る。 */
-	const size_t stale_length = system_frame(IpmEa01Submit, 1, submit, sizeof(submit));
+	const size_t stale_length = client_frame(IpmEa01Submit, 1, submit, sizeof(submit));
 	mailbox[MailboxPrefix - 1] ^= 0x80;
 	if (call(Send, 11, stale_length) != InvalidArgument) finish(7);
 #ifdef IPM_MBOOT_SERVICE
@@ -1563,7 +1590,7 @@ static void test_submit(void) {
 		finish(7);
 #ifdef IPM_MBOOT_SERVICE
 	/* 待機条件の試験では起動番号も本文も有効な要求に戻す。 */
-	memcpy(mailbox, system_session, MailboxPrefix);
+	memcpy(mailbox, client_session, MailboxPrefix);
 	if (call3(SendWait, 11, stale_length, UINT64_C(1) << 12) != InvalidArgument ||
 	    call3(SendWait, 11, 0, UINT64_C(1) << 11) != InvalidArgument ||
 	    call3(SendWait, 11, stale_length, UINT64_C(1) << MailboxSizeShift) != InvalidArgument)

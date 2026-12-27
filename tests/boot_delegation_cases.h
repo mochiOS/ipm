@@ -40,18 +40,23 @@ static bool next_document_sample(void *context, const ipm_delegation_request_t *
 				 ipm_delegation_boundary_t boundary) {
 	ipm_clock_page_t *clock = context;
 	clock->sequence++;
-	return document_authority(NULL, request, boundary);
+	return document_authority(&clock->boot_epoch, request, boundary);
+}
+
+static bool bind_test_epoch(struct delegated_document *doc, const ipm_certificates_t *registry,
+			    ipm_clock_page_t *clock, uint64_t epoch) {
+	*clock = (ipm_clock_page_t){
+		.version = IpmClockVersion, .epoch = 2, .sequence = 1, .guarantees = 1,
+		.earliest = 10, .latest = 11, .boundary_delay = 1, .boot_epoch = epoch};
+	if (!bind_document(doc, &rules, registry, clock, epoch)) return false;
+	doc->grant.authorize = next_document_sample;
+	doc->grant.context = clock;
+	return true;
 }
 
 static bool bind_test_document(struct delegated_document *doc, const ipm_certificates_t *registry,
 			       ipm_clock_page_t *clock) {
-	*clock = (ipm_clock_page_t){
-		.version = IpmClockVersion, .epoch = 2, .sequence = 1, .guarantees = 1,
-		.earliest = 10, .latest = 11, .boundary_delay = 1};
-	if (!bind_document(doc, &rules, registry, clock)) return false;
-	doc->grant.authorize = next_document_sample;
-	doc->grant.context = clock;
-	return true;
+	return bind_test_epoch(doc, registry, clock, 1);
 }
 
 static uint8_t deliver_document(struct delegation_peer *peer, uint16_t kind,
@@ -97,6 +102,64 @@ static void delegated_creation(void) {
 	Assert(deliver_document(&doc.system, IpmEa01Ack, ack, sizeof(ack)) == 3);
 	Assert(deliver_document(&doc.system, IpmEa01Submit, delegate_submit, sizeof(delegate_submit)) == 0);
 	Assert(doc.grant.consumed && doc.store.version == 1);
+}
+
+static void delegated_boot_epochs(void) {
+	struct delegated_document doc = {0};
+	ipm_clock_page_t clock;
+	const uint64_t epoch = UINT64_MAX;
+	const struct document_epochs current = document_epochs(epoch);
+
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	const struct document_epochs first = document_epochs(1);
+	const struct document_packet original = encode_document(DocumentCreate, first);
+	const struct document_packet use = encode_document(DocumentSubmit, first);
+	Assert(original.size == sizeof(delegate_create) && !memcmp(original.bytes, delegate_create, original.size));
+	Assert(use.size == sizeof(delegate_submit) && !memcmp(use.bytes, delegate_submit, use.size));
+	Assert(!bind_test_epoch(&doc, &initial, &clock, 0));
+	Assert(bind_test_epoch(&doc, &initial, &clock, epoch));
+	Assert(!bind_document(&doc, &rules, &initial, &clock, 1));
+	Assert(deliver_document(&doc.app, IpmEa01Delegate, delegate_create, sizeof(delegate_create)) == 0);
+	Assert(!doc.app.record.serial && !doc.grant.request.intended.len);
+
+	const struct document_packet create = encode_document(DocumentCreate, current);
+	Assert(create.size == sizeof(delegate_create) + 32);
+	Assert(deliver_document(&doc.app, IpmEa01Delegate, create.bytes, create.size) == 4);
+	Assert(doc.grant.reference_sent && !doc.grant.consumed);
+
+	/* 委任先、元の権限、受領した委任参照のいずれか一つだけが過去の世代。 */
+	for (unsigned i = 0; i < 3; i++) {
+		struct document_epochs stale = current;
+		if (!i) stale.agent = 1;
+		if (i == 1) stale.authority = 1;
+		if (i == 2) stale.grant = 1;
+		const struct document_packet old = encode_document(DocumentSubmit, stale);
+		Assert(old.size && deliver_document(&doc.system, IpmEa01Submit, old.bytes, old.size) == 0);
+		Assert(!doc.grant.consumed && !doc.system.record.serial && !doc.store.version);
+	}
+
+	const struct document_packet submit = encode_document(DocumentSubmit, current);
+	Assert(submit.size == sizeof(delegate_submit) + 24);
+	for (unsigned i = 0; i < 2; i++) {
+		Assert(deliver_document(&doc.system, IpmEa01Submit, submit.bytes, submit.size) == 1);
+		Assert(doc.grant.consumed && doc.store.version == 1 && doc.store.current.count == 2);
+	}
+}
+
+static void stale_document_creation(void) {
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	for (unsigned i = 0; i < 2; i++) {
+		struct delegated_document doc = {0};
+		ipm_clock_page_t clock;
+		Assert(bind_test_epoch(&doc, &initial, &clock, 256));
+		struct document_epochs stale = document_epochs(256);
+		if (i) stale.agent = 1;
+		else stale.authority = 1;
+		const struct document_packet packet = encode_document(DocumentCreate, stale);
+		Assert(deliver_document(&doc.app, IpmEa01Delegate, packet.bytes, packet.size) == 4);
+		Assert(doc.app.record.result.phase == IpmEa01NotIssued && !doc.grant.reference_sent);
+		Assert(!doc.grant.request.intended.len && !doc.grant.consumed && !doc.store.version);
+	}
 }
 
 struct document_clock {
@@ -152,7 +215,10 @@ static void denied_delegated_creation(void) {
 
 		if (i == 1) time.latest = 19;
 		if (i == 2) registry.facts[0].exhausted = true;
-		if (i == 3) doc.grant.authorize = document_authority;
+		if (i == 3) {
+			doc.grant.authorize = document_authority;
+			doc.grant.context = &doc.boot_epoch;
+		}
 		if (i == 4) ipm_boot_close_effect(&doc.store);
 		deliver_document(&doc.system, IpmEa01Submit, message, sizeof(message));
 		Assert(doc.system.record.serial == 7 && doc.system.record.result.phase == IpmEa01NotIssued);
