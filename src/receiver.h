@@ -268,7 +268,7 @@ static void close_subscription(void) {
 }
 
 /* 通知時と受領時の両方で、停止した割り当ての対象と世代を mBoot に照会する。 */
-static bool recovery_ready(ipm_memory_policy_t *policy) {
+static bool read_recovery_stop(ipm_memory_policy_t *policy, ipm_memory_stop_t *stop) {
 	const ipm_ea01_ref_t target = recovery_mapping.region;
 	if (!valid_ref(target)) return false;
 
@@ -278,7 +278,12 @@ static bool recovery_ready(ipm_memory_policy_t *policy) {
 		ipm_memory_observe_backings(policy, NULL, 0);
 		return false;
 	}
-	return epoch == successor.epoch;
+	if (epoch != successor.epoch) return false;
+
+	/* 制御ページは次の通信で再利用する。通知した時点の停止記録を保持する。 */
+	*stop = (ipm_memory_stop_t){.control = permit.reservation, .epoch = permit.epoch};
+	memcpy(stop->digest, page, sizeof(stop->digest));
+	return true;
 }
 
 static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool active) {
@@ -303,10 +308,18 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool ac
 	recovery_pending = false;
 	recovery_frame(mailbox, RecoveryReceived, epoch);
 	if (call(Send, RecoveryPort, RecoverySize) != 0) return;
-	if (policy->quarantined || !policy->plan_size || !recovery_ready(policy)) return;
-	/* mBoot が停止を確認した記録だけを保存する。以降の制御通信は同じページを使う。 */
-	stopped_mapping = (ipm_memory_stop_t){.control = permit.reservation, .epoch = permit.epoch};
-	memcpy(stopped_mapping.digest, page, sizeof(stopped_mapping.digest));
+	ipm_memory_stop_t current;
+	if (policy->quarantined || !policy->plan_size || !read_recovery_stop(policy, &current)) return;
+
+#ifdef IPM_TEST_CHANGED_STOP
+	/* 通知後に同じ世代の停止根拠だけが変わった場合を再現する。 */
+	current.digest[sizeof(current.digest) - 1] ^= 1;
+#endif
+	if (memcmp(current.digest, stopped_mapping.digest, sizeof(current.digest))) {
+		static const char changed[] = "EA recovery: stop record changed; mapping remains blocked\n";
+		call(Console, (uintptr_t)changed, sizeof(changed) - 1);
+		return;
+	}
 
 	/* 再申請の認証と資源を再利用する権限は別々に検査する。 */
 	if (ipm_memory_reauthorize(policy, &recovery_mapping, recovery_authority)) {
@@ -870,7 +883,8 @@ static ipm_memory_capability_t serve(
 			/* 引き渡し結果の記録を終えてから、必要なら隔離する。 */
 			if (recovery_check_due) {
 				recovery_check_due = false;
-				recovery_pending = recovery_ready(&policy);
+				if (!recovery_notified && !recovery_pending)
+					recovery_pending = read_recovery_stop(&policy, &stopped_mapping);
 			}
 			if (recovery_pending && recovery_subscribed && !recovery_notified) {
 				if (reply) call(Send, port, reply);
@@ -940,6 +954,10 @@ static ipm_memory_capability_t serve(
 	const ipm_memory_capability_t *parent = &objects[5].value.capability;
 	if (!parent->time_restricted || parent->closing || parent->remaining != 1 ||
 	    parent->mask != UINT64_MAX || objects[5].version != 3) finish(53);
+#endif
+#ifdef IPM_TEST_CHANGED_STOP
+	if (!recovery_notified || recovery_pending || policy.permit != &permit || retired_length ||
+	    !policy.plan_size || objects[5].value.capability.remaining != 1) finish(93);
 #endif
 #ifdef IPM_TEST_PARENT_CUTOFF
 	cutoff_policy = NULL;
