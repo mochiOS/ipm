@@ -31,21 +31,21 @@ static const ipm_device_lease_t *input_lease;
 
 enum { DisplayWidth = 1024, DisplayHeight = 768, DisplayBytes = DisplayWidth * DisplayHeight * 4 };
 
-static bool bind_data(size_t size) {
+static bool bind_data(size_t size, uint64_t boot_epoch) {
 	const ipm_device_lease_t *lease = ipm_device_bind_data(&devices, page, size);
 	const ipm_data_policy_t policy = {
 		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1},
-		.first = 0, .sectors = 262144, .rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
+		.boot_epoch = boot_epoch, .first = 0, .sectors = 262144, .rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
 	};
 	return ipm_data_open(&data_volume, &policy, lease, 0);
 }
 
 /* 起動処理は 1 回限り。どちらかの検査が失敗したら Ready を返さない。 */
-static bool bind_desktop(size_t size) {
-	if (size == IpmDeviceWindowBytes) return bind_data(size);
+static bool bind_desktop(size_t size, uint64_t boot_epoch) {
+	if (size == IpmDeviceWindowBytes) return bind_data(size, boot_epoch);
 	const size_t display_size = 3 * IpmDeviceWindowBytes + IpmDisplayPlanBytes;
 	if ((size != display_size && size != 6 * IpmDeviceWindowBytes) ||
-	    !bind_data(IpmDeviceWindowBytes))
+	    !bind_data(IpmDeviceWindowBytes, boot_epoch))
 		return false;
 
 	const uint8_t *policy = page + IpmDeviceWindowBytes;
@@ -71,11 +71,11 @@ static bool bind_desktop(size_t size) {
 						     DisplayBytes);
 }
 
-static bool bind_devices(void) {
+static bool bind_devices(uint64_t boot_epoch) {
 	const uint64_t size = call(DeviceInventory, 0, 0);
 	if (size == 0) return true;
 	if (size < 2 || size > sizeof(page)) return false;
-	if (page[1] == 3) return bind_desktop((size_t)size);
+	if (page[1] == 3) return bind_desktop((size_t)size, boot_epoch);
 	if (page[1] == 2)
 		return ipm_device_bind_inventory(&devices, &isolated, page, (size_t)size);
 
@@ -276,8 +276,8 @@ static uint64_t review_windows(void) {
 }
 
 static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *frames,
-			   struct desktop_memory *desktop_memory) {
-	if (!bind_devices()) return false;
+			   struct desktop_memory *desktop_memory, uint64_t boot_epoch) {
+	if (!bind_devices(boot_epoch)) return false;
 	if (display_lease && !approve_display(info, frames, &desktop_memory->display)) return false;
 	if (input_lease && !approve_input(info, frames, &desktop_memory->input)) return false;
 
@@ -291,9 +291,10 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 			result = call(ExecDecide, check_exec_pages() ? 1 : 0, 0);
 		else if (result == WindowReview && display_lease)
 			result = review_windows();
-		else if (result == DataSubmit && data_volume.lease)
-			result = call(DataDecide, ipm_data_dispatch(&data_volume, page, 40) ? 1 : 0, 0);
-		else
+		else if (result == DataSubmit && data_volume.lease) {
+			const bool allowed = ipm_data_dispatch(&data_volume, page, IpmDataFrameSize);
+			result = call3(DataDecide, allowed ? 1 : 0, boot_epoch, data_volume.exchange);
+		} else
 			break;
 	}
 	/* mBoot が回収した順に、専用 VM ごとの隔離を記録する。 */

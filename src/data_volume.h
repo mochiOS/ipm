@@ -8,6 +8,7 @@
 
 #include "device.h"
 
+enum { IpmDataFrameSize = 56 };
 enum { IpmDataRead = 1, IpmDataWrite = 2, IpmDataFlush = 4 };
 
 typedef struct ipm_data_request {
@@ -18,7 +19,7 @@ typedef struct ipm_data_request {
 /* IPM が起動時に固定する。先頭位置は専用媒体内の LBA。 */
 typedef struct ipm_data_policy {
 	ipm_resource_ref_t client, adapter, group;
-	uint64_t first, sectors;
+	uint64_t first, sectors, boot_epoch;
 	uint32_t rights;
 } ipm_data_policy_t;
 
@@ -26,7 +27,7 @@ typedef struct ipm_data_volume {
 	ipm_data_policy_t policy;
 	const ipm_device_lease_t *lease;
 	ipm_device_lease_t original;
-	uint64_t last_time, issued;
+	uint64_t last_time, issued, exchange;
 	ipm_data_request_t pending;
 	bool stopped;
 } ipm_data_volume_t;

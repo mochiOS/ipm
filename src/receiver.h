@@ -681,7 +681,7 @@ static ipm_memory_capability_t serve(
 	if (!policy.rules || !bind_document(&document, &rules, &policy.registry, &clock_page)) finish(47);
 #endif
 	if (!state.gate_closed || state.permanent_closed || state.published ||
-	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop))
+	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop, clock_page.boot_epoch))
 		finish(42);
 
 	/* mBoot の Ready 応答後に限り、初期準備からの遷移を観測できる。 */

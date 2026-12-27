@@ -18,7 +18,7 @@ static const ipm_device_contract_t contract = {
 };
 static const ipm_data_policy_t policy = {
 	.client = {1, 1}, .adapter = {2, 1}, .group = {1, 2},
-	.first = 8, .sectors = 24, .rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
+	.boot_epoch = 42, .first = 8, .sectors = 24, .rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
 };
 static const ipm_data_request_t write_last = {1, 24, 8, IpmDataWrite};
 static ipm_device_table_t table;
@@ -50,18 +50,54 @@ static void inventory_and_frames(void) {
 	volume = (ipm_data_volume_t){0};
 	Assert(ipm_data_open(&volume, &fixed, lease, 0));
 
-	uint8_t frame[40] = {1, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 24, [32] = 8, [36] = 2};
-	Assert(!ipm_data_dispatch(&volume, frame, 39));
-	frame[12] = 1;
+	uint8_t frame[IpmDataFrameSize] = {
+		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 24, [32] = 8, [36] = 2, [40] = 42, [48] = 1,
+	};
 	Assert(!ipm_data_dispatch(&volume, frame, 40));
+	frame[12] = 1;
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
 	frame[12] = 0;
-	Assert(ipm_data_dispatch(&volume, frame, 40));
+	frame[40] = 41;
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	Assert(!volume.exchange && !volume.issued);
+	frame[40] = 42;
+	Assert(ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
 	frame[1] = 2;
 	frame[2] = 1;
-	Assert(!ipm_data_dispatch(&volume, frame, 40));
+	frame[48] = 2;
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	Assert(volume.exchange == 2 && volume.pending.serial == 1);
 	frame[4] = 2;
-	Assert(ipm_data_dispatch(&volume, frame, 40));
-	Assert(!ipm_data_dispatch(&volume, frame, 40));
+	frame[48] = 3;
+	frame[40] = 41;
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	Assert(volume.exchange == 2 && volume.pending.serial == 1);
+	frame[40] = 42;
+	Assert(ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
+
+	/* 再構築した受付先では、前回の先頭要求や完了報告を再利用できない。 */
+	volume = (ipm_data_volume_t){0};
+	fixed.boot_epoch = 0;
+	Assert(!ipm_data_open(&volume, &fixed, lease, 0));
+	fixed.boot_epoch = 43;
+	Assert(ipm_data_open(&volume, &fixed, lease, 0));
+	frame[1] = frame[4] = frame[48] = 1;
+	frame[2] = 0;
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	frame[40] = 43;
+	Assert(ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	frame[1] = frame[4] = frame[48] = 2;
+	frame[2] = 1;
+	frame[40] = 42;
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	Assert(volume.pending.serial == 1 && volume.exchange == 1);
+	frame[40] = 43;
+	Assert(ipm_data_dispatch(&volume, frame, sizeof(frame)));
+	volume.exchange = UINT64_MAX;
+	frame[48] = 0;
+	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
 }
 
 static void extent_and_rights(void) {

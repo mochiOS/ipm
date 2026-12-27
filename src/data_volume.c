@@ -28,7 +28,7 @@ static bool active(ipm_data_volume_t *volume, uint64_t now) {
 bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 		   const ipm_device_lease_t *lease, uint64_t now) {
 	const uint32_t allowed = IpmDataRead | IpmDataWrite | IpmDataFlush;
-	if (!volume || volume->lease || volume->stopped || !policy || !lease ||
+	if (!volume || volume->lease || volume->stopped || !policy || !policy->boot_epoch || !lease ||
 	    !same(lease->contract.profile, (ipm_resource_ref_t){3, 1}) ||
 	    !policy->client.id || !policy->client.generation || policy->client.id == policy->adapter.id ||
 	    !policy->sectors || policy->sectors > UINT64_MAX - policy->first ||
@@ -89,9 +89,13 @@ bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
 bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t size) {
 	/* この通信路は期限なしの起動時契約専用。時限契約には保護時計が必要。 */
 	if (!volume || !volume->lease || volume->original.contract.expires != UINT64_MAX ||
-	    !frame || size != 40 || frame[0] != 1 || frame[3] || ipm_read_le32(frame + 12))
+	    !frame || size != IpmDataFrameSize || frame[0] != 2 || frame[3] || ipm_read_le32(frame + 12) ||
+	    ipm_read_le64(frame + 40) != volume->policy.boot_epoch || volume->exchange == UINT64_MAX ||
+	    ipm_read_le64(frame + 48) != volume->exchange + 1)
 		return false;
 
+	/* 拒否でも通信の通番を消費する。媒体の発行番号とは独立に報告と申請を区別する。 */
+	volume->exchange++;
 	const ipm_resource_ref_t sender = {ipm_read_le32(frame + 4), ipm_read_le32(frame + 8)};
 	const ipm_data_request_t request = {
 		.serial = ipm_read_le64(frame + 16), .lba = ipm_read_le64(frame + 24),
