@@ -208,7 +208,7 @@ static bool bind_system_queries(struct system_queries *queries, const ipm_memory
 	/* 初期状態にも有効な版を割り当て、変更の確定時だけ進める。 */
 	queries->store.current = policy->registry;
 	queries->store.version = 1;
-	if (!bind_system_effects(queries)) return false;
+	if (!epoch || !bind_system_effects(queries, epoch)) return false;
 	queries->control = (ipm_ea01_control_record_t){
 		.target = {BootQueryAuthority, BootOperationGeneration}, .id = {BootQueryControl, BootOperationGeneration}, .stopper = system_peer, .observer = system_peer};
 	queries->contract = (ipm_query_t){
@@ -216,6 +216,7 @@ static bool bind_system_queries(struct system_queries *queries, const ipm_memory
 	queries->transport = (ipm_query_transport_t){epoch, deliver_system_query, poll_system_query};
 
 	const ipm_ea01_scope_config_t config = {
+		.reference_epoch = epoch,
 		.scope = {BootQueryScope, BootOperationGeneration}, .owner = system_peer, .recipient = system_peer,
 		.records = &queries->record, .count = 1, .envelopes = queries->request,
 		.envelope_capacity = sizeof(queries->request), .query = &queries->contract,

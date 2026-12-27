@@ -89,9 +89,7 @@ static void queue_change(uint64_t sequence, uint8_t serial, uint8_t state) {
 		'O', 'p', 's', ':', ':', 's', 'e', 't',
 		1, 0x82, 1, 1, 0x82, 23, 1, 0xf6, 0x82, 1, 1, 0x82, 0, state};
 	queue_request(IpmEa01Submit, sequence, change, sizeof(change));
-	mailbox[0] = 0;
-	enqueue_query(1);
-	enqueue_query(1);
+	queue_fence();
 }
 
 /* 照会と変更の記録を同時に保持し、通常枠を回収せず両方の制御を止める。 */

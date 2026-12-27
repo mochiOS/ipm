@@ -393,6 +393,10 @@ static void test_submit(void) {
 #endif
 }
 #else
+#if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
+#include "mboot_system_wire.h"
+#endif
+
 static const uint8_t *checked_reply(uint64_t received, uint64_t sequence, size_t expected_size) {
 	if (received != IpmFrameHeaderSize + expected_size ||
 	    ipm_read_le64(mailbox) != 4 || ipm_read_le64(mailbox + 8) != 1)
@@ -408,19 +412,21 @@ static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uin
 				     size_t size, size_t expected_size) {
 #if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
 	const unsigned port = 17;
+	const size_t length = system_frame(kind, sequence, payload, size);
 #else
 	const unsigned port = IPM_MBOOT_DOMAIN == 1 ? 11u : 12u;
-#endif
+	const size_t length = IpmFrameHeaderSize + size;
 	ipm_write_frame_header(mailbox, '0', kind, (uint32_t)size, sequence);
 	memcpy(mailbox + IpmFrameHeaderSize, payload, size);
+#endif
 #ifdef IPM_MBOOT_SERVICE
 	const uint64_t mask = UINT64_C(1) << port;
-	const uint64_t ready = call3(SendWait, port, IpmFrameHeaderSize + size, mask);
+	const uint64_t ready = call3(SendWait, port, length, mask);
 	if ((ready & MailboxPorts) != mask) finish(2);
 	const uint64_t delivered = ready >> MailboxSizeShift;
 	const uint64_t received = delivered ? delivered : call(Receive, port, 0);
 #else
-	if (call(Send, port, IpmFrameHeaderSize + size) != 0) finish(2);
+	if (call(Send, port, length) != 0) finish(2);
 	uint64_t received;
 	while ((received = call(Receive, port, 0)) == 0) call(Yield, 0, 0);
 #endif
@@ -450,6 +456,11 @@ static uint64_t queue_stop(const uint8_t *stop, size_t size) {
 
 static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
 		    size_t size, const uint8_t *expected, size_t expected_size) {
+#if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
+	uint8_t encoded[MailboxLimit];
+	expected_size = system_body(IpmEa01Reply, expected, expected_size, encoded);
+	expected = encoded;
+#endif
 	const uint8_t *reply = exchange_frame(kind, sequence, payload, size, expected_size);
 	if (memcmp(reply, expected, expected_size)) finish(4);
 }
@@ -739,12 +750,19 @@ static void enqueue_query(size_t size) {
 }
 
 static void queue_request(uint8_t kind, uint64_t sequence, const uint8_t *body, size_t size) {
-	ipm_write_frame_header(mailbox, '0', kind, size, sequence);
-	memcpy(mailbox + IpmFrameHeaderSize, body, size);
-	enqueue_query(IpmFrameHeaderSize + size);
+	enqueue_query(system_frame(kind, sequence, body, size));
+}
+
+static void queue_fence(void) {
+	memcpy(mailbox, system_session, MailboxPrefix);
+	mailbox[MailboxPrefix] = 0;
+	enqueue_query(MailboxPrefix + 1);
+	enqueue_query(MailboxPrefix + 1);
 }
 
 static void queued_reply(uint64_t sequence, const uint8_t *body, size_t size) {
+	uint8_t encoded[MailboxLimit];
+	size = system_body(IpmEa01Reply, body, size, encoded);
 	const uint8_t *frame = mailbox + MailboxPrefix;
 	ipm_frame_header_t header;
 	uint64_t received = 0;
@@ -757,7 +775,7 @@ static void queued_reply(uint64_t sequence, const uint8_t *body, size_t size) {
 	if (received != IpmFrameHeaderSize + size || ipm_read_le64(mailbox) != 4 ||
 	    ipm_read_le64(mailbox + 8) != 1 ||
 	    ipm_decode_frame(IpmFrameEa01Reply, frame, received, &header) != IpmFrameOk ||
-	    header.sequence != sequence || memcmp(frame + IpmFrameHeaderSize, body, size)) finish(22);
+	    header.sequence != sequence || memcmp(frame + IpmFrameHeaderSize, encoded, size)) finish(22);
 }
 #endif
 
@@ -821,9 +839,7 @@ static void test_cancel_query(const uint8_t *submit, size_t size, const uint8_t 
 	/* 受信枠を読まず、IPM が停止要求を処理するまで待つ。 */
 	queue_request(IpmEa01Submit, 1, submit, size);
 	queue_request(IpmEa01ControlStop, 2, stop, sizeof(stop));
-	mailbox[0] = 0;
-	enqueue_query(1);
-	enqueue_query(1);
+	queue_fence();
 	queued_reply(2, stopped, sizeof(stopped));
 
 	request(IpmEa01Status, 3, status, sizeof(status), empty, length);
@@ -852,9 +868,7 @@ static void test_busy_query(const uint8_t *submit, size_t size, const uint8_t *e
 	const uint64_t sent = timestamp();
 
 	/* 要求枠も一つ。二つ目の短いフレームが入る時点で停止応答の送信は終了している。 */
-	mailbox[0] = 0;
-	enqueue_query(1);
-	enqueue_query(1);
+	queue_fence();
 	const uint64_t end = timestamp();
 	if (start <= begin || sent <= start || end <= sent) finish(49);
 	queued_reply(1, hidden, sizeof(hidden));

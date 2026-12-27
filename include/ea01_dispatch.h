@@ -136,6 +136,8 @@ typedef struct ipm_ea01_scope_config {
 	const struct ipm_query *query;
 	struct ipm_query_disclosure *disclosure;
 	const struct ipm_query_transport *transport;
+	/* 専用の受付では、外部に渡す参照世代を起動番号から始める。 */
+	uint64_t reference_epoch;
 } ipm_ea01_scope_config_t;
 
 typedef struct ipm_ea01_scope {

@@ -17,6 +17,22 @@ static inline bool same_ref(const ipm_ea01_ref_t a, const ipm_ea01_ref_t b) {
 	return a.id == b.id && a.generation == b.generation;
 }
 
+/* 世代 0 は無効。1～UINT64_MAX の範囲で、復旧後も世代の対応を一意に保つ。 */
+static inline ipm_ea01_ref_t wire_ref(ipm_ea01_ref_t ref, uint64_t epoch) {
+	if (!epoch || !ref.generation) return ref;
+	const uint64_t delta = ref.generation - 1;
+	const uint64_t room = UINT64_MAX - epoch;
+	ref.generation = delta > room ? delta - room : epoch + delta;
+	return ref;
+}
+
+static inline ipm_ea01_ref_t local_ref(ipm_ea01_ref_t ref, uint64_t epoch) {
+	if (!epoch || !ref.generation) return ref;
+	ref.generation = ref.generation >= epoch ? ref.generation - epoch + 1 :
+			 UINT64_MAX - (epoch - ref.generation - 1);
+	return ref;
+}
+
 static inline bool read_ref(ipm_cbor_reader_t *reader, ipm_ea01_ref_t *out) {
 	uint64_t count;
 	return ipm_cbor_read_array(reader, &count) == IpmCborOk && count == 2 &&

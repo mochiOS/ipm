@@ -87,6 +87,9 @@ void domain_entry(const struct boot_prefix *info) {
 	grant_start = info->grant_start;
 #endif
 #ifdef IPM_MBOOT_SUBMIT
+#if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
+	save_system_session();
+#endif
 	test_submit();
 #elif IPM_MBOOT_DOMAIN == 4
 #ifdef IPM_MBOOT_FAIL_BOOT

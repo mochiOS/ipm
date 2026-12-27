@@ -134,6 +134,7 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 	    config->envelopes == NULL || config->envelope_capacity < config->count ||
 	    ((config->disclosure || config->transport) && !config->query) ||
 	    (config->query ? !ipm_query_bound(config) : !config->issue) || !valid_controls(&config->controls) ||
+	    (config->reference_epoch && (config->delegation || config->controls.count != 1)) ||
 	    (config->delegation && !ipm_delegation_bound(config)))
 		return false;
 
@@ -148,13 +149,13 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 
 static size_t control_reply(uint8_t *reply,
 			    const uint64_t sequence,
-			    const ipm_ea01_control_record_t *record) {
+			    const ipm_ea01_control_record_t *record, uint64_t epoch) {
 	size_t end = IpmFrameHeaderSize;
 	reply[end++] = 0x83;
 	reply[end++] = 0;
 	reply[end++] = 2;
 	reply[end++] = 0x82;
-	end += write_ref(reply + end, record->id);
+	end += write_ref(reply + end, wire_ref(record->id, epoch));
 	reply[end++] = (uint8_t)record->phase;
 	return reply_header(reply, sequence, end);
 }
@@ -225,6 +226,8 @@ static size_t receive_control(ipm_ea01_scope_t *scope,
 	    !read_ref(reader, &requested))
 		return no_result(reply, header->sequence);
 
+	const uint64_t epoch = scope->config.reference_epoch;
+	requested = local_ref(requested, epoch);
 	const bool stop = header->kind == IpmEa01ControlStop;
 	for (size_t i = 0; i < controls->count; i++) {
 		ipm_ea01_control_record_t *record = &controls->records[i];
@@ -235,13 +238,13 @@ static size_t receive_control(ipm_ea01_scope_t *scope,
 			const uint8_t flags = stop ? IpmReceiveActive | IpmReceiveStopping : IpmReceiveActive;
 			if (__atomic_fetch_or(&scope->receiving, flags, __ATOMIC_ACQ_REL)) break;
 			const bool confirmed = apply_control(scope, record, stop);
-			const size_t length = confirmed ? control_reply(reply, header->sequence, record)
+			const size_t length = confirmed ? control_reply(reply, header->sequence, record, epoch)
 							: no_result(reply, header->sequence);
 			ipm_ea01_finish_receive(scope);
 			return length;
 		}
 		if (!apply_control(scope, record, stop)) break;
-		return control_reply(reply, header->sequence, record);
+		return control_reply(reply, header->sequence, record, epoch);
 	}
 	return no_result(reply, header->sequence);
 }
@@ -321,6 +324,13 @@ static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 	if (!create && !read_submit(reader, &submit, source, agent ? grant : NULL))
 		return NULL;
 
+	/* 未発行の世代では記録枠を消費しない。同一起動で失効した権限は
+	   従来どおり認可処理に渡し、拒否結果を記録する。 */
+	if (scope->config.reference_epoch) {
+		submit.authority = local_ref(submit.authority, scope->config.reference_epoch);
+		if (submit.authority.generation > scope->config.controls.records->target.generation) return NULL;
+	}
+
 	size_t free_slot = scope->config.count;
 	for (size_t i = 0; i < scope->config.count; i++) {
 		const ipm_ea01_record_t *record = &scope->config.records[i];
@@ -373,7 +383,7 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 	uint64_t serial;
 	if (ipm_cbor_read_array(&reader, &field) != IpmCborOk ||
 	    !read_ref(&reader, &requested_scope) ||
-	    !same_ref(requested_scope, scope->config.scope) ||
+	    !same_ref(requested_scope, wire_ref(scope->config.scope, scope->config.reference_epoch)) ||
 	    ipm_cbor_read_uint(&reader, &serial) != IpmCborOk)
 		return no_result(reply, header.sequence);
 	if (header.kind == IpmEa01Ack)

@@ -356,6 +356,10 @@ static bool registered_pair(const ipm_logical_repair_t *contract) {
 
 	const ipm_ea01_scope_config_t *read = &contract->queries->config;
 	const ipm_ea01_scope_config_t *write = &contract->effects->config;
+	if (!contract->boot_epoch || read->reference_epoch != contract->boot_epoch ||
+	    write->reference_epoch != contract->boot_epoch)
+		return false;
+
 	const ipm_ea01_ref_t query = read->controls.records->id, effect = write->controls.records->id;
 	if (query.generation != effect.generation) return false;
 	if (query.generation != BootOperationGeneration &&
@@ -1012,6 +1016,7 @@ static void install_issue(ipm_effect_store_t *store, ipm_logical_issue_t *reserv
 		next.boundary = (ipm_issue_boundary_t){0};
 		/* 旧世代は停止結果の照会だけに使う。要求や開示の記憶域を引き継がない。 */
 		reservation->previous[i] = (ipm_ea01_scope_t){.query_closed = true, .config = {
+			.reference_epoch = scopes[i]->config.reference_epoch,
 			.recipient = scopes[i]->config.recipient,
 			.controls = {.records = scopes[i]->config.controls.records, .count = 1}}};
 		reservation->controls[i] = next;

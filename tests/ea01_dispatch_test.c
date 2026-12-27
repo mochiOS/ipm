@@ -8,6 +8,7 @@
 #include "framework/test.h"
 #include "framework/invalid_cbor.h"
 #include "../src/wire_write.h"
+#include "../src/ea01_ref.h"
 
 #include <string.h>
 
@@ -298,6 +299,62 @@ static void test_invalid_outcomes_stay_unknown(void) {
 	}
 }
 
+static void test_boot_reference_boundaries(void) {
+	const uint64_t generations[] = {1, 2, 23, 24, UINT32_MAX, UINT64_C(1) << 32, UINT64_MAX - 1, UINT64_MAX};
+	const size_t count = sizeof(generations) / sizeof(generations[0]);
+	for (size_t i = 0; i < count; ++i) {
+		const uint64_t epoch = generations[i];
+		Assert(wire_ref((ipm_ea01_ref_t){8, 1}, epoch).generation == epoch);
+		for (size_t j = 0; j < count; ++j) {
+			const ipm_ea01_ref_t ref = {8, generations[j]};
+			const ipm_ea01_ref_t wire = wire_ref(ref, epoch);
+			Assert(valid_ref(wire) && same_ref(local_ref(wire, epoch), ref));
+		}
+	}
+	Assert(wire_ref((ipm_ea01_ref_t){8, 2}, UINT64_MAX).generation == 1);
+}
+
+/* 新しい通信路の上で旧スコープの状態照会、ACK、停止を受けても記録を変えない。 */
+static void test_boot_reference_retirement(void) {
+	struct test_scope test = {.close_confirmed = true, .observed = IpmEa01ControlStopped,
+		.result = {IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone}};
+	ipm_ea01_control_record_t record = {
+		.target = {5, 2}, .id = {19, 3}, .stopper = {8, 2}, .observer = {9, 2}};
+	const ipm_ea01_scope_config_t config = {
+		.scope = {11, 2}, .owner = owner, .recipient = recipient, .reference_epoch = 9,
+		.records = test.records, .count = 1, .envelopes = test.envelopes,
+		.envelope_capacity = sizeof(test.envelopes), .issue = issue, .context = &test,
+		.controls = {&record, 1, close_access, observe_access, &test}};
+	Assert(ipm_ea01_bind(&test.scope, &config));
+
+	uint8_t reply[IpmEa01ReplyCapacity];
+	uint8_t body[sizeof(submitted)];
+	memcpy(body, submitted, sizeof(body));
+	body[3] = 10;
+	send(&test, owner, IpmEa01Submit, 1, body, sizeof(body), reply);
+	Assert(reply[25] == 1 && !test.issues && !test.records[0].serial);
+	body[20] = 9;
+	send(&test, owner, IpmEa01Submit, 2, body, sizeof(body), reply);
+	Assert(reply[25] == 0 && reply[30] == 10 && test.issues == 1 && test.records[0].serial == 7);
+
+	const uint8_t status[] = {0x83, 0x82, 11, 2, 7, 0xf4};
+	uint8_t ack[] = {0x82, 0x82, 11, 2, 7};
+	send(&test, owner, IpmEa01Status, 3, status, sizeof(status), reply);
+	Assert(reply[25] == 1);
+	send(&test, owner, IpmEa01Ack, 4, ack, sizeof(ack), reply);
+	Assert(reply[25] == 1 && !test.scope.retired_through && test.records[0].serial == 7);
+	ack[3] = 10;
+	send(&test, owner, IpmEa01Ack, 5, ack, sizeof(ack), reply);
+	Assert(reply[25] == 0 && test.scope.retired_through == 7 && !test.records[0].serial);
+
+	uint8_t stop[] = {0x81, 0x82, 5, 2};
+	send(&test, record.stopper, IpmEa01ControlStop, 6, stop, sizeof(stop), reply);
+	Assert(reply[25] == 1 && !record.closed && !test.closes);
+	stop[3] = 10;
+	send(&test, record.stopper, IpmEa01ControlStop, 7, stop, sizeof(stop), reply);
+	Assert(reply[25] == 0 && reply[30] == 11 && record.closed && test.closes == 1);
+}
+
 static void test_control_requires_current_reply_endpoint(void) {
 	struct test_scope test = {.close_confirmed = true, .observed = IpmEa01ControlDraining};
 	ipm_ea01_control_record_t record = {
@@ -399,6 +456,8 @@ static void test_stop_uses_its_reserved_record(void) {
 }
 
 int main(void) {
+	RunTest(test_boot_reference_boundaries);
+	RunTest(test_boot_reference_retirement);
 	RunTest(test_mailbox_reuse);
 	RunTest(test_minimal_operation_status);
 	RunTest(test_retransmission_and_retirement);

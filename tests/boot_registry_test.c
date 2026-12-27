@@ -1275,6 +1275,7 @@ static void bind_stops(struct stopped_pair *pair, ipm_logical_repair_t *binding)
 	pair->query = (ipm_query_t){.grants = &pair->grant, .count = 1};
 	pair->queries = (ipm_ea01_scope_t){.query_closed = true, .retired_through = 3, .config = {
 		.scope = {BootQueryScope, 1}, .owner = system_peer, .recipient = system_peer,
+		.reference_epoch = 11,
 		.records = &pair->disclosure, .count = 1, .context = pair, .query = &pair->query,
 		.controls = {.records = &pair->read, .count = 1, .context = pair}}};
 	pair->effects = pair->queries;
@@ -2021,6 +2022,12 @@ static void check_resume_candidate(ipm_effect_store_t store, ipm_logical_repair_
 	pair.write.id.id = BootEffectControl;
 	Assert(!ipm_boot_bind_scopes(&binding, &pair.queries, &pair.effects));
 	pair.read.boundary = pair.write.boundary = (ipm_issue_boundary_t){0};
+	pair.queries.config.reference_epoch = 10;
+	Assert(!ipm_boot_bind_scopes(&binding, &pair.queries, &pair.effects));
+	pair.queries.config.reference_epoch = binding.boot_epoch;
+	pair.effects.config.reference_epoch = 10;
+	Assert(!ipm_boot_bind_scopes(&binding, &pair.queries, &pair.effects));
+	pair.effects.config.reference_epoch = binding.boot_epoch;
 	Assert(ipm_boot_bind_scopes(&binding, &pair.queries, &pair.effects));
 	Assert(binding.gate_count == 2 && binding.gates);
 	if (!binding.gates) return;

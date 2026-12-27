@@ -79,10 +79,11 @@ static ipm_ea01_control_phase_t observe_effect(void *context, ipm_ea01_ref_t tar
 	return IpmEa01ControlStopped;
 }
 
-static bool bind_system_effects(struct system_queries *queries) {
+static bool bind_system_effects(struct system_queries *queries, uint64_t epoch) {
 	queries->effect_control = (ipm_ea01_control_record_t){
 		.target = {BootEffectAuthority, BootOperationGeneration}, .id = {BootEffectControl, BootOperationGeneration}, .stopper = system_peer, .observer = system_peer};
 	const ipm_ea01_scope_config_t config = {
+		.reference_epoch = epoch,
 		.scope = {BootEffectScope, BootOperationGeneration}, .owner = system_peer, .recipient = system_peer,
 		.records = &queries->effect_record, .count = 1, .envelopes = queries->effect_request,
 		.envelope_capacity = sizeof(queries->effect_request), .issue = issue_effect,
@@ -96,6 +97,7 @@ static ipm_ea01_scope_t *system_scope(struct system_queries *queries, const uint
 	ipm_frame_header_t header;
 	ipm_ea01_ref_t ref;
 	if (!request_reference(frame, size, &header, &ref)) return &queries->scope;
+	ref = local_ref(ref, queries->scope.config.reference_epoch);
 	if (header.kind == IpmEa01ControlStatus) {
 		ipm_ea01_scope_t *old = ipm_boot_stopped_control(queries->store.repair, ref);
 		if (old) return old;
