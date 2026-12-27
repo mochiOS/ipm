@@ -126,6 +126,8 @@ static void run_stop_trial(int cpu, enum stop_order order) {
 	Assert(send(test, IpmEa01Ack, ack, sizeof(ack)) == 28 && !test->reply[27]);
 }
 
+#include "query_capacity.h"
+
 static void parallel_query_stop(void) {
 	cpu_set_t allowed;
 	if (sched_getaffinity(0, sizeof(allowed), &allowed)) {
@@ -145,6 +147,7 @@ static void parallel_query_stop(void) {
 
 	/* 1 CPU の環境でも同じ境界で二つのスレッドを交差させる。 */
 	pin_thread(first);
+	stop_full_queue(second);
 	run_stop_trial(second, BeforeSend);
 	run_stop_trial(second, AfterSend);
 	run_stop_trial(second, LostConfirmation);
