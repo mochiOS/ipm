@@ -280,12 +280,14 @@ static bool reference_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, s
 
 	const uint8_t object = member_id(types, target);
 	const ipm_cbor_span_t name = types->names[index];
-	if (object < CoreTypes || object >= index || (!types->kind[object] && object != types->memory_resource) || types->reference[object] ||
+	if (object < CoreTypes || object >= index || types->reference[object] ||
+	    (!types->kind[object] && object != types->memory_resource && object != types->resource_alias) ||
 	    name.len != target.len + 3 || memcmp(name.data, target.data, target.len) ||
 	    memcmp(name.data + target.len, "Ref", 3)) return false;
 
 	const uint8_t kind = types->kind[object];
-	if (!number(reader, object == types->memory_resource ? 1 : ipm_edge_kind(kind) ? 2 : 0)) return false;
+	const bool edge = object == types->resource_alias || ipm_edge_kind(kind);
+	if (!number(reader, object == types->memory_resource ? 1 : edge ? 2 : 0)) return false;
 	types->reference[object] = (uint8_t)index;
 	types->is_reference[index] = true;
 	if (kind == IpmLogical) types->logical_ref = (uint8_t)index;
@@ -364,6 +366,21 @@ static bool ordinary_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, si
 	return enum_type(reader, &types->enums[index]);
 }
 
+/* 別名は同じ提供元の二つの登録を結ぶ。論理オブジェクトの辺とは区別する。 */
+static bool alias_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index) {
+	static const char *const fields[] = {"source_ref", "target_ref", "source_offset", "target_offset", "length"};
+	if (!types->memory_resource || !types->reference[types->memory_resource] ||
+	    !array(reader, 3) || !number(reader, 9) || !array(reader, 5)) return false;
+
+	for (size_t i = 0; i < 5; i++) {
+		const char *type = i < 2 ? "::ipm::MemoryResourceRef" : "::ea::U64";
+		if (!array(reader, 2) || !text(reader, fields[i]) || !text(reader, type)) return false;
+	}
+	types->resource_alias = (uint8_t)index;
+	types->endpoint_ref[types->reference[types->memory_resource]] = true;
+	return text(reader, "::ipm::MemoryResource");
+}
+
 static bool module_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index) {
 	const ipm_cbor_span_t name = types->names[index];
 	/* 実資源の提供元は固定し、物理アドレスは公開しない。 */
@@ -373,7 +390,8 @@ static bool module_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size
 		       array(reader, 2) && text(reader, "extent") && text(reader, "::ea::U64") &&
 		       number(reader, 0);
 	}
-	if (named(name, "::ipm::MemoryResourceRef"))
+	if (named(name, "::ipm::ResourceAlias")) return alias_type(reader, types, index);
+	if (named(name, "::ipm::MemoryResourceRef") || named(name, "::ipm::ResourceAliasRef"))
 		return reference_type(reader, types, index);
 
 	for (size_t i = 0; i < sizeof(exposed) / sizeof(exposed[0]); i++) {
@@ -485,16 +503,19 @@ static bool read_type_index(ipm_cbor_reader_t *reader, const ipm_boot_types_t *t
 }
 
 static bool declared_reads(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types,
-			   uint32_t required, uint32_t *declared) {
+			   uint64_t required, uint32_t *declared) {
 	uint64_t count, previous = 0;
 	if (ipm_cbor_read_array(reader, &count) != IpmCborOk || count >= IpmKindLimit) return false;
 
 	for (size_t i = 0; i < count; i++) {
 		uint64_t type;
 		if (!read_type_index(reader, types, &type) || type <= previous ||
-		    (!types->kind[type] && type != types->memory_resource)) return false;
-		if (declared) *declared |= 1u << types->kind[type];
-		required &= ~(1u << types->kind[type]);
+		    (!types->kind[type] && type != types->memory_resource && type != types->resource_alias)) return false;
+
+		const uint64_t bit = type == types->resource_alias ? BootAliasRead : UINT64_C(1) << types->kind[type];
+		if (declared && (bit & BootLedgerReads)) return false;
+		if (declared) *declared |= (uint32_t)bit;
+		required &= ~bit;
 		previous = type;
 	}
 	return !required;
@@ -557,7 +578,7 @@ static bool query_entry(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types
 	const ipm_boot_function_t *check = &functions[auth], *read = &functions[action];
 	entry->reads = 0;
 	if (!query_signature(check, request) || check->result != PolicyResult ||
-	    check->writes || ((check->reads | read->reads) & 1u) || !declared_reads(reader, types, check->reads | read->reads, &entry->reads)) return false;
+	    check->writes || ((check->reads | read->reads) & BootLedgerReads) || !declared_reads(reader, types, check->reads | read->reads, &entry->reads)) return false;
 	entry->writes = 0;
 	entry->modes = (uint8_t)modes;
 	entry->effect = kind == 0;
@@ -697,7 +718,7 @@ static bool constraint_table(ipm_boot_module_t *module, struct registry *registr
 		    ipm_cbor_read_text(reader, &target) != IpmCborOk ||
 		    ipm_cbor_read_uint(reader, &index) != IpmCborOk || index >= count) return false;
 
-		if ((kind && (functions[index].reads & 1u)) ||
+		if ((kind && (functions[index].reads & BootLedgerReads)) ||
 		    !bind_constraint(registry, types, &functions[index], kind, target, &targets[i]) ||
 		    !declared_reads(reader, types, functions[index].reads, NULL)) return false;
 
@@ -757,8 +778,8 @@ static bool stage_module(ipm_boot_module_t *module, struct registry *registry,
 			return false;
 		previous = name;
 		registry->names[registry->rules] = name;
-		if (functions[index].reads & 1u) return false;
-		registry->program->reads[registry->rules] = functions[index].reads;
+		if (functions[index].reads & BootLedgerReads) return false;
+		registry->program->reads[registry->rules] = (uint32_t)functions[index].reads;
 		registry->program->rules[registry->rules++] = functions[index].entry;
 	}
 

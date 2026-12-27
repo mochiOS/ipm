@@ -85,7 +85,7 @@ typedef struct ipm_boot_types {
 	bool is_array[MaxBootTypes];
 	bool has_exhausted[MaxBootTypes];
 	uint8_t logical_ref, edge_count, projection_count;
-	uint8_t memory_resource;
+	uint8_t memory_resource, resource_alias;
 	ipm_edge_types_t endpoints[IpmProjection - IpmEdge];
 	uint32_t relations, strong, dependency;
 	uint32_t automatic, no_destroy;
@@ -206,13 +206,18 @@ ipm_policy_result_t ipm_boot_check_resume(const ipm_boot_rules_t *rules,
 ipm_policy_result_t ipm_boot_recheck(const ipm_boot_rules_t *rules,
 				     const ipm_certificates_t *candidate);
 
+/* 別名と台帳本体の読取り宣言は独立して検査する。 */
+#define BootAliasRead (UINT64_C(1) << IpmKindLimit)
+#define BootLedgerReads (BootAliasRead | 1u)
+
 /* 署名確認済みの領域を検証完了まで参照する。呼び出し先は同一モジュール内に限る。 */
 typedef struct ipm_boot_function {
 	ipm_cbor_reader_t body;
 	const uint8_t *params;
 	ipm_instruction_t *entry;
+	uint64_t reads;
+	uint32_t writes;
 	uint16_t arity, length;
-	uint32_t reads, writes;
 	uint8_t result, height;
 	bool visiting;
 	ipm_boot_order_t order;

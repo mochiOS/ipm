@@ -80,6 +80,55 @@ ipm_lookup_status_t ipm_memory_overlap(ipm_observation_t *view, ipm_memory_range
 	return IpmLookupOk;
 }
 
+/* 登録の識別子順に一組につき一件だけ返す。実アドレスは台帳の外へ出さない。 */
+static bool common_bytes(const ipm_memory_backing_t *a, const ipm_memory_backing_t *b,
+			 ipm_memory_alias_t *alias) {
+	const uint64_t start = a->base > b->base ? a->base : b->base;
+	const uint64_t end_a = a->base + a->size;
+	const uint64_t end_b = b->base + b->size;
+	const uint64_t end = end_a < end_b ? end_a : end_b;
+	if (end <= start) return false;
+
+	alias->source_offset = start - a->base;
+	alias->target_offset = start - b->base;
+	alias->length = end - start;
+	return true;
+}
+
+bool ipm_memory_aliases(ipm_observation_t *view, uint64_t source, uint64_t target,
+			uint64_t index, ipm_memory_alias_t *alias, uint64_t *count) {
+	if (!view || view->fault || !view->resources || !count) return false;
+	const ipm_memory_policy_t *policy = view->resources;
+	const size_t n = policy->backing_count;
+	if (n > 32 || (n && !policy->backings) || source > n || target > n) {
+		ipm_observation_fail(view, IpmLookupInvalid);
+		return false;
+	}
+
+	/* 絞り込みと途中終了にかかわらず、全組の比較と出力の費用を先払いする。 */
+	const uint32_t cost = 96u + 24u * (uint32_t)(n * n);
+	if (view->remaining < cost) {
+		ipm_observation_fail(view, IpmLookupLimitExceeded);
+		return false;
+	}
+	view->remaining -= cost;
+	*count = 0;
+	const size_t end = source ? source : n;
+	for (size_t i = source ? source - 1 : 0; i < end; i++) {
+		if (target && target <= i + 1) break;
+		for (size_t j = target ? target - 1 : i + 1; j < (target ? target : n); j++) {
+			ipm_memory_alias_t pair = {.source = i + 1, .target = j + 1};
+			if (!common_bytes(&policy->backings[i], &policy->backings[j], &pair)) continue;
+			if ((*count)++ != index || !alias) continue;
+			*alias = pair;
+			return true;
+		}
+	}
+	if (!alias) return true;
+	ipm_observation_fail(view, IpmLookupOutOfRange);
+	return false;
+}
+
 bool ipm_exclusive_range(const ipm_memory_policy_t *policy, const ipm_memory_object_t *region,
 			 ipm_physical_range_t *selected) {
 	if (!region || region->type != IpmMemoryRegion ||

@@ -19,6 +19,15 @@ bool ipm_physical_range(const ipm_memory_policy_t *policy, ipm_memory_range_t cl
 ipm_lookup_status_t ipm_memory_overlap(ipm_observation_t *view, ipm_memory_range_t left,
 				       ipm_memory_range_t right, bool *overlap);
 
+typedef struct ipm_memory_alias {
+	uint64_t source, target;
+	uint64_t source_offset, target_offset, length;
+} ipm_memory_alias_t;
+
+/* 検査済み固定台帳の位置は1始まり。0は端点を指定しない検索を表す。 */
+bool ipm_memory_aliases(ipm_observation_t *view, uint64_t source, uint64_t target,
+			uint64_t index, ipm_memory_alias_t *alias, uint64_t *count);
+
 bool ipm_exclusive_range(const ipm_memory_policy_t *policy, const ipm_memory_object_t *region,
 			 ipm_physical_range_t *selected);
 

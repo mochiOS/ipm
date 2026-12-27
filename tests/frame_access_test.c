@@ -120,6 +120,53 @@ static void typed_overlap_requires_registered_memory(void) {
 	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyError);
 }
 
+static void aliases_are_ordered_by_registration(void) {
+	const ipm_memory_backing_t entries[] = {
+		{{4, 1}, 80, 20}, {{7, 3}, 72, 12}, {{10, 1}, 83, 2}, {{12, 2}, 100, 1}};
+	const ipm_memory_policy_t memory = {.backings = entries, .backing_count = 4};
+	ipm_observation_t view = {.resources = &memory, .remaining = 10000};
+	ipm_memory_alias_t pair;
+	uint64_t count;
+
+	Assert(ipm_memory_aliases(&view, 0, 0, 0, NULL, &count) && count == 3);
+	Assert(ipm_memory_aliases(&view, 0, 0, 0, &pair, &count));
+	Assert(pair.source == 1 && pair.target == 2);
+	Assert(pair.source_offset == 0 && pair.target_offset == 8 && pair.length == 4);
+
+	Assert(ipm_memory_aliases(&view, 1, 0, 1, &pair, &count));
+	Assert(pair.source == 1 && pair.target == 3 && pair.length == 2);
+	Assert(ipm_memory_aliases(&view, 0, 3, 1, &pair, &count));
+	Assert(pair.source == 2 && pair.target == 3);
+	Assert(pair.source_offset == 11 && pair.target_offset == 0 && pair.length == 1);
+	Assert(ipm_memory_aliases(&view, 2, 3, 0, NULL, &count) && count == 1);
+	Assert(ipm_memory_aliases(&view, 3, 2, 0, NULL, &count) && !count);
+	Assert(ipm_memory_aliases(&view, 1, 4, 0, NULL, &count) && !count);
+	Assert(ipm_memory_aliases(&view, 2, 2, 0, NULL, &count) && !count);
+}
+
+static void alias_failure_preserves_first_fault(void) {
+	enum { Fuel = 96 + 24 * 3 * 3 };
+	ipm_observation_t view = {.resources = &policy, .remaining = Fuel - 1};
+	ipm_memory_alias_t pair = {.length = 99};
+	uint64_t count = 42;
+
+	Assert(!ipm_memory_aliases(&view, 1, 2, 0, &pair, &count));
+	Assert(view.fault == IpmLookupLimitExceeded && count == 42 && pair.length == 99);
+	view = (ipm_observation_t){.resources = &policy, .remaining = Fuel};
+	Assert(ipm_memory_aliases(&view, 1, 2, 0, &pair, &count));
+	Assert(!view.remaining && pair.length == 1024);
+
+	view.remaining = Fuel;
+	Assert(!ipm_memory_aliases(&view, 1, 2, 1, &pair, &count));
+	Assert(view.fault == IpmLookupOutOfRange && pair.length == 1024);
+	Assert(!ipm_memory_aliases(&view, 0, 0, 0, NULL, &count));
+	Assert(view.fault == IpmLookupOutOfRange);
+
+	view = (ipm_observation_t){.resources = &policy, .remaining = Fuel};
+	Assert(!ipm_memory_aliases(&view, 4, 0, 0, NULL, &count));
+	Assert(view.fault == IpmLookupInvalid);
+}
+
 static void registered_alias_blocks_fixed_slot(void) {
 	static uint8_t ram[8192] __attribute__((aligned(4096)));
 	const ipm_memory_backing_t mapped[] = {
@@ -443,6 +490,8 @@ static void switches_only_complete_batches(void) {
 }
 
 int main(void) {
+	RunTest(aliases_are_ordered_by_registration);
+	RunTest(alias_failure_preserves_first_fault);
 	RunTest(typed_overlap_requires_registered_memory);
 	RunTest(overlap_uses_physical_bytes);
 	RunTest(overlap_failure_is_fatal);

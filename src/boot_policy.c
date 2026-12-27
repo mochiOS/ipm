@@ -27,7 +27,7 @@ struct program {
 	uint16_t offsets[MaxSlots];
 	uint8_t words[MaxBootTypes];
 	const ipm_boot_types_t *types;
-	uint32_t reads;
+	uint64_t reads;
 	uint8_t result;
 	uint16_t arity;
 	const ipm_boot_function_t *functions;
@@ -158,6 +158,10 @@ static bool resource(const ipm_boot_types_t *types, uint8_t type) {
 	return types && type >= CoreTypes && type == types->memory_resource;
 }
 
+static bool alias_type(const ipm_boot_types_t *types, uint8_t type) {
+	return types && type >= CoreTypes && type == types->resource_alias;
+}
+
 static bool object(const ipm_boot_types_t *types, uint8_t type) {
 	return types && type < MaxBootTypes && types->kind[type];
 }
@@ -167,6 +171,7 @@ static bool record_type(const ipm_boot_types_t *types, uint8_t type) {
 }
 
 static uint8_t member_type(const ipm_boot_types_t *types, uint8_t type, uint8_t index) {
+	if (alias_type(types, type)) return index < 2 ? types->reference[types->memory_resource] : U64;
 	if (resource(types, type)) return U64;
 	if (type == BootRequestKey) return index ? U64 : BootObjectRef;
 	if (object(types, type)) {
@@ -178,7 +183,8 @@ static uint8_t member_type(const ipm_boot_types_t *types, uint8_t type, uint8_t 
 
 static bool local_type(const ipm_boot_types_t *types, uint8_t type) {
 	return ((type == BootRequestKey || type == BootObjectRef) && types && types->order.extended) ||
-	       scalar(type) || enum_type(types, type) || resource(types, type) || object(types, type) || record_type(types, type) ||
+	       scalar(type) || enum_type(types, type) || resource(types, type) || alias_type(types, type) ||
+	       object(types, type) || record_type(types, type) ||
 	       (types && type < MaxBootTypes && types->is_reference[type]);
 }
 
@@ -213,7 +219,8 @@ static bool layout(const ipm_boot_types_t *types, uint8_t *widths) {
 	widths[BootRequestKey] = 3;
 	if (!types) return true;
 	for (uint8_t type = CoreTypes; type < MaxBootTypes; type++) {
-		if (record_type(types, type)) widths[type] = 0;
+		if (alias_type(types, type)) widths[type] = 5;
+		else if (record_type(types, type)) widths[type] = 0;
 		else if (object(types, type) && (types->has_exhausted[type] ||
 			 ipm_projected_kind(types->kind[type]))) widths[type] = 2;
 	}
@@ -246,12 +253,12 @@ static bool decode_member(ipm_cbor_reader_t *reader, const struct program *progr
 	const ipm_boot_types_t *types = program->types;
 	if (type == BootRequestKey) {
 		if (!types || !types->order.extended || ins->op != Field) return false;
-	} else if (resource(types, type)) {
+	} else if (resource(types, type) || alias_type(types, type)) {
 		if (ins->op != Field) return false;
 	} else if (!object(types, type) && !record_type(types, type)) return false;
 	if (types->is_array[type]) return false;
 	const uint8_t fields = type == BootRequestKey ? 2 :
-		(object(types, type) || resource(types, type)) ? program->words[type] : types->records[type].count;
+		(object(types, type) || resource(types, type) || alias_type(types, type)) ? program->words[type] : types->records[type].count;
 	ins->arity = fields;
 	ins->operand.value = program->words[type];
 	if (ins->op == Construct) {
@@ -303,6 +310,14 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 		return false;
 
 	/* 実資源は読取り専用。依存マスクのビット0は固定台帳に割り当てる。 */
+	if (alias_type(program->types, type)) {
+		if (ins->arg != BootEdgeCount && ins->arg != BootEdgeAt) return false;
+		ins->target = type;
+		ins->source = 0;
+		ins->arity = program->types->reference[type];
+		program->reads |= BootAliasRead;
+		return ins->arity && ins->arity < MaxBootTypes;
+	}
 	if (resource(program->types, type)) {
 		uint8_t other;
 		if (ins->arg == Overlap) {
@@ -500,7 +515,8 @@ static bool push(struct state *state, uint16_t type) {
 
 static bool edge_signature(struct state *state, const ipm_instruction_t *ins,
 			   const ipm_boot_types_t *types) {
-	const ipm_edge_types_t pair = types->endpoints[ins->source - IpmEdge];
+	const ipm_edge_types_t pair = ins->source ? types->endpoints[ins->source - IpmEdge] :
+		(ipm_edge_types_t){types->memory_resource, types->memory_resource};
 	const uint8_t source = types->reference[pair.source];
 	const uint8_t target = types->reference[pair.target];
 	const uint8_t edge = (uint8_t)ins->arity;
@@ -593,7 +609,7 @@ static bool transfer(struct state *state, ipm_instruction_t *ins, const struct p
 		if (arg == RequestKey) return pop(state, Context) && push(state, BootRequestKey);
 		if (arg == Mode || arg == Before || arg == After)
 			return pop(state, Context) && push(state, arg == Mode ? RequestMode : View);
-		if (ipm_edge_kind(ins->source))
+		if (ipm_edge_kind(ins->source) || arg == BootEdgeCount || arg == BootEdgeAt)
 			return edge_signature(state, ins, program->types);
 		const uint8_t reference = (uint8_t)ins->arity;
 		if (arg == Overlap)
@@ -868,7 +884,37 @@ static bool resource_overlap(ipm_observation_t *view, const uint64_t *args, uint
 	return true;
 }
 
+static bool host_alias(uint8_t arg, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
+	const bool at = arg == BootEdgeAt;
+	const size_t base = *depth - (at ? 4 : 3);
+	if (stack[base] ? !view->before : !view->candidate) return false;
+
+	uint64_t count;
+	ipm_memory_alias_t alias;
+	const uint64_t index = at ? stack[base + 3] : 0;
+	if (!ipm_memory_aliases(view, stack[base + 1], stack[base + 2], index, at ? &alias : NULL, &count))
+		return false;
+
+	stack[base] = IpmLookupOk;
+	if (!at) {
+		stack[base + 1] = count;
+		*depth = base + 2;
+		return true;
+	}
+
+	/* 評価中の辺の識別子は絞り込みに依存しない。続けて端点と属性を返す。 */
+	stack[base + 1] = (alias.source << 32) | alias.target;
+	stack[base + 2] = stack[base + 4] = alias.source;
+	stack[base + 3] = stack[base + 5] = alias.target;
+	stack[base + 6] = alias.source_offset;
+	stack[base + 7] = alias.target_offset;
+	stack[base + 8] = alias.length;
+	*depth = base + 9;
+	return true;
+}
+
 static bool host_resource(uint8_t arg, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
+	if (arg == BootEdgeCount || arg == BootEdgeAt) return host_alias(arg, view, stack, depth);
 	const size_t inputs = arg == Overlap ? 6 : arg == Count ? 0 : 1;
 	const size_t base = *depth - inputs - 1;
 	if (stack[base] ? !view->before : !view->candidate) return false;
