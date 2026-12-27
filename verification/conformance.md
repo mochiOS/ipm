@@ -1866,5 +1866,23 @@ done
 `environment` は試験条件と関連する試験番号、`sha256` は起動設定、実行ファイル、
 ファームウェア、使用した署名済みモジュール等のハッシュを含む。
 `serial.log` はゲスト出力、`result` はスクリプトの判定である。
+専用 Data VM を使う試験でも、各試験の環境変数を設定してから同じ保存先を指定できる。
+
+```sh
+EA_EVIDENCE_DIR=output/evidence make system-peer-failure-test
+EA_EVIDENCE_DIR=output/evidence make system-window-timeout-test
+EA_EVIDENCE_DIR=output/evidence make system-window-stall-test
+```
+
+`system-peer-failure-test` の読み取り専用起動と書き込み失敗は別々の試行として記録する。
+既存の `HV_SERIAL_LOG` に内容がある場合は同じディレクトリに新しいファイルを確保する。
+`environment` は試験名、関連番号、QEMU の構成、ソースの基準コミットを含む。
+この構成は外部 EAM を読み込まない。未コミットの変更がある場合も区別できるよう、
+`sha256` には起動ディスクから取得したマニフェスト、EFI、各 VM の実行ファイル、
+初期ファイルシステム、試験スクリプト、試験前後の Data、シリアルログのハッシュを残す。
+ディスク本体と開発用秘密鍵は証拠ディレクトリに保存しない。
+`result` は各起動に対応する媒体検査などをすべて終えてから確定する。
+後続の起動が未実施なら先行する起動の成功だけで試験全体の合格とはしない。
+
 ビルド失敗など起動前に終了した場合は記録が一部欠ける。関連番号の全要件を
 満たすかは別途判定する。再現時に生成される試験用の鍵は毎回異なる。
