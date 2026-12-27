@@ -7,6 +7,7 @@
 #define IPM_SYSTEM_QUERY_H
 
 #include "boot_query.h"
+#include "query_internal.h"
 #include "ea01_ref.h"
 #include "platform.h"
 
@@ -153,8 +154,11 @@ static ipm_query_delivery_t poll_system_query(void *context, uint64_t serial, ip
 	if (call3(TakeReceipt, SystemQueryPort, queries->ticket + 1, queries->pending.epoch) != InvalidArgument)
 		finish(107);
 #endif
-	if (call3(TakeReceipt, SystemQueryPort, queries->ticket, queries->pending.epoch) != 1)
-		return IpmQueryUncertain;
+	/* 通常照会の 0 は未受信。取消時だけ、mBoot がキューから取り除いた証拠になる。 */
+	const bool cancel = queries->scope.query_closed || queries->grant.cancelled;
+	const uint64_t operation = cancel ? CancelDelivery : TakeReceipt;
+	const uint64_t result = call3(operation, SystemQueryPort, queries->ticket, queries->pending.epoch);
+	if (result != 1 && !(cancel && result == 0)) return IpmQueryUncertain;
 
 #ifdef IPM_TEST_QUERY_RECEIPT
 	if (call3(TakeReceipt, SystemQueryPort, queries->ticket, queries->pending.epoch) != InvalidArgument)
@@ -167,13 +171,25 @@ static ipm_query_delivery_t poll_system_query(void *context, uint64_t serial, ip
 	*receipt = queries->pending;
 	queries->ticket = 0;
 	queries->pending = (ipm_query_transfer_t){0};
-	return IpmQueryDelivered;
+	return result == 1 ? IpmQueryDelivered : IpmQueryNotDelivered;
 }
 
 static bool close_system_query(void *context, ipm_ea01_ref_t target) {
 	const struct system_queries *queries = context;
 	if (!queries->scope.query_closed || !same_ref(target, query_control(queries)->target)) return false;
 	ipm_issue_cutoff(&query_control(queries)->boundary, IpmStopRequested);
+	/* 受付枠は停止処理が保持する。確認を失った場合は観測時に停止完了としない。 */
+#ifdef IPM_TEST_QUERY_CANCEL
+	if (!queries->ticket || !queries->grant.uncertain) finish(109);
+#endif
+	if (queries->ticket) ipm_query_settle(&queries->scope.config, 0);
+#ifdef IPM_TEST_QUERY_CANCEL
+	const ipm_query_grant_t *grant = &queries->grant;
+	if (queries->ticket || grant->uncertain || grant->confirmed || !grant->cancelled ||
+	    grant->issued.deliveries != 1 || grant->issued.bytes != 1) finish(110);
+	static const char message[] = "IPM: cancelled queued disclosure without refund\n";
+	call(Console, (uintptr_t)message, sizeof(message) - 1);
+#endif
 	return true;
 }
 

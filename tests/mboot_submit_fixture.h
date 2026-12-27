@@ -751,7 +751,7 @@ static void test_submit(void) {
 	report("EA01 QUERY: signed grid reversed once; invalid cell, short row and new serial denied\n");
 }
 #elif defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
-#ifdef IPM_TEST_QUERY_BUSY
+#if defined(IPM_TEST_QUERY_BUSY) || defined(IPM_TEST_QUERY_CANCEL)
 static void enqueue_query(size_t size) {
 	for (unsigned i = 0; i < 4096; i++) {
 		if (!call(Send, 17, size)) return;
@@ -782,6 +782,29 @@ static void queued_reply(uint64_t sequence, const uint8_t *body, size_t size) {
 	    header.sequence != sequence || memcmp(frame + IpmFrameHeaderSize, body, size)) finish(22);
 }
 
+#ifdef IPM_TEST_QUERY_CANCEL
+static void test_cancel_query(const uint8_t *submit, size_t size, const uint8_t *empty, size_t length) {
+	const uint8_t stop[] = {0x81, 0x82, 19, 1};
+	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 20, 1, 2};
+	const uint8_t status[] = {0x83, 0x82, 21, 1, 7, 0xf5};
+	const uint8_t ack[] = {0x82, 0x82, 21, 1, 7};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	const uint8_t hidden[] = {0x83, 1, 0, 0xf6};
+
+	/* 受信枠を読まず、IPM が停止要求を処理するまで待つ。 */
+	queue_request(IpmEa01Submit, 1, submit, size);
+	queue_request(IpmEa01ControlStop, 2, stop, sizeof(stop));
+	mailbox[0] = 0;
+	enqueue_query(1);
+	enqueue_query(1);
+	queued_reply(2, stopped, sizeof(stopped));
+
+	request(IpmEa01Status, 3, status, sizeof(status), empty, length);
+	request(IpmEa01Ack, 4, ack, sizeof(ack), retired, sizeof(retired));
+	request(IpmEa01Submit, 5, submit, size, hidden, sizeof(hidden));
+	report("EA01 QUERY: unread payload withdrawn before stop reply\n");
+}
+#else
 /* 未受信の STATUS で返信先を占有したまま照会を送る。受信方向の枠は一つだけ。 */
 static void test_busy_query(const uint8_t *submit, size_t size, const uint8_t *empty, size_t length) {
 	const uint8_t status[] = {0x83, 0x82, 21, 1, 7, 0xf5};
@@ -824,6 +847,7 @@ static void test_busy_query(const uint8_t *submit, size_t size, const uint8_t *e
 	report_ticks(fence, sizeof(fence), end - sent);
 	report("EA01 QUERY: stop confirmed after lost reply on occupied mailbox\n");
 }
+#endif
 #endif
 
 #ifndef IPM_TEST_RESTRICTED_QUERY
@@ -881,7 +905,10 @@ static void test_submit(void) {
 	uint8_t denied[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 8, 0, 2, 1, 0xf6};
 
 	mark_window(PrivateWitness);
-#ifdef IPM_TEST_QUERY_BUSY
+#ifdef IPM_TEST_QUERY_CANCEL
+	test_cancel_query(submit, sizeof(submit), empty, sizeof(empty));
+	return;
+#elif defined(IPM_TEST_QUERY_BUSY)
 	test_busy_query(submit, sizeof(submit), empty, sizeof(empty));
 	return;
 #endif
