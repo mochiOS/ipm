@@ -7,6 +7,13 @@
 #define IPM_STORAGE_INTERNAL_H
 
 #include "storage.h"
+#include "ea01_gate.h"
+
+/* 個別の受付枠を確保した後、媒体全体の遮断も確認する。 */
+static inline bool ipm_storage_begin_handoff(const ipm_storage_t *storage) {
+	return ipm_ea01_begin_handoff(storage->scope) &&
+	       !__atomic_load_n(&storage->registry->changed, __ATOMIC_ACQUIRE);
+}
 
 bool ipm_storage_registered(const ipm_storage_t *storage);
 bool ipm_storage_open(const ipm_storage_t *storage);

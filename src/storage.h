@@ -80,7 +80,7 @@ typedef struct ipm_storage_extent {
 	struct ipm_storage *storage;
 	const struct ipm_directory *directory;
 	ipm_storage_backing_t backing;
-	const ipm_ea01_scope_t *receiver;
+	ipm_ea01_scope_t *receiver;
 	ipm_ea01_ref_t scope, owner, recipient, file, medium, adapter;
 	uint64_t first_block, blocks;
 	ipm_storage_authorize_fn authorize;
@@ -93,7 +93,7 @@ typedef struct ipm_storage_registry {
 	const ipm_storage_extent_t *entries;
 	size_t count;
 
-	bool changed, unknown;
+	bool changed, conflict_ready, unknown;
 	size_t conflict_slot;
 	ipm_storage_backing_t conflict;
 } ipm_storage_registry_t;
@@ -130,7 +130,7 @@ typedef struct ipm_storage {
  * 受付開始から停止後まで表を保持する。再登録、部分登録、共有範囲は認めない。 */
 bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries, size_t count);
 
-/* 登録元の観測を受付処理と直列に反映する。対応不明は NULL で通知する。 */
+/* 登録後は受付中でも対応変更を通知できる。対応不明は NULL で通知する。 */
 bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
 				 const ipm_storage_backing_t *observed);
 

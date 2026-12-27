@@ -108,7 +108,7 @@ static ipm_ea01_result_t commit_unlink(ipm_directory_t *directory, const ipm_ea0
 	    entry->reservation != target.reservation || !idle(directory, entry) ||
 	    !same_ref(entry->file, target.file) || !same_ref(entry->owner, target.owner) ||
 	    entry->length != target.length || memcmp(entry->name, target.name, target.length) ||
-	    !ipm_ea01_begin_handoff(&directory->scope))
+	    !ipm_ea01_begin_handoff(&directory->scope) || !idle(directory, entry))
 		return denied;
 
 	entry->linked = false;

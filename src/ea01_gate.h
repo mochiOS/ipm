@@ -12,6 +12,7 @@ enum {
 	IpmReceiveActive = 1,
 	IpmReceiveStopping = 2,
 	IpmReceiveSending = 4,
+	IpmReceiveInvalidated = 8,
 };
 
 /* 一つの停止先を持つ受付枠で、停止と引き渡しの先後を確定する。 */

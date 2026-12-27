@@ -4,7 +4,6 @@
  */
 
 #include "storage_internal.h"
-#include "ea01_gate.h"
 #include "directory_internal.h"
 #include "clock_page.h"
 #include "ea01_ref.h"
@@ -138,7 +137,7 @@ bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t
 bool ipm_storage_registered(const ipm_storage_t *file) {
 	if (!file || !file->scope || !file->scope->ordered_stop) return false;
 	const ipm_storage_registry_t *registry = file->registry;
-	if (!registry || registry->changed || !registry->entries || file->slot >= registry->count) return false;
+	if (!registry || __atomic_load_n(&registry->changed, __ATOMIC_ACQUIRE) || !registry->entries || file->slot >= registry->count) return false;
 
 	const ipm_storage_extent_t *entry = &registry->entries[file->slot];
 	const ipm_ea01_scope_config_t *config = &file->scope->config;
@@ -205,7 +204,7 @@ static ipm_ea01_result_t seal(ipm_storage_t *storage, const ipm_ea01_submit_t *s
 	const ipm_change_t change = {0, 1};
 	const ipm_storage_ticket_t target = binding(storage);
 	if (!permitted(storage, IpmStorageSeal, submit, &target) || storage->phase != IpmStorageReady ||
-	    !ipm_ea01_begin_handoff(storage->scope))
+	    !ipm_storage_begin_handoff(storage))
 		return denied;
 
 	return ipm_transition_commit(&resource, &change, 1, first_seal) ? success : denied;
@@ -217,7 +216,7 @@ static bool operation(ipm_cbor_span_t name, const char *expected, size_t size) {
 
 static ipm_ea01_result_t handoff(ipm_storage_t *storage, const ipm_ea01_submit_t *submit,
 				 const ipm_storage_ticket_t *ticket, size_t size) {
-	if (!ipm_ea01_begin_handoff(storage->scope)) return denied;
+	if (!ipm_storage_begin_handoff(storage)) return denied;
 
 	storage->request = *submit;
 	storage->ticket = *ticket;
@@ -383,24 +382,31 @@ bool ipm_storage_observe_backing(ipm_storage_registry_t *registry, size_t slot,
 				 const ipm_storage_backing_t *observed) {
 	if (!registry || !registry->entries || !registry->count) return false;
 	const ipm_storage_extent_t *entry = slot < registry->count ? &registry->entries[slot] : NULL;
-	if (entry && observed && same_backing(&entry->backing, observed)) return !registry->changed;
+	if (entry && observed && same_backing(&entry->backing, observed))
+		return !__atomic_load_n(&registry->changed, __ATOMIC_ACQUIRE);
 
-	/* 最初の矛盾は上書きしない。別の矛盾まで届いた場合は影響範囲を不明とする。 */
-	if (registry->changed) {
-		if (!observed || slot != registry->conflict_slot || !same_backing(&registry->conflict, observed))
-			registry->unknown = true;
+	/* 最初の観測だけが記録する。記録中に別の通知が来ても待たずに範囲不明とする。 */
+	if (__atomic_exchange_n(&registry->changed, true, __ATOMIC_ACQ_REL)) {
+		if (!__atomic_load_n(&registry->conflict_ready, __ATOMIC_ACQUIRE) ||
+		    !observed || slot != registry->conflict_slot || !same_backing(&registry->conflict, observed))
+			__atomic_store_n(&registry->unknown, true, __ATOMIC_RELEASE);
 		return false;
 	}
 
-	registry->changed = true;
 	registry->conflict_slot = slot;
 	if (observed) registry->conflict = *observed;
-	registry->unknown = !entry || !observed || !covers(observed, entry->first_block, entry->blocks) ||
-			    !same_resource(entry->backing.space, observed->space);
+	if (!entry || !observed || !covers(observed, entry->first_block, entry->blocks) ||
+	    !same_resource(entry->backing.space, observed->space))
+		__atomic_store_n(&registry->unknown, true, __ATOMIC_RELEASE);
+	__atomic_store_n(&registry->conflict_ready, true, __ATOMIC_RELEASE);
 
-	/* 同じ空間の別名も含めて受付を閉じる。登録時の割当と封印には触れない。 */
-	for (size_t i = 0; i < registry->count; ++i)
-		invalidate_extent(registry->entries[i].storage);
+	/* 使用中の記録は受付担当が隔離する。空いている場合だけこの場で引き取る。 */
+	for (size_t i = 0; i < registry->count; ++i) {
+		ipm_ea01_scope_t *scope = registry->entries[i].receiver;
+		const uint8_t flags = IpmReceiveActive | IpmReceiveInvalidated;
+		if (!__atomic_fetch_or(&scope->receiving, flags, __ATOMIC_ACQ_REL))
+			ipm_ea01_finish_receive(scope);
+	}
 	return false;
 }
 
@@ -475,7 +481,7 @@ static bool publish(ipm_storage_t *storage) {
 
 	const ipm_storage_boundary_t action = ticket->version ? IpmStoragePublish : IpmStorageBindPublish;
 	if (!permitted(storage, action, &storage->request, ticket) || storage->phase != IpmStorageRecorded ||
-	    !ipm_ea01_begin_handoff(storage->scope))
+	    !ipm_storage_begin_handoff(storage))
 		return quarantine(storage, record);
 
 	if (!ticket->version) directory_entry(storage)->bound = true;
@@ -532,6 +538,11 @@ bool ipm_storage_publish(ipm_storage_t *storage) {
 bool ipm_storage_close(void *context, ipm_ea01_ref_t file) {
 	ipm_storage_t *storage = context;
 	if (!storage || !same_ref(file, storage->file)) return false;
+	if (storage->registry && __atomic_load_n(&storage->registry->changed, __ATOMIC_ACQUIRE)) {
+		invalidate_extent(storage);
+		return true;
+	}
+
 	storage->closed = true;
 	/* 初期化の区切りでは処理中の転送がない。次の発行を待たずに隔離できる。 */
 	if (storage->phase == IpmStorageRecorded && !storage->ticket.version)

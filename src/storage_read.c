@@ -4,7 +4,6 @@
  */
 
 #include "storage_internal.h"
-#include "ea01_gate.h"
 #include "clock_page.h"
 #include "ea01_ref.h"
 
@@ -87,7 +86,7 @@ static ipm_ea01_result_t disclose(ipm_storage_t *storage, ipm_time_limit_t *limi
 	}
 
 	if (!permitted(storage, limit, IpmStorageDisclose, submit, ticket) ||
-	    !ipm_ea01_begin_handoff(storage->scope)) return denied;
+	    !ipm_storage_begin_handoff(storage)) return denied;
 	return deliver(storage, submit, ticket);
 }
 
@@ -103,7 +102,7 @@ ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit
 	ticket.serial = submit->serial;
 	storage->phase = IpmStorageReading;
 	if (!permitted(storage, limit, IpmStorageRead, submit, &ticket) ||
-	    storage->scope != scope || !ipm_ea01_begin_handoff(scope)) {
+	    storage->scope != scope || !ipm_storage_begin_handoff(storage)) {
 		if (storage->phase == IpmStorageReading) storage->phase = IpmStorageReady;
 		return denied;
 	}

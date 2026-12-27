@@ -7,6 +7,7 @@
 #include "../src/clock_page.h"
 
 #ifdef IPM_TEST_POSIX
+#include <pthread.h>
 #include <stdio.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -244,6 +245,94 @@ static void remap_stops_the_whole_space(void) {
 	Assert(!ipm_storage_observe_backing(&a.registry, 1, &moved));
 	Assert(a.registry.unknown && a.registry.conflict.base == 0);
 }
+
+#ifdef IPM_TEST_CONCURRENCY
+struct paused_write {
+	struct fixture file;
+	pthread_barrier_t pause;
+};
+
+static bool hold_write(void *context, const ipm_storage_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+	struct paused_write *transfer = context;
+	Assert(handoff(context, ticket, bytes, size));
+	pthread_barrier_wait(&transfer->pause);
+	pthread_barrier_wait(&transfer->pause);
+	return true;
+}
+
+static void *write_while_moving(void *context) {
+	struct paused_write *transfer = context;
+	Assert(submit(&transfer->file, 1, 8, false, 512, 512).phase == IpmEa01IssuedUnknown);
+	return NULL;
+}
+
+static void remap_while_writing(void) {
+	struct paused_write transfer;
+	struct fixture *file = &transfer.file, peer;
+	prepare(file, 11, 3);
+	prepare(&peer, 13, 5);
+	partition(&peer, 128, 128);
+	file->storage.handoff = hold_write;
+	ipm_storage_extent_t entries[] = {{.storage = &file->storage}, {.storage = &peer.storage}};
+	Assert(ipm_storage_register(&file->registry, entries, 2));
+
+	pthread_t writer;
+	Assert(!pthread_barrier_init(&transfer.pause, NULL, 2));
+	Assert(!pthread_create(&writer, NULL, write_while_moving, &transfer));
+	pthread_barrier_wait(&transfer.pause);
+
+	/* 別区画の観測で全体を閉じる。送出側の記録は受付を返すまで変更しない。 */
+	request_pending_stop(file);
+	Assert(!ipm_storage_observe_backing(&file->registry, 1, NULL));
+	Assert(!file->storage.closed && file->storage.phase == IpmStorageWriting);
+	check_stopped_scope(&peer, IpmEa01ControlQuarantined);
+	Assert(submit(&peer, 1, 9, true, 0, 0).phase == IpmEa01NotIssued);
+	Assert(!peer.storage.sealed);
+
+	pthread_barrier_wait(&transfer.pause);
+	Assert(!pthread_join(writer, NULL));
+	Assert(!pthread_barrier_destroy(&transfer.pause));
+	check_stopped_scope(file, IpmEa01ControlDraining);
+	Assert(submit(file, 1, 8, false, 512, 512).phase == IpmEa01IssuedUnknown);
+	Assert(file->calls == 1 && !complete(file, 512, true));
+	check_stopped_scope(file, IpmEa01ControlQuarantined);
+	Assert(file->storage.version == 1 && !ipm_storage_publish(&file->storage));
+}
+
+struct observation {
+	ipm_storage_registry_t *registry;
+	ipm_storage_backing_t map;
+	pthread_barrier_t *start;
+};
+
+static void *move_partition(void *context) {
+	struct observation *event = context;
+	pthread_barrier_wait(event->start);
+	Assert(!ipm_storage_observe_backing(event->registry, 0, &event->map));
+	return NULL;
+}
+
+static void competing_remaps(void) {
+	pthread_barrier_t start;
+	Assert(!pthread_barrier_init(&start, NULL, 2));
+	for (unsigned i = 0; i < 128; ++i) {
+		struct fixture test;
+		setup(&test);
+		struct observation a = {&test.registry, test.storage.backing, &start}, b = a;
+		a.map.base = 1;
+		b.map.base = 2;
+
+		pthread_t observer;
+		Assert(!pthread_create(&observer, NULL, move_partition, &a));
+		move_partition(&b);
+		Assert(!pthread_join(observer, NULL));
+		Assert(test.registry.changed && test.registry.conflict_ready && test.registry.unknown);
+		Assert(test.registry.conflict.base == 1 || test.registry.conflict.base == 2);
+		check_stopped_scope(&test, IpmEa01ControlQuarantined);
+	}
+	Assert(!pthread_barrier_destroy(&start));
+}
+#endif
 
 static void disconnect_during_handoff(void) {
 	struct fixture test;
@@ -750,6 +839,10 @@ int main(void) {
 	RunTest(aliases_use_canonical_blocks);
 	RunTest(unresolved_partition_is_never_published);
 	RunTest(remap_stops_the_whole_space);
+#ifdef IPM_TEST_CONCURRENCY
+	RunTest(remap_while_writing);
+	RunTest(competing_remaps);
+#endif
 	RunTest(disconnect_during_handoff);
 	RunTest(unknown_backing_blocks_publication);
 	RunTest(seal_waits_for_publication);

@@ -179,13 +179,16 @@ static void close_target(ipm_ea01_scope_t *scope, ipm_ea01_control_record_t *rec
 
 /* 停止側は使用中の記録を書き換えず、受付担当が解放前に遮断を引き取る。 */
 void ipm_ea01_finish_receive(ipm_ea01_scope_t *scope) {
-	uint8_t expected = __atomic_load_n(&scope->receiving, __ATOMIC_RELAXED) & ~IpmReceiveStopping;
-	if (__atomic_compare_exchange_n(&scope->receiving, &expected, 0, false,
-					__ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
+	uint8_t flags = __atomic_load_n(&scope->receiving, __ATOMIC_ACQUIRE);
+	ipm_ea01_control_record_t *record = scope->config.controls.records;
 
-	ipm_ea01_control_record_t *record = &scope->config.controls.records[0];
-	if (!scope->query_closed && !record->closed) close_target(scope, record);
-	__atomic_store_n(&scope->receiving, 0, __ATOMIC_RELEASE);
+	/* 通常停止の処理中にも、媒体の対応変更が一度だけ追加され得る。 */
+	do {
+		if ((flags & IpmReceiveInvalidated) ||
+		    ((flags & IpmReceiveStopping) && !scope->query_closed && !record->closed))
+			close_target(scope, record);
+	} while (!__atomic_compare_exchange_n(&scope->receiving, &flags, 0, false,
+					      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
 }
 
 /* 遅延した完了も受付枠で直列化する。遮断後でも発行済みの事実を記録する。 */
