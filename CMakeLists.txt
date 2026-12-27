@@ -103,17 +103,22 @@ if (IPM_EAC)
         target_compile_definitions(ipm_boot_registry_test PRIVATE IPM_TEST_CONCURRENCY)
     endif ()
 
-    foreach (fixture IN ITEMS boot_query boot_resource boot_effect boot_relation_limit boot_enum boot_repair boot_lifetime boot_seal boot_delegate boot_stop boot_pair)
+    function(add_boot_fixture fixture idl)
         set(module "${CMAKE_CURRENT_BINARY_DIR}/${fixture}.eam")
         add_custom_command(OUTPUT "${module}"
                 COMMAND "${CMAKE_COMMAND}" -E rm -f "${module}"
                 COMMAND "${IPM_EAC}" compile --module ::ipm --version 1.0.0
-                        --idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/${fixture}.idl"
+                        --idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/${idl}.idl"
                         --source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${fixture}.c" --output "${module}"
-                DEPENDS tests/${fixture}.idl tests/${fixture}.c "${IPM_EAC}"
+                DEPENDS tests/${idl}.idl tests/${fixture}.c "${IPM_EAC}"
                 VERBATIM)
         target_sources(ipm_boot_registry_test PRIVATE "${module}")
+    endfunction()
+
+    foreach (fixture IN ITEMS boot_query boot_resource boot_effect boot_relation_limit boot_enum boot_repair boot_lifetime boot_seal boot_delegate boot_stop boot_pair)
+        add_boot_fixture("${fixture}" "${fixture}")
     endforeach ()
+    add_boot_fixture(boot_budget_limit boot_budget)
 
     add_custom_command(OUTPUT boot_maintain.eam
             COMMAND "${CMAKE_COMMAND}" -E rm -f boot_maintain.eam
@@ -124,7 +129,7 @@ if (IPM_EAC)
             DEPENDS boot_seal.eam tests/boot_maintain.idl tests/boot_maintain.c "${IPM_EAC}"
             VERBATIM)
     target_sources(ipm_boot_registry_test PRIVATE boot_maintain.eam)
-    add_test(NAME boot_registry_test COMMAND ipm_boot_registry_test boot_query.eam boot_resource.eam boot_effect.eam boot_relation_limit.eam boot_enum.eam boot_repair.eam boot_lifetime.eam boot_seal.eam boot_maintain.eam boot_delegate.eam boot_stop.eam boot_pair.eam)
+    add_test(NAME boot_registry_test COMMAND ipm_boot_registry_test boot_query.eam boot_resource.eam boot_effect.eam boot_relation_limit.eam boot_enum.eam boot_repair.eam boot_lifetime.eam boot_seal.eam boot_maintain.eam boot_delegate.eam boot_stop.eam boot_pair.eam boot_budget_limit.eam)
 endif ()
 
 if (UNIX)

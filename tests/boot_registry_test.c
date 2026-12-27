@@ -3039,8 +3039,29 @@ static void stop_during_scan(void) {
 }
 #endif
 
+/* 同じ規則を起動時と候補の再検査で実行し、命令数の上限を区別する。 */
+static void initial_rule_limit(void) {
+	const ipm_fact_t facts[] = {
+		{.ref = {1, 1}, .kind = IpmCapability, .state = 1},
+		{.ref = {2, 1}, .kind = IpmCapability, .state = 1}};
+	ipm_certificates_t before = {0};
+	Assert(ipm_certify(&before, facts, 2, active));
+	Assert(ipm_check_boot_modules(image, size, &before, &rules) == IpmBootOk);
+	Assert(rules.count == 1);
+
+	ipm_certificates_t exhausted = before;
+	exhausted.facts[1].exhausted = true;
+	Assert(ipm_boot_recheck(&rules, &exhausted) == IpmPolicyLimit);
+	Assert(ipm_check_boot_modules(image, size, &exhausted, &rules) == IpmBootLimit);
+	Assert(!rules.count && !rules.code.count && !rules.initial.count);
+
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootInitialState);
+	Assert(!rules.count && !rules.code.count && !rules.initial.count);
+	Assert(ipm_check_boot_modules(image, size, &before, &rules) == IpmBootOk);
+}
+
 int main(int argc, char **argv) {
-	if (argc != 13 || !load(argv[1])) return 1;
+	if (argc != 14 || !load(argv[1])) return 1;
 	RunTest(registration);
 	RunTest(query_candidate);
 	RunTest(malformed_constraints);
@@ -3126,5 +3147,7 @@ int main(int argc, char **argv) {
 #endif
 	if (!load(argv[12])) return 1;
 	RunTest(composed_pair);
+	if (!load(argv[13])) return 1;
+	RunTest(initial_rule_limit);
 	return ipm_test_end();
 }

@@ -135,7 +135,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T29–T30 | EAM、署名と信頼 | 部分（modules、modules-import、modules-reject、modules-replaced、modules-invalid-signature）。VM で別の鍵による一式の差し替えを拒否。複数モジュールの改変・欠落・余剰をホストと KVM で確認。固定メモリと別名について、正しく署名された外部の型定義を拒否。その他の提供元と権限は未確認 |
 | T31 | CBOR | 部分。非最短表現・長さ過大・末尾余剰・型違いを EA01 の6種で拒否し、受付・停止・委任の状態を維持。IPM の EAP1 応答処理は8種の要求で不正な応答を拒否し、通番と出力を維持。mBoot の8種の要求で正しい同番号の再送だけを1回受理。任意値9か所で深さ32と33の境界を確認。全応答経路の組合せは未確認 |
 | T32 | 命令と制御フロー | 部分（boot_policy_test）。未知命令、分岐先、型の不一致、未初期化の読み取りを拒否 |
-| T33 | 実行上限 | boot_policy_test で無限ループの燃料切れ、相互再帰・未使用関数の循環の拒否、深さ32と33の境界を確認。boot_registry_test で集合走査中の停止と隔離、modules-budget-limit で上限到達後の停止、modules-budget-stop で評価中に待機していた停止要求の処理を確認 |
+| T33 | 実行上限 | boot_policy_test で無限ループの燃料切れ、相互再帰・未使用関数の循環の拒否、深さ32と33の境界を確認。boot_registry_test で初期規則の燃料切れと集合走査中の停止・隔離、modules-initial-limit で起動停止、modules-budget-limit で上限到達後の停止、modules-budget-stop で評価中に待機していた停止要求の処理を確認 |
 | T34–T35 | 参照、権限、HOST の失敗 | 部分（boot_policy_test、modules-state、modules-state-range、modules-budget-fault）。異なる型の参照、整数からの参照偽造、未登録型、変更命令、範囲外取得を拒否 |
 | T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
@@ -2834,6 +2834,16 @@ modules-budget-fault は同じ候補で列挙範囲外を参照する。規則�
 明示的な拒否とは区別して評価エラーを記録する。再送では評価エラーを返すが、状態照会では拒否と区別できない。
 modules-budget-limit は最終使用時だけループを実行し、命令数の上限で発行を止める。
 これは限定されたメモリ共有の試験であり、一般の要求に対する受理確定の証明は含まない。
+
+EA-T33 の initial_rule_limit は、同じ boot_budget_limit の規則に対し、初期登録と
+候補の再検査で命令数の上限に達する状態を与える。初期登録では IpmBootLimit、
+再検査では IpmPolicyLimit となる。必要な参照がない初期状態は IpmBootInitialState とし、
+いずれの起動失敗でも規則数・命令数・初期状態の件数を 0 に戻す。正常な状態で再登録できる。
+
+KVM の modules-initial-limit は、一つ目の不変条件が通り、二つ目が命令数の上限に達する
+モジュールを開発用の一時鍵で署名する。mBoot の署名確認後、IPM の停止理由 47 と
+保護対象の実行停止を確認する。IPM の準備完了、メモリの発行、System とアプリの実行は
+認めない。外部の停止理由は通常の初期登録失敗と共通で、内部の分類はホスト試験で確認する。
 
 EA-T33 の Linux ホスト試験では、eac で生成した boot_stop を登録し、作成候補を持つ
 遷移の 2 回目の集合走査で別スレッドから入口の閉鎖または隔離を要求する。

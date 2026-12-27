@@ -925,8 +925,9 @@ static ipm_boot_result_t stage_boot_modules(const uint8_t *image, size_t size,
 
 	if (!ipm_boot_graph(initial, rules)) return IpmBootInitialState;
 	for (size_t i = 0; i < registry.rules; i++) {
-		if (evaluate_rule(rules, i, initial, resources) != IpmPolicyPass)
-			return IpmBootInitialState;
+		const ipm_policy_result_t verdict = evaluate_rule(rules, i, initial, resources);
+		if (verdict == IpmPolicyLimit) return IpmBootLimit;
+		if (verdict != IpmPolicyPass) return IpmBootInitialState;
 	}
 	/* 全モジュールの検査と初期状態の評価が成功した後でのみ、不変条件と照会を公開する。 */
 	rules->initial = *initial;
