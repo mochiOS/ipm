@@ -43,7 +43,10 @@ ea_policy_result_t ea_ipm_Ops_duo_transition(
 
 ea_policy_result_t ea_ipm_Ops_set_authorize(const ea_context_t *ctx, const ea_ipm_Request_t *request)
 {
-	return Pass;
+	ea_ipm_LogicalRef_t ref;
+	if (ea_ipm_Logical_ref_at(ea_context_before(ctx), request->index, &ref) != Ok)
+		return Error;
+	return ea_authority_check(ctx, ea_ipm_Logical_ref_erase(ref), 2u);
 }
 
 ea_policy_result_t ea_ipm_Ops_set_transition(

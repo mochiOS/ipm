@@ -490,7 +490,7 @@ static void logical_effects(void) {
 	Assert(change(&store, set, 32, 0, 16) == IpmPolicyReject);
 	Assert(change(&store, set, 32, 0, 13) != IpmPolicyPass);
 	Assert(store.current.rule == initial.rule);
-	Assert(change(&store, set, 32, 1, 5) != IpmPolicyPass);
+	Assert(change(&store, set, 32, 1, 5) == IpmPolicyReject);
 	Assert(change(&store, del, 32, 0, 0) == IpmPolicyReject);
 	Assert(store.version == 2 && store.current.count == 3 && !store.retired);
 	Assert(store.current.facts[1].state == 7 && store.current.facts[2].state == 8);

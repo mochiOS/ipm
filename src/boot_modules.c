@@ -899,7 +899,7 @@ static bool compatible_instances(const ipm_certificates_t *before, const ipm_cer
 static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 					    const ipm_certificates_t *before,
 					    const ipm_certificates_t *candidate,
-					   const ipm_ea01_submit_t *request) {
+					    const ipm_observation_t *context) {
 	if (!rules || !ipm_projection_ordered(before) || !candidate || !candidate->rule ||
 	    candidate->count > IpmInvariantCapacity ||
 	    rules->resource_count > MaxBootRules) return IpmPolicyInvalid;
@@ -909,7 +909,9 @@ static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 	if ((rules->relations || rules->automatic) && !ipm_boot_graph(candidate, rules)) return IpmPolicyReject;
 
 	ipm_observation_t view = {
-		.before = before, .candidate = candidate, .remaining = InitialFuel, .request = request};
+		.before = before, .candidate = candidate, .remaining = InitialFuel,
+		.request = context ? context->request : NULL,
+		.logical_writes = context ? context->logical_writes : 0};
 	for (size_t i = 0; i < rules->resource_count; i++) {
 		if (!rules->constraints[i]) return IpmPolicyInvalid;
 		const ipm_policy_result_t result = ipm_boot_call(rules->constraints[i], &view, NULL, NULL);
@@ -927,8 +929,8 @@ ipm_policy_result_t ipm_boot_check_candidate(const ipm_boot_rules_t *rules,
 ipm_policy_result_t ipm_boot_check_request(const ipm_boot_rules_t *rules,
 					   const ipm_certificates_t *before,
 					   const ipm_certificates_t *candidate,
-					   const ipm_ea01_submit_t *request) {
-	const ipm_policy_result_t result = check_transition(rules, before, candidate, request);
+					   const ipm_observation_t *context) {
+	const ipm_policy_result_t result = check_transition(rules, before, candidate, context);
 	return result == IpmPolicyPass ? recheck_ordered(rules, candidate) : result;
 }
 

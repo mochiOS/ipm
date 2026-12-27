@@ -405,6 +405,61 @@ static void test_typed_host_failures(void) {
 	Assert(ipm_boot_evaluate(pool.instructions, 20, &view) == IpmPolicyError);
 }
 
+static void test_target_authority(void) {
+	/* 候補側から選んだ対象も権限の基準は変更前の状態。 */
+	uint8_t bytes[] = {
+		0x81, 2, 0x81, 16, 7, 0x8b,
+		Load(0), Load(0), 0x83, 0x18, 0x34, 4, 0x80,
+		Const(12, 0), HostRead(11, 15), Store(1), DropValue,
+		Load(1), Const(12, 2), HostRead(5, 15), Return,
+	};
+	ipm_boot_types_t types = exposed_types;
+	types.kind[15] = IpmLogical;
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_function_t function;
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	if (!ipm_boot_declare(&reader, &function) ||
+	    !ipm_boot_verify_typed(&function, 1, &pool, &types)) {
+		Assert(false);
+		return;
+	}
+	Assert(function.reads == (1u << IpmLogical) && !function.writes);
+
+	const ipm_ea01_submit_t request = {.serial = 7, .principal = {1, 1}, .authority = {23, 1}};
+	const ipm_certificates_t before = {.count = 1, .facts = {{.ref = {95, 1}, .kind = IpmLogical}}};
+	ipm_certificates_t candidate = before;
+	ipm_observation_t view = {
+		.request = &request, .before = &before, .candidate = &candidate, .remaining = 100,
+		.logical_writes = logical_bit(32)};
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyReject);
+	Assert(!view.fault && view.reads == 1);
+	view.logical_writes = logical_bit(95);
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyPass);
+	Assert(view.logical_writes == logical_bit(95));
+
+	candidate.facts[0].ref.generation++;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault == IpmLookupInvalid);
+	candidate = before;
+
+	/* 未定義の権限を含む要求は一部だけ許可しない。 */
+	const uint8_t tail[] = {HostRead(5, 15), Return};
+	bytes[sizeof(bytes) - sizeof(tail) - 1] = 6;
+	reader.offset = 0;
+	pool.count = 0;
+	if (!ipm_boot_declare(&reader, &function) ||
+	    !ipm_boot_verify_typed(&function, 1, &pool, &types)) {
+		Assert(false);
+		return;
+	}
+	ipm_observation_t mixed = {
+		.request = &request, .before = &before, .candidate = &candidate, .remaining = 100,
+		.logical_writes = logical_bit(95)};
+	Assert(ipm_boot_call(function.entry, &mixed, NULL, NULL) == IpmPolicyReject);
+	Assert(!mixed.fault);
+}
+
 static void test_subject_context(void) {
 	const uint8_t bytes[] = {
 		0x81, 2, 0x80, 8, 0x89,
@@ -580,6 +635,7 @@ static void test_distinct_enums(void) {
 }
 
 int main(void) {
+	RunTest(test_target_authority);
 	RunTest(test_subject_context);
 	RunTest(test_reference_conversion);
 	RunTest(test_request_core_types);

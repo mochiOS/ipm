@@ -186,7 +186,7 @@ bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t 
 ipm_policy_result_t ipm_boot_check_request(const ipm_boot_rules_t *rules,
 					   const ipm_certificates_t *before,
 					   const ipm_certificates_t *candidate,
-					   const ipm_ea01_submit_t *request);
+					   const ipm_observation_t *context);
 ipm_policy_result_t ipm_boot_check_candidate(const ipm_boot_rules_t *rules,
 					     const ipm_certificates_t *before,
 					     const ipm_certificates_t *candidate);

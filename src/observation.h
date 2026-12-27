@@ -19,6 +19,8 @@ struct ipm_observation {
 	/* 最初の失敗だけを残す。別のビューでの判定でも取り消さない。 */
 	ipm_lookup_status_t fault;
 	const ipm_ea01_submit_t *request;
+	/* 受理した操作に対し、失効済みの対象を除いた論理書き込み範囲。 */
+	uint64_t logical_writes;
 };
 
 static inline ipm_lookup_status_t ipm_observation_fail(ipm_observation_t *view, ipm_lookup_status_t reason) {

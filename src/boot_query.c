@@ -135,7 +135,7 @@ static ipm_policy_result_t evaluate(const ipm_boot_rules_t *rules, const ipm_cer
 
 	/* 認可と全操作制約を毎回同じ状態で検査し、初回だけ本体も同じ燃料で実行する。 */
 	ipm_observation_t view = {.candidate = state, .remaining = InitialFuel, .request = request};
-	ipm_policy_result_t result = ipm_boot_check_request(rules, state, state, request);
+	ipm_policy_result_t result = ipm_boot_check_request(rules, state, state, &view);
 	if (result != IpmPolicyPass) return result;
 	result = ipm_boot_call(query->authorize, &view, &args, NULL);
 	if (result != IpmPolicyPass) return result;

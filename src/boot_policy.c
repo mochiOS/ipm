@@ -16,7 +16,7 @@ enum {
 	Jump = 0x30, JumpFalse, Call, Return, Host = 0x34
 };
 
-enum { Subject = 1, Mode, Before, After, RequestKey = 6, RefCheck, RefErase, Count = 10, At, Exists, Read };
+enum { Subject = 1, Mode, Before, After, Authority, RequestKey, RefCheck, RefErase, Count = 10, At, Exists, Read };
 
 enum { MaxCode = 256, MaxSlots = 256, MaxStack = 256, FrameWords = 512 };
 
@@ -291,7 +291,7 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 	const bool mutation = ins->arg >= BootCreate && ins->arg <= BootEdgeUpdate;
 	const bool conversion = ins->arg == RefCheck || ins->arg == RefErase;
 	if (conversion && !program->order.extended) return false;
-	if ((!mutation && !conversion && (ins->arg < Count || ins->arg > BootEdgeAt)) || count != 1 ||
+	if ((!mutation && !conversion && ins->arg != Authority && (ins->arg < Count || ins->arg > BootEdgeAt)) || count != 1 ||
 	    !read_type(reader, program->order, &type) || !object(program->types, type)) return false;
 
 	ins->source = program->types->kind[type];
@@ -571,6 +571,9 @@ static bool transfer(struct state *state, ipm_instruction_t *ins, const struct p
 		if (ipm_edge_kind(ins->source))
 			return edge_signature(state, ins, program->types);
 		const uint8_t reference = (uint8_t)ins->arity;
+		if (arg == Authority)
+			return pop(state, U64) && pop(state, reference) &&
+			       pop(state, Context) && push(state, PolicyResult);
 		if (arg == RefErase) return pop(state, reference) && push(state, BootObjectRef);
 		if (arg == RefCheck)
 			return pop(state, BootObjectRef) && pop(state, View) &&
@@ -765,6 +768,28 @@ static bool host_change(const ipm_instruction_t *ins, ipm_observation_t *view, u
 	return true;
 }
 
+/* 権限の照会は発行枠を消費しない。候補側で作成した対象には権限を推定しない。 */
+static bool host_authority(const ipm_instruction_t *ins, ipm_observation_t *view,
+			   uint64_t *stack, size_t *depth) {
+	enum { LogicalWrite = 1u << 1 };
+	const uint64_t rights = stack[--*depth];
+	const ipm_fact_t *source = ipm_boot_source(view, stack[--*depth]);
+	if (!view->request || !source || source->kind != ins->source) return false;
+
+	ipm_observation_t current = *view;
+	if (view->before) current.candidate = view->before;
+	const ipm_fact_t *fact = ipm_observe(&current, source->ref);
+	view->remaining = current.remaining;
+	view->reads = current.reads;
+	view->fault = current.fault;
+	if (!fact || fact->kind != ins->source) return false;
+
+	const bool allowed = fact->kind == IpmLogical && fact->ref.generation == 1 &&
+	                     rights == LogicalWrite && (view->logical_writes & logical_bit(fact->ref.id));
+	stack[*depth - 1] = allowed ? IpmPolicyPass : IpmPolicyReject;
+	return true;
+}
+
 static bool host_read(const ipm_instruction_t *ins, ipm_observation_t *view,
 		      uint64_t *stack, size_t *depth) {
 	const uint64_t generation = ins->arg == RefCheck ? stack[--*depth] : 0;
@@ -897,6 +922,10 @@ static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observatio
 			copy_words(stack + depth - ins->operand.value + ins->target, stack + depth, ins->arity);
 			break;
 		case Host:
+			if (arg == Authority) {
+				if (!host_authority(ins, view, stack, &depth)) return observation_error(view);
+				break;
+			}
 			if (arg == RefErase) {
 				const ipm_fact_t *source = ipm_boot_source(view, stack[depth - 1]);
 				if (!source || source->kind != ins->source) return IpmPolicyError;

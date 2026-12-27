@@ -255,7 +255,8 @@ static ipm_policy_result_t evaluate_change(const ipm_boot_rules_t *rules, const 
 	ipm_boot_value_t args = {0};
 	if (!ipm_boot_arguments(rules, operation, request, &args)) return IpmPolicyInvalid;
 	ipm_observation_t view = {
-		.candidate = &before->current, .remaining = InitialFuel, .request = request};
+		.candidate = &before->current, .remaining = InitialFuel, .request = request,
+		.logical_writes = operation->writes & (1u << IpmLogical) ? targets : 0};
 	ipm_policy_result_t result = ipm_boot_call(operation->authorize, &view, &args, NULL);
 	if (result != IpmPolicyPass) return result;
 
@@ -276,7 +277,7 @@ static ipm_policy_result_t evaluate_change(const ipm_boot_rules_t *rules, const 
 	if (result != IpmPolicyPass) return result;
 	if (repair && change.removed) return IpmPolicyReject;
 	result = repair ? ipm_boot_check_repair(rules, &before->current, &candidate->state)
-			: ipm_boot_check_request(rules, &before->current, &candidate->state, request);
+			: ipm_boot_check_request(rules, &before->current, &candidate->state, &view);
 	if (result != IpmPolicyPass) return result;
 
 	view.change = NULL;
