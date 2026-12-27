@@ -1,0 +1,20 @@
+#include <effect.idl>
+
+module ipm {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct MemoryRegion { uint64 state; };
+
+    @ea::reference("::ipm::MemoryRegion")
+    struct MemoryRegionRef { ea::ObjectRef value; };
+
+    interface Rules {
+        @ea::resource_constraint("::ipm::MemoryRegion")
+        @ea::reads("::ipm::MemoryRegion")
+        ea::PolicyResult mapping();
+
+        @ea::invariant
+        @ea::reads("::ipm::MemoryRegion")
+        ea::PolicyResult registered();
+    };
+};

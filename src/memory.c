@@ -196,14 +196,17 @@ static bool project_charge(ipm_certificates_t *candidate, const ipm_memory_objec
 }
 
 static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
-					 ipm_memory_object_t *const *charges, size_t count, bool resume) {
+					 const ipm_ea01_submit_t *submit, const ipm_memory_mapping_t *mapping,
+					 ipm_memory_object_t *const *charges, bool resume) {
 	ipm_certificates_t candidate = policy->registry;
-	for (size_t i = 0; i < count; i++) {
+	for (size_t i = 0; i < mapping->count; i++) {
 		if (!project_charge(&candidate, charges[i])) return IpmEa01ReasonEvaluationError;
 	}
+
+	const ipm_observation_t context = {.request = submit, .mapping = mapping};
 	const ipm_policy_result_t result = resume
-		? ipm_boot_check_resume(policy->rules, &policy->registry, &candidate)
-		: ipm_boot_check_candidate(policy->rules, &policy->registry, &candidate);
+		? ipm_boot_check_reissue(policy->rules, &policy->registry, &candidate, &context)
+		: ipm_boot_check_request(policy->rules, &policy->registry, &candidate, &context);
 	switch (result) {
 	case IpmPolicyPass: return IpmEa01ReasonNone;
 	case IpmPolicyReject: return IpmEa01ReasonDenied;
@@ -230,7 +233,7 @@ bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mappin
 		!requires_timed_cpu(policy, charges, current.count) &&
 		current.count == previous->count && previous->extent.length == current.extent.length &&
 		covers(previous->extent, current.extent) &&
-		(!policy->rules || check_candidate(policy, charges, current.count, true) == IpmEa01ReasonNone);
+		(!policy->rules || check_candidate(policy, &request, &current, charges, true) == IpmEa01ReasonNone);
 	ipm_invalidate(&policy->registry);
 	if (!permitted) return false;
 
@@ -306,7 +309,7 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 		changes[budget.count++] = (ipm_change_t){*remaining, *remaining - 1};
 	}
 	if (policy->rules) {
-		const ipm_ea01_reason_t reason = check_candidate(policy, charges, mapping->count,
+		const ipm_ea01_reason_t reason = check_candidate(policy, submit, mapping, charges,
 							       policy->permit && policy->permit->epoch > 1);
 		if (reason != IpmEa01ReasonNone) return refuse(reason);
 	}

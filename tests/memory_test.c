@@ -741,6 +741,62 @@ static bool check_budget_rule(ipm_boot_rules_t *rules, struct fixture *test, uin
 	return ipm_boot_evaluate(function.entry, 1000, &rules->initial) == IpmPolicyPass;
 }
 
+/* 変更前の先頭の領域を取得し、指定した権限の照会結果をそのまま返す。 */
+static bool mapping_rule(ipm_boot_rules_t *rules, struct fixture *test, uint8_t rights) {
+	const uint8_t bytes[] = {
+		0x81, 2, 0x81, 16, 7, 0x8b,
+		0x82, 2, 0, 0x82, 2, 0, 0x83, 0x18, 0x34, 3, 0x80,
+		0x83, 1, 12, 0, 0x83, 0x18, 0x34, 11, 0x81, 15,
+		0x82, 3, 1, 0x81, 7, 0x82, 2, 1, 0x83, 1, 12, rights,
+		0x83, 0x18, 0x34, 5, 0x81, 15, 0x81, 0x18, 0x33,
+	};
+	const ipm_boot_types_t types = {
+		.kind = {[15] = IpmMemoryRegion}, .reference = {[15] = 16},
+		.is_reference = {[16] = true},
+	};
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_function_t function;
+	if (!check_budget_rule(rules, test, IpmPolicyPass) || !ipm_boot_declare(&reader, &function) ||
+	    ipm_cbor_finish(&reader) != IpmCborOk ||
+	    !ipm_boot_verify_typed(&function, 1, &rules->code, &types)) return false;
+
+	rules->constraints[0] = function.entry;
+	rules->resource_count = 1;
+	return true;
+}
+
+static void mapping_authority_charges_only_on_issue(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_boot_rules_t rules = {0};
+	ipm_memory_capability_t *child = &test.objects[5].value.capability;
+	ipm_memory_capability_t *parent = &test.objects[4].value.capability;
+	child->limited = true;
+	child->remaining = parent->remaining = 2;
+	test.expected_remaining = 1;
+
+	Assert(mapping_rule(&rules, &test, IpmMemoryRead));
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(test.issued == 1 && child->remaining == 1 && parent->remaining == 1);
+}
+
+static void mapping_authority_rejects_extra_rights(void) {
+	const uint8_t denied[] = {0, IpmMemoryWrite, IpmMemoryRead | IpmMemoryExecute};
+	for (size_t i = 0; i < sizeof(denied); i++) {
+		struct fixture test;
+		setup(&test);
+		ipm_boot_rules_t rules = {0};
+		ipm_memory_capability_t *child = &test.objects[5].value.capability;
+		child->limited = true;
+		child->remaining = 1;
+
+		Assert(mapping_rule(&rules, &test, denied[i]));
+		Assert(ipm_memory_issue(&test.policy, &request).reason == IpmEa01ReasonDenied);
+		Assert(!test.issued && child->remaining == 1 && test.objects[4].value.capability.remaining == 1);
+	}
+}
+
 static void candidate_failure_preserves_both_budgets(void) {
 	const ipm_ea01_reason_t reasons[] = {
 		IpmEa01ReasonDenied, IpmEa01ReasonEvaluationError, IpmEa01ReasonEvaluationLimit};
@@ -1226,6 +1282,8 @@ int main(void) {
 	RunTest(recovery_rejects_restored_grants);
 	RunTest(failed_registry_closes_the_fixed_gate);
 	RunTest(invalid_authority_does_not_stop_the_gate);
+	RunTest(mapping_authority_charges_only_on_issue);
+	RunTest(mapping_authority_rejects_extra_rights);
 	RunTest(candidate_failure_preserves_both_budgets);
 	RunTest(permits_exhausting_only_the_parent);
 	RunTest(fixed_registry_preserves_constraints);

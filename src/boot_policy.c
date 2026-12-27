@@ -5,6 +5,7 @@
 
 #include "boot_policy.h"
 #include "ea01_ref.h"
+#include "memory.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -768,6 +769,14 @@ static bool host_change(const ipm_instruction_t *ins, ipm_observation_t *view, u
 	return true;
 }
 
+/* 許可は今回の割り当て範囲に限る。親が持つ追加の権限は含めない。 */
+static bool mapping_authority(const ipm_observation_t *view, const ipm_fact_t *fact, uint64_t rights) {
+	const ipm_memory_mapping_t *mapping = view->mapping;
+	return fact->kind == IpmMemoryRegion && fact->state == IpmActive &&
+	       same_ref(fact->ref, mapping->region) && same_ref(view->request->principal, mapping->principal) &&
+	       mapping->count && rights && (rights & (IpmMemoryMap | mapping->rights)) == rights;
+}
+
 /* 権限の照会は発行枠を消費しない。候補側で作成した対象には権限を推定しない。 */
 static bool host_authority(const ipm_instruction_t *ins, ipm_observation_t *view,
 			   uint64_t *stack, size_t *depth) {
@@ -784,8 +793,10 @@ static bool host_authority(const ipm_instruction_t *ins, ipm_observation_t *view
 	view->fault = current.fault;
 	if (!fact || fact->kind != ins->source) return false;
 
-	const bool allowed = fact->kind == IpmLogical && fact->ref.generation == 1 &&
-	                     rights == LogicalWrite && (view->logical_writes & logical_bit(fact->ref.id));
+	const bool allowed = view->mapping
+		? mapping_authority(view, fact, rights)
+		: fact->kind == IpmLogical && fact->ref.generation == 1 &&
+		  rights == LogicalWrite && (view->logical_writes & logical_bit(fact->ref.id));
 	stack[*depth - 1] = allowed ? IpmPolicyPass : IpmPolicyReject;
 	return true;
 }

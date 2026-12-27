@@ -195,6 +195,10 @@ ipm_policy_result_t ipm_boot_check_repair(const ipm_boot_rules_t *rules,
 					  const ipm_certificates_t *candidate);
 ipm_policy_result_t ipm_boot_rebuild_repaired(const ipm_boot_rules_t *rules,
 					      const ipm_certificates_t *state, ipm_certificates_t *out);
+ipm_policy_result_t ipm_boot_check_reissue(const ipm_boot_rules_t *rules,
+					   const ipm_certificates_t *before,
+					   const ipm_certificates_t *candidate,
+					   const ipm_observation_t *context);
 ipm_policy_result_t ipm_boot_check_resume(const ipm_boot_rules_t *rules,
 					  const ipm_certificates_t *before,
 					  const ipm_certificates_t *candidate);
