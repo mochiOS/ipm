@@ -70,6 +70,12 @@ static uint64_t resolve_endpoint(ipm_observation_t *selected, ipm_ea01_ref_t ref
 	return (uint64_t)(item - selected->candidate->facts) + 1;
 }
 
+/* 絞り込みで同じビューの型・識別子・世代を照合した端点は再探索しない。 */
+static uint64_t matched_endpoint(ipm_observation_t *view, ipm_ea01_ref_t ref, uint8_t kind, uint64_t known) {
+	if (!known) return resolve_endpoint(view, ref, kind);
+	return ipm_charge_scan(view) == IpmLookupOk ? known : 0;
+}
+
 static bool read_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
 	const uint8_t action = ins->arg, kind = ins->source;
 	const ipm_edge_types_t pair = ins->operand.endpoints;
@@ -84,8 +90,10 @@ static bool read_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uin
 	selected.candidate = state;
 	const ipm_fact_t *left = ipm_boot_source(view, source);
 	const ipm_fact_t *right = ipm_boot_source(view, target);
-	if (source && (!left || !resolve_endpoint(&selected, left->ref, pair.source))) goto fail;
-	if (target && (!right || !resolve_endpoint(&selected, right->ref, pair.target))) goto fail;
+	const uint64_t a = left ? resolve_endpoint(&selected, left->ref, pair.source) : 0;
+	if (source && !a) goto fail;
+	const uint64_t b = right ? resolve_endpoint(&selected, right->ref, pair.target) : 0;
+	if (target && !b) goto fail;
 
 	uint64_t count = 0;
 	const ipm_fact_t *match = NULL;
@@ -93,10 +101,13 @@ static bool read_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uin
 		const ipm_fact_t *edge = &state->facts[i];
 		if (edge->kind != kind || (left && !same_ref(left->ref, edge->links[0])) ||
 		    (right && !same_ref(right->ref, edge->links[1]))) continue;
-		if (count++ == position) match = edge;
+		count++;
+		if (action != BootEdgeAt || count - 1 != position) continue;
+		match = edge;
+		break;
 	}
 
-	/* 一致しない辺も走査済み。空集合と範囲外でも依存と課金を残す。 */
+	/* 列挙位置は集合全体に依存する。途中で見つかっても全件分の依存を残す。 */
 	selected.reads |= (UINT32_C(1) << state->count) - 1;
 	if (action == BootEdgeAt && !match) {
 		ipm_observation_fail(&selected, IpmLookupOutOfRange);
@@ -107,16 +118,16 @@ static bool read_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uin
 		stack[*depth - 1] = IpmLookupOk;
 		stack[(*depth)++] = count;
 	} else {
-		const uint64_t a = resolve_endpoint(&selected, match->links[0], pair.source);
-		if (!a) goto fail;
-		const uint64_t b = resolve_endpoint(&selected, match->links[1], pair.target);
-		if (!b) goto fail;
+		const uint64_t from = matched_endpoint(&selected, match->links[0], pair.source, a);
+		if (!from) goto fail;
+		const uint64_t to = matched_endpoint(&selected, match->links[1], pair.target, b);
+		if (!to) goto fail;
 
 		stack[*depth - 1] = IpmLookupOk;
 		const uint64_t base = prior * IpmInvariantCapacity;
 		stack[(*depth)++] = base + (uint64_t)(match - state->facts) + 1;
-		stack[(*depth)++] = base + a;
-		stack[(*depth)++] = base + b;
+		stack[(*depth)++] = base + from;
+		stack[(*depth)++] = base + to;
 		stack[(*depth)++] = match->state;
 	}
 
@@ -134,14 +145,15 @@ fail:
 bool ipm_boot_edge(const ipm_instruction_t *ins, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
 	if (view->fault) return false;
 
-	/* 絞り込み結果の有無にかかわらず、全件走査の上限を先に差し引く。 */
-	const uint32_t limit = 1 + 5 * IpmInvariantCapacity;
+	/* 変更は既存の重複検査費。列挙は要素、型、両端の識別子と世代、位置の7単位。 */
+	const bool mutation = ins->arg >= BootLink;
+	const uint32_t limit = 1 + (mutation ? 5u : 7u) * IpmInvariantCapacity;
 	if (view->remaining < limit) {
 		ipm_observation_fail(view, IpmLookupLimitExceeded);
 		return false;
 	}
 	view->remaining -= limit;
-	if (ins->arg >= BootLink) return change_edge(ins, view, stack, depth);
+	if (mutation) return change_edge(ins, view, stack, depth);
 	return read_edge(ins, view, stack, depth);
 }
 

@@ -33,6 +33,9 @@ static inline ipm_lookup_status_t ipm_observation_fail(ipm_observation_t *view, 
 	return view->fault;
 }
 
+/* 照合済みの位置を再利用する場合も、通常の探索と同じ燃料を消費する。 */
+ipm_lookup_status_t ipm_charge_scan(ipm_observation_t *view);
+
 /* 依存ビットの前提となる識別子の昇順と参照の有効性を確認する。 */
 bool ipm_projection_ordered(const ipm_certificates_t *state);
 

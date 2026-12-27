@@ -17,7 +17,7 @@ static const ipm_fact_t *observe_at(ipm_observation_t *view, size_t index) {
 
 /* 参照照合は要素と識別子・世代、列挙は要素と型・位置の比較を課金する。
  * 索引や途中終了の有無によらず、同じ集合を走査したときの上限を使う。 */
-static ipm_lookup_status_t charge_scan(ipm_observation_t *view) {
+ipm_lookup_status_t ipm_charge_scan(ipm_observation_t *view) {
 	if (view->fault) return view->fault;
 	if (!view->candidate || view->candidate->count > IpmInvariantCapacity)
 		return ipm_observation_fail(view, IpmLookupInvalid);
@@ -33,7 +33,7 @@ const ipm_fact_t *ipm_observe(ipm_observation_t *view, ipm_ea01_ref_t ref) {
 		ipm_observation_fail(view, IpmLookupInvalid);
 		return NULL;
 	}
-	if (charge_scan(view) != IpmLookupOk) return NULL;
+	if (ipm_charge_scan(view) != IpmLookupOk) return NULL;
 	for (size_t i = 0; i < view->candidate->count; i++) {
 		if (same_ref(view->candidate->facts[i].ref, ref)) return observe_at(view, i);
 	}
@@ -42,7 +42,7 @@ const ipm_fact_t *ipm_observe(ipm_observation_t *view, ipm_ea01_ref_t ref) {
 
 static ipm_lookup_status_t begin_scan(ipm_observation_t *view, uint64_t kind, const void *out) {
 	if (!out || !kind) return ipm_observation_fail(view, IpmLookupInvalid);
-	return charge_scan(view);
+	return ipm_charge_scan(view);
 }
 
 ipm_lookup_status_t ipm_count(ipm_observation_t *view, uint64_t kind, uint64_t *count) {

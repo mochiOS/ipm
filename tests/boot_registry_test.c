@@ -901,7 +901,7 @@ static void filtered_edges(const ipm_certificates_t *state, bool prior, bool rev
 	const uint64_t base = prior ? IpmInvariantCapacity : 0;
 	const uint64_t left = base + (reversed ? 2 : 1), right = base + (reversed ? 1 : 2);
 	const uint32_t scan = 1 + 3 * (uint32_t)state->count;
-	const uint32_t filter = 1 + 5 * IpmInvariantCapacity + 2 * scan;
+	const uint32_t filter = 1 + 7 * IpmInvariantCapacity + 2 * scan;
 	ipm_instruction_t ins = {
 		.arg = BootEdgeCount, .source = IpmEdge, .operand.endpoints = {IpmLogical, IpmLogical}};
 	ipm_observation_t view = edge_view(state, prior, filter);
@@ -1099,7 +1099,46 @@ static void relation_constraint_limits(void) {
 	rules.resource_count = count;
 }
 
+/* 旧状態の位置を候補の位置として使わない。候補の先頭には別の対象を追加する。 */
+static void moved_endpoints(unsigned filters) {
+	const ipm_certificates_t before = {.count = 2, .facts = {
+		{.ref = {33, 1}, .kind = IpmLogical}, {.ref = {95, 1}, .kind = IpmLogical}}};
+	ipm_certificates_t next = {.count = IpmInvariantCapacity, .facts = {
+		{.ref = {32, 1}, .kind = IpmLogical}, before.facts[0], before.facts[1]}};
+	for (size_t i = 3; i < next.count; i++) {
+		next.facts[i] = (ipm_fact_t){
+			.ref = {EdgeFirst + i - 3, 1}, .kind = IpmEdge, .state = i,
+			.links = {{33, 1}, {95, 1}}};
+	}
+
+	const uint64_t left = filters & 1 ? IpmInvariantCapacity + 1 : 0;
+	const uint64_t right = filters & 2 ? IpmInvariantCapacity + 2 : 0;
+	const uint32_t scan = 1 + 3 * IpmInvariantCapacity;
+	const uint32_t fuel = 1 + 7 * IpmInvariantCapacity + (2 + !!left + !!right) * scan;
+	const ipm_instruction_t at = {
+		.arg = BootEdgeAt, .source = IpmEdge, .operand.endpoints = {IpmLogical, IpmLogical}};
+	for (size_t i = 3; i < next.count; i++) {
+		ipm_observation_t view = {.before = &before, .candidate = &next, .remaining = fuel};
+		uint64_t stack[5] = {0, left, right, i - 3};
+		size_t depth = 4;
+		Assert(ipm_boot_edge(&at, &view, stack, &depth));
+		Assert(!view.fault && !view.remaining && view.reads == (1u << IpmInvariantCapacity) - 1);
+		Assert(depth == 5 && stack[0] == IpmLookupOk && stack[1] == i + 1);
+		Assert(stack[2] == 2 && stack[3] == 3 && stack[4] == i);
+	}
+
+	/* 同一位置でも世代が異なる端点は使えない。 */
+	next.facts[2].ref.generation++;
+	ipm_observation_t view = {.before = &before, .candidate = &next, .remaining = fuel};
+	uint64_t stack[5] = {0, left, right, 0};
+	size_t depth = 4;
+	Assert(!ipm_boot_edge(&at, &view, stack, &depth));
+	Assert(view.fault == IpmLookupInvalid && depth == 1);
+}
+
 static void relation_order(void) {
+	for (unsigned filters = 0; filters < 4; filters++) moved_endpoints(filters);
+
 	ipm_fact_t facts[] = {
 		{.ref = {32, 1}, .kind = IpmLogical}, {.ref = {95, 1}, .kind = IpmLogical},
 		{.ref = {96, 1}, .kind = IpmEdge, .state = 7, .links = {{32, 1}, {95, 1}}},
