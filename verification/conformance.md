@@ -145,7 +145,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。書き込み中の両隣の領域は封印・読み戻しが可能。対応変更時は同じ表の封印を保持し、遅延完了後も公開しない。実機の電源断と通常起動でのファイル操作は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
 | T45 | 旧別名の停止 | 部分（frame_access_test、modules-alias-change）。CPU 停止後も DMA と仲介書込みを別々に追跡。停止証拠が不足する7通りで再割当を拒否。固定枠の確保前と権限発行前に別名を照合。range で CPU 停止後の DMA・仲介予約、DMA 停止後の仲介予約、全停止後の残存1バイトを順に拒否。停止報告は試験用で実機未確認 |
-| T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。handoff-loss-replay で応答喪失から共有解除と次回起動の旧番号拒否まで、handoff-proof-loss で解除確認喪失時の停止を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。system-data-replay-test で前回の Data 読み取り承認を転送前に拒否。system-window-replay-test で別起動の機器更新を拒否。再起動をまたぐ全要求の拒否は未確認 |
+| T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。handoff-loss-replay で応答喪失から共有解除と次回起動の旧番号拒否まで、handoff-proof-loss で解除確認喪失時の停止を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。system-data-replay-test で前回の Data 読み取り承認を転送前に拒否。system-window-replay-test で別起動の機器更新を拒否。system-exec-replay-test で初期プロセスと追加サービスの旧承認を拒否。再起動をまたぐ全要求の拒否は未確認 |
 | T47–T48 | 列挙の再現性、未登録機器と直接操作 | T47 はオブジェクト射影の全6順列で判定・依存・燃料を照合（invariant_test）。2オブジェクトと2型3辺の全120順列で、全件検証と証票再利用時の条件付き列挙、許可から拒否への変更、依存記録、燃料の境界を照合（boot_registry_test）。他のグラフや規則への一般化は未検証。T48 の一部を設定試験と専用 VM で確認。直接割り当て拡張では、署名済みの未登録プロファイルを起動前に拒否（system-profile-reject-test、system-input-profile-reject-test）。設定での raw 指定はブロック、表示、入力、NVMe で拒否。原案の完全仲介とは区別する |
 | T49 | 依存関係 | 部分（boot_link_test、modules-import、modules-import-reject）。3件の依存グラフ全512通り、64件の鎖と最大2,016辺のグラフを検査。循環はホストで、欠落、版・ダイジェストの不一致は署名検証後の VM でも拒否。boot_registry_test で登録失敗後の表の消去を確認。modules-query-import で構造体と固定配列を直接の依存先から解決。modules-alias-import で IPM が提供する固定メモリの登録と別名を外部の不変条件から参照。外部で定義した保護対象型は未対応 |
 | T50 | 祖先制限 | memory_test では親の制限時と隔離時に、停止通知前から旧許可表の出力を止め、応答喪失と再試行を経ても発行済みの行を保持。parent-cutoff、shorten では子の予約後に親から委任権限だけを外し、残回数があってもIPMの再認可とmBootの旧許可による実行を拒否。未使用の取消記録と非公開ページの維持をVMで確認。multi-parent-cutoff（1・3 vCPU）では1件を発行し、2件目の登録直後に親を制限。発行は1件だけで、私有ページの復元、再送時の結果保持、残り1枠での新規要求の拒否を確認。mBootのホスト試験では発行済み3件と予約中1件の遮断、部分解除、遅延完了後の再試行、別種の発行の停止待ちを確認。mBootで登録時の範囲を発行・停止に共用し、逆順の発行と、許可表への重複しない最大3件の追記をホストで検査。VMでは既定1件、明示設定時の2件・3件の非重複割り当て、重複拒否と一括遮断後の私有ページ復元を確認（multi-two、multi）。multi-loss では各行の応答喪失後も公開・登録・実行が各3回であることを照合。復旧時は残り枠から最終行だけを再申請可能 |
@@ -1519,7 +1519,8 @@ mBoot は対象を凍結して照合を開始するとき、IPM は申請の通�
 `exec_review_test` は 3 区間それぞれで位置・起動番号・通番の各バイトの変更を拒否し、
 途中での総件数の変更、測定値の不一致、通番の枯渇、最大 2048 ページの照合を検査する。
 mBoot の `executable_reviews_do_not_reuse_a_boot_or_request` は別の起動番号と前回の通番を
-拒否する。旧番号の注入はホスト試験で、VM では実行一覧との照合と公開・拒否を検査する。
+拒否する。旧起動の成功応答の再提示は下記の VM 試験でも検査する。
+同一起動内の古い申請番号の再提示と、個別の区間に対する番号の変更はホスト試験のみ。
 
 mBoot で `make system-code-test MOCHIOS_INITFS=...` を実行すると、標準の System ELF と
 バージョン5の起動モジュールで、一覧のみ、変更許可、変更拒否、最終ページの不一致を
@@ -1587,6 +1588,22 @@ signature.service、package.service、service-manager.service をこの順でコ
 `make development-image DEVELOPMENT_CASE=system-disk-images` で生成する。
 各追加イメージの許可は起動中1回まで。
 許可済みフレームの回収とサービスの再起動は未検証。専用の表示 VM と併用した起動は後述。
+
+### 実行承認の起動間の照合
+
+`make system-exec-replay-test` は `system-disk-test` と同じ入力に加えて、
+`MBOOT_SERVICE_DIR` に System のサービスのディレクトリを指定する。
+読み取り専用の System で初期プロセスと `logger.service` を起動し、起動番号と申請番号、
+署名対象の各ページ一覧の SHA-256 を記録する。次の 2 回はそれぞれ初期プロセス（申請 1）と
+先頭サービス（申請 2）で、全ページを照合して IPM が承認した後、mBoot の判定直前に
+同じ申請番号の旧承認を再提示する。通常イメージには試験用の `ea-exec-replay-test` を含めない。
+
+各回の開発用署名鍵は別々に生成する。対象のスロット、ページ数、ページ一覧のダイジェスト、
+申請番号が初回と一致し、起動番号だけが異なることを検査する。初期プロセスは登録前に
+全ページの凍結を確認して停止し、追加サービスでは初期プロセスの登録後に対象を実行不可に戻す。
+旧承認の拒否は mBoot の番号不一致として記録し、IPM の内容不一致による拒否と区別する。
+`EA_EVIDENCE_DIR` を指定した場合は試行ごとに新規ディレクトリに環境、入力とイメージの
+ハッシュ値、起動ログ、判定を残す。鍵とディスクは保存しない。
 
 ## System と専用 Data VM の起動試験
 
