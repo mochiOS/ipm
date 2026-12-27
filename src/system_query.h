@@ -16,6 +16,9 @@ struct system_queries {
 	ipm_ea01_scope_t scope;
 	ipm_ea01_control_record_t control;
 	ipm_query_t contract;
+	ipm_query_transport_t transport;
+	ipm_query_transfer_t pending;
+	uint64_t ticket;
 	ipm_query_grant_t grant;
 	ipm_ea01_record_t record;
 	uint8_t request[MailboxLimit];
@@ -119,19 +122,52 @@ static bool allow_system_query(void *context, const ipm_query_grant_t *grant,
 	       ipm_boot_query_current(&queries->store, version);
 }
 
-static ipm_query_delivery_t deliver_system_query(void *context, ipm_ea01_source_t source,
+static ipm_query_delivery_t deliver_system_query(void *context, const ipm_query_transfer_t *unit,
 						ipm_cbor_span_t frame) {
-	const struct system_queries *queries = context;
+	struct system_queries *queries = context;
+	const ipm_ea01_source_t source = unit->source;
+	if (queries->ticket) return IpmQueryNotDelivered;
 	if (!same_ref(source.principal, system_peer) || !same_ref(source.reply_endpoint, system_peer) ||
 	    query_control(queries)->closed || frame.len > MailboxLimit) return IpmQueryNotDelivered;
 
 	/* 送出枠を消費した時点を数える。受渡しの拒否や結果不明でも番号を戻さない。 */
 	if (!ipm_issue_record(&query_control(queries)->boundary)) return IpmQueryNotDelivered;
 	memcpy(mailbox, frame.data, frame.len);
-	/* 単独の Send はキュー登録前の拒否だけが InvalidArgument を返す。 */
-	const uint64_t result = call(Send, SystemQueryPort, frame.len);
-	if (result == 0) return IpmQueryDelivered;
-	return result == InvalidArgument ? IpmQueryNotDelivered : IpmQueryUncertain;
+	/* キュー登録時に消費し、受信ページへの転送は mBoot の記録だけで確認する。 */
+	const uint64_t ticket = call3(TrackedSend, SystemQueryPort, frame.len, unit->epoch);
+	if (ticket == InvalidArgument) return IpmQueryNotDelivered;
+	if (ticket && ticket <= INT64_MAX) {
+		queries->ticket = ticket;
+		queries->pending = *unit;
+	}
+	return IpmQueryUncertain;
+}
+
+static ipm_query_delivery_t poll_system_query(void *context, uint64_t serial, ipm_query_transfer_t *receipt) {
+	struct system_queries *queries = context;
+	if (!queries->ticket || serial != queries->pending.serial) return IpmQueryUncertain;
+#ifdef IPM_TEST_QUERY_RECEIPT
+	/* 同じ端点でも別起動・別通番の確認で現在の記録を消費しない。 */
+	const uint64_t other = queries->pending.epoch == 1 ? 2 : 1;
+	if (call3(TakeReceipt, SystemQueryPort, queries->ticket, other) != InvalidArgument) finish(106);
+	if (call3(TakeReceipt, SystemQueryPort, queries->ticket + 1, queries->pending.epoch) != InvalidArgument)
+		finish(107);
+#endif
+	if (call3(TakeReceipt, SystemQueryPort, queries->ticket, queries->pending.epoch) != 1)
+		return IpmQueryUncertain;
+
+#ifdef IPM_TEST_QUERY_RECEIPT
+	if (call3(TakeReceipt, SystemQueryPort, queries->ticket, queries->pending.epoch) != InvalidArgument)
+		finish(108);
+	if (queries->ticket == 1) {
+		static const char message[] = "IPM: mailbox receipt matched once after epoch and serial rejection\n";
+		call(Console, (uintptr_t)message, sizeof(message) - 1);
+	}
+#endif
+	*receipt = queries->pending;
+	queries->ticket = 0;
+	queries->pending = (ipm_query_transfer_t){0};
+	return IpmQueryDelivered;
 }
 
 static bool close_system_query(void *context, ipm_ea01_ref_t target) {
@@ -150,7 +186,7 @@ static ipm_ea01_control_phase_t observe_system_query(void *context, ipm_ea01_ref
 	return IpmEa01ControlStopped;
 }
 
-static bool bind_system_queries(struct system_queries *queries, const ipm_memory_policy_t *policy) {
+static bool bind_system_queries(struct system_queries *queries, const ipm_memory_policy_t *policy, uint64_t epoch) {
 	queries->policy = policy;
 	/* 初期状態にも有効な版を割り当て、変更の確定時だけ進める。 */
 	queries->store.current = policy->registry;
@@ -159,13 +195,14 @@ static bool bind_system_queries(struct system_queries *queries, const ipm_memory
 	queries->control = (ipm_ea01_control_record_t){
 		.target = {BootQueryAuthority, BootOperationGeneration}, .id = {BootQueryControl, BootOperationGeneration}, .stopper = system_peer, .observer = system_peer};
 	queries->contract = (ipm_query_t){
-		&queries->grant, 1, IpmQueryMaxBytes, 1, read_system_query, allow_system_query, deliver_system_query, NULL, NULL};
+		&queries->grant, 1, IpmQueryMaxBytes, 1, read_system_query, allow_system_query, NULL, NULL, NULL};
+	queries->transport = (ipm_query_transport_t){epoch, deliver_system_query, poll_system_query};
 
 	const ipm_ea01_scope_config_t config = {
 		.scope = {BootQueryScope, BootOperationGeneration}, .owner = system_peer, .recipient = system_peer,
 		.records = &queries->record, .count = 1, .envelopes = queries->request,
 		.envelope_capacity = sizeof(queries->request), .query = &queries->contract,
-		.context = queries,
+		.context = queries, .transport = &queries->transport,
 		.controls = {&queries->control, 1, close_system_query, observe_system_query, queries}};
 	return ipm_ea01_bind(&queries->scope, &config);
 }

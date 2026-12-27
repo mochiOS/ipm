@@ -628,7 +628,7 @@ static ipm_memory_capability_t serve(
 
 #ifdef IPM_SYSTEM_QUERY
 	struct system_queries queries = {0};
-	if (!policy.rules || !select_queries(&queries, &rules) || !bind_system_queries(&queries, &policy))
+	if (!policy.rules || !select_queries(&queries, &rules) || !bind_system_queries(&queries, &policy, session->boot_epoch))
 		finish(47);
 #ifdef IPM_LOGICAL_REPAIR
 	ipm_logical_repair_t contract;
@@ -722,6 +722,9 @@ static ipm_memory_capability_t serve(
 			if (decide_exec(&exec) != 0) finish(42);
 			continue;
 		}
+
+		/* 受信済みの本文を上書きせず、停止・回収・次の照会に先立って前回分を確認する。 */
+		if (queries.ticket) ipm_query_poll(&queries.scope, 0);
 #endif
 		const uint64_t delivered = ready >> MailboxSizeShift;
 		ready &= MailboxPorts;

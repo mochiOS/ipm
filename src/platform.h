@@ -18,6 +18,8 @@ enum {
 	DeviceInventory = 0x4541010b,
 	DeviceQuarantined = 0x4541010c,
 	CheckRevocation = 0x45410131,
+	TrackedSend = 0x45410132,
+	TakeReceipt = 0x45410133,
 	CodeSubmit = 0x45410113,
 	CodeFetch = 0x45410114,
 	CodeDecide = 0x45410115,
