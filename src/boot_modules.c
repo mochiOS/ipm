@@ -987,18 +987,11 @@ static bool compatible_instances(const ipm_certificates_t *before, const ipm_cer
 	return true;
 }
 
-static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
+static ipm_policy_result_t check_constraints(const ipm_boot_rules_t *rules,
 					    const ipm_certificates_t *before,
 					    const ipm_certificates_t *candidate,
 					    const ipm_observation_t *context) {
-	if (!rules || !ipm_projection_ordered(before) || !candidate || !candidate->rule ||
-	    candidate->count > IpmInvariantCapacity ||
-	    rules->resource_count > MaxBootRules) return IpmPolicyInvalid;
-	if (before != candidate && !compatible_instances(before, candidate))
-		return IpmPolicyInvalid;
-
-	if ((rules->relations || rules->automatic) && !ipm_boot_graph(candidate, rules)) return IpmPolicyReject;
-
+	if (rules->resource_count > MaxBootRules) return IpmPolicyInvalid;
 	ipm_observation_t view = {
 		.before = before, .candidate = candidate, .remaining = InitialFuel,
 		.request = context ? context->request : NULL,
@@ -1011,6 +1004,20 @@ static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 		if (result != IpmPolicyPass) return result;
 	}
 	return IpmPolicyPass;
+}
+
+static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
+					    const ipm_certificates_t *before,
+					    const ipm_certificates_t *candidate,
+					    const ipm_observation_t *context) {
+	if (!rules || !ipm_projection_ordered(before) || !candidate || !candidate->rule ||
+	    candidate->count > IpmInvariantCapacity ||
+	    rules->resource_count > MaxBootRules) return IpmPolicyInvalid;
+	if (before != candidate && !compatible_instances(before, candidate))
+		return IpmPolicyInvalid;
+
+	if ((rules->relations || rules->automatic) && !ipm_boot_graph(candidate, rules)) return IpmPolicyReject;
+	return check_constraints(rules, before, candidate, context);
 }
 
 ipm_policy_result_t ipm_boot_check_candidate(const ipm_boot_rules_t *rules,
@@ -1065,7 +1072,8 @@ ipm_policy_result_t ipm_boot_rebuild_repaired(const ipm_boot_rules_t *rules,
 
 	ipm_policy_result_t result = IpmPolicyReject;
 	if (ipm_boot_graph(out, rules)) result = evaluate_all(rules, out, NULL);
-	if (result == IpmPolicyPass) result = check_transition(rules, out, out, NULL);
+	/* 再構築で順序を検査済み。同じ状態のため世代と端点の再照合は不要。 */
+	if (result == IpmPolicyPass) result = check_constraints(rules, out, out, NULL);
 	if (result != IpmPolicyPass) ipm_invalidate(out);
 	return result;
 }
@@ -1095,7 +1103,10 @@ ipm_policy_result_t ipm_boot_check_reissue(const ipm_boot_rules_t *rules,
 	const ipm_memory_policy_t *resources = context ? context->resources : NULL;
 	ipm_policy_result_t result = evaluate_all(rules, before, resources);
 	if (result != IpmPolicyPass) return result;
-	result = check_transition(rules, before, candidate, context);
+
+	/* 両状態の順序とグラフは全件検査済み。世代と端点の継続性は両者を比較する。 */
+	if (before != candidate && !compatible_instances(before, candidate)) return IpmPolicyInvalid;
+	result = check_constraints(rules, before, candidate, context);
 	if (result != IpmPolicyPass || before == candidate) return result;
 	return evaluate_all(rules, candidate, resources);
 }

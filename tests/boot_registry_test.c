@@ -900,6 +900,115 @@ static unsigned permute_relations(ipm_fact_t *facts, size_t start, ipm_certifica
 	return count;
 }
 
+/* 各辺は不在、順方向の7・11、逆方向の7・11。入力は識別子の降順で渡す。 */
+enum { RelationVariants = 5 * 5 * 5 };
+
+static bool relation_variant(unsigned code, ipm_certificates_t *graph) {
+	ipm_fact_t facts[5] = {
+		{.ref = {95, 1}, .kind = IpmLogical}, {.ref = {32, 1}, .kind = IpmLogical}};
+	size_t count = 2;
+	bool allowed = true;
+	for (unsigned i = 0; i < 3; i++, code /= 5) {
+		const unsigned choice = code % 5;
+		if (!choice) continue;
+
+		const unsigned source = choice > 2;
+		const unsigned value = choice % 2 ? 7 : 11;
+		facts[count++] = (ipm_fact_t){
+			.ref = {98 - i, 1}, .kind = IpmEdge, .state = value,
+			.links = {facts[source].ref, facts[1 - source].ref}};
+		/* 最後に加えた辺が、正準順での先頭になる。 */
+		allowed = value <= 10;
+	}
+	Assert(ipm_certify(graph, facts, count, active));
+	return count <= 4 && allowed;
+}
+
+/* 端点は二つ。強い参照が両方向にあれば、属性の検査結果にかかわらず循環する。 */
+static bool relation_cycle(const ipm_certificates_t *graph) {
+	for (size_t i = 3; i < graph->count; i++) {
+		if (graph->facts[i].links[0].id != graph->facts[2].links[0].id) return true;
+	}
+	return false;
+}
+
+/* 識別子が同じ辺の向きは、通常の状態変更では付け替えられない。 */
+static bool redirected(const ipm_certificates_t *before, const ipm_certificates_t *after) {
+	for (size_t i = 2; i < before->count; i++) {
+		const ipm_fact_t *edge = &before->facts[i];
+		for (size_t j = 2; j < after->count; j++) {
+			const ipm_fact_t *next = &after->facts[j];
+			if (edge->ref.id == next->ref.id && edge->links[0].id != next->links[0].id) return true;
+		}
+	}
+	return false;
+}
+
+static void check_relation_variants(const ipm_certificates_t *before) {
+	ipm_certificates_t cached = *before;
+	for (unsigned i = 0; i < RelationVariants; i++) {
+		ipm_certificates_t full = {0};
+		const ipm_policy_result_t expected = relation_variant(i, &full) ? IpmPolicyPass : IpmPolicyReject;
+		Assert(ipm_certify(&cached, full.facts, full.count, active));
+		Assert(ipm_same_projection(&full, &cached));
+		Assert(!memcmp(full.dependencies, cached.dependencies, sizeof(full.dependencies)));
+		Assert(!memcmp(full.cost, cached.cost, sizeof(full.cost)));
+
+		/* 全規則の直接評価と、起動時の証票を使った再検査を独立に照合する。 */
+		Assert(ipm_boot_evaluate(rules.rules[0], InitialFuel, &full) == IpmPolicyPass);
+		Assert(ipm_boot_evaluate(rules.rules[1], InitialFuel, &full) == expected);
+		Assert(ipm_boot_evaluate(rules.rules[2], InitialFuel, &full) == IpmPolicyPass);
+		Assert(ipm_boot_recheck(&rules, &cached) == expected);
+		const ipm_policy_result_t graph = relation_cycle(&full) ? IpmPolicyReject : expected;
+		const ipm_policy_result_t transition = redirected(before, &full) ? IpmPolicyInvalid : graph;
+		Assert(ipm_boot_check_candidate(&rules, before, &cached) == transition);
+
+		/* 復旧は両状態の構造を先に調べる。循環なら端点の変更を調べる前に拒否する。 */
+		const ipm_policy_result_t resume = relation_cycle(&full) ? IpmPolicyReject : transition;
+		Assert(ipm_boot_check_resume(&rules, before, &cached) == resume);
+		ipm_certificates_t rebuilt = {0};
+		Assert(ipm_boot_rebuild_repaired(&rules, &cached, &rebuilt) == graph);
+		if (graph == IpmPolicyPass) Assert(ipm_same_projection(&full, &rebuilt));
+		else Assert(!rebuilt.rule && !rebuilt.count);
+	}
+}
+
+static void relation_variants(void) {
+	unsigned accepted = 0;
+	for (unsigned i = 0; i < RelationVariants; i++) {
+		ipm_certificates_t before = {0};
+		const bool valid = relation_variant(i, &before) && !relation_cycle(&before);
+		const ipm_boot_result_t result = ipm_check_boot_modules(image, size, &before, &rules);
+		if (!valid) {
+			Assert(result == IpmBootPolicy && !rules.count && !rules.query_count);
+			continue;
+		}
+
+		Assert(result == IpmBootOk && rules.count == 3);
+		if (result != IpmBootOk || rules.count != 3) return;
+		check_relation_variants(&before);
+		accepted++;
+	}
+	Assert(accepted == 19);
+}
+
+static void relation_constraint_limits(void) {
+	ipm_certificates_t graph = {0}, rebuilt = {0};
+	Assert(relation_variant(1, &graph));
+	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootOk);
+	Assert(ipm_boot_check_resume(&rules, &graph, &graph) == IpmPolicyPass);
+	Assert(ipm_boot_rebuild_repaired(&rules, &graph, &rebuilt) == IpmPolicyPass);
+
+	/* 全件検査済みでも制約表の上限を超える場合は、修復候補を残さない。 */
+	const size_t count = rules.resource_count;
+	rules.resource_count = MaxBootRules + 1;
+	Assert(ipm_boot_check_candidate(&rules, &graph, &graph) == IpmPolicyInvalid);
+	Assert(ipm_boot_check_resume(&rules, &graph, &graph) == IpmPolicyInvalid);
+	Assert(ipm_boot_rebuild_repaired(&rules, &graph, &rebuilt) == IpmPolicyInvalid);
+	Assert(!rebuilt.rule && !rebuilt.count);
+	rules.resource_count = count;
+}
+
 static void relation_order(void) {
 	ipm_fact_t facts[] = {
 		{.ref = {32, 1}, .kind = IpmLogical}, {.ref = {95, 1}, .kind = IpmLogical},
@@ -1366,11 +1475,11 @@ static bool accept_table(const ipm_resume_candidate_t *candidate, uint8_t digest
 	const uint8_t *bytes = candidate->projection;
 	const size_t length = candidate->projection_size;
 	uint8_t state[2048];
-	const size_t size = ipm_boot_resume_state(candidate, state, sizeof(state));
-	if (!size || state[0] != 0x89 || state[1] != 0x6d || memcmp(state + 2, "ipm.resume.v2", 13) ||
+	const size_t state_size = ipm_boot_resume_state(candidate, state, sizeof(state));
+	if (!state_size || state[0] != 0x89 || state[1] != 0x6d || memcmp(state + 2, "ipm.resume.v2", 13) ||
 	    state[15] != 11 || memcmp(state + 18, candidate->stop_digest, 32) ||
 	    state[50] != 4 || state[51] != 8 || (state[54] != 0xf6 && state[54] != 0x83)) return false;
-	Assert(!ipm_boot_resume_state(candidate, state, size - 1));
+	Assert(!ipm_boot_resume_state(candidate, state, state_size - 1));
 	memset(digests, 0x55, 64);
 	if (length != sizeof(gate_prefix) + 88 || memcmp(bytes, gate_prefix, sizeof(gate_prefix))) return false;
 	const uint8_t *table = bytes + sizeof(gate_prefix);
@@ -1399,24 +1508,24 @@ static void check_projection_limits(ipm_logical_repair_t contract, const ipm_res
 	const uint8_t *digest = candidate->stop_digest;
 	ipm_logical_stop_t stop = candidate->stop;
 	uint8_t bytes[sizeof(candidate->projection)];
-	const size_t size = candidate->projection_size;
-	if (!size || size > sizeof(bytes)) {
+	const size_t length = candidate->projection_size;
+	if (!length || length > sizeof(bytes)) {
 		Assert(false);
 		return;
 	}
 
-	bytes[size - 1] = 0xa5;
-	Assert(!ipm_boot_resume_projection(&contract, &stop, digest, bytes, size - 1));
-	Assert(bytes[size - 1] == 0xa5);
-	Assert(ipm_boot_resume_projection(&contract, &stop, digest, bytes, size) == size);
-	Assert(!memcmp(bytes, candidate->projection, size));
+	bytes[length - 1] = 0xa5;
+	Assert(!ipm_boot_resume_projection(&contract, &stop, digest, bytes, length - 1));
+	Assert(bytes[length - 1] == 0xa5);
+	Assert(ipm_boot_resume_projection(&contract, &stop, digest, bytes, length) == length);
+	Assert(!memcmp(bytes, candidate->projection, length));
 
 	stop.repair_epoch = 0;
 	Assert(!ipm_boot_resume_projection(&contract, &stop, digest, bytes, sizeof(bytes)));
 	stop.repair_epoch = UINT64_MAX;
 	Assert(!ipm_boot_resume_projection(&contract, &stop, digest, bytes, sizeof(bytes)));
 	stop.repair_epoch--;
-	Assert(ipm_boot_resume_projection(&contract, &stop, digest, bytes, sizeof(bytes)) == size + 6 * 8);
+	Assert(ipm_boot_resume_projection(&contract, &stop, digest, bytes, sizeof(bytes)) == length + 6 * 8);
 	contract.global_epoch = NULL;
 	Assert(!ipm_boot_resume_projection(&contract, &stop, digest, bytes, sizeof(bytes)));
 }
@@ -2650,6 +2759,8 @@ int main(int argc, char **argv) {
 	RunTest(strong_graphs);
 	RunTest(distinct_relations);
 	RunTest(relation_order);
+	RunTest(relation_variants);
+	RunTest(relation_constraint_limits);
 	RunTest(malformed_reference_fields);
 	RunTest(typed_endpoints);
 	RunTest(reference_fields);
