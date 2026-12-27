@@ -5,6 +5,7 @@
 
 #include "device.h"
 #include "framework/test.h"
+#include <string.h>
 
 static const ipm_device_contract_t disk = {
 	.group = {1, 1},
@@ -67,6 +68,47 @@ static void test_retirement(void) {
 	Assert(ipm_device_issue(&table, &next, &next, 2));
 	Assert(!ipm_device_stop(&table, next.group, 1));
 	Assert(ipm_device_stop(&table, next.group, 2));
+}
+
+static void reject_old_control(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence) {
+	Assert(!ipm_device_stop(table, group, sequence));
+	Assert(!ipm_device_retire(table, group, sequence, true, true, true));
+	Assert(!ipm_device_retire(table, group, sequence, true, false, false));
+	Assert(!ipm_device_quarantine(table, group, sequence));
+}
+
+static void check_reissued_device(ipm_device_table_t *table) {
+	const ipm_device_lease_t current = table->leases[0];
+	ipm_device_table_t before;
+	memcpy(&before, table, sizeof(before));
+
+	/* 旧通知の片方だけを新しい値にしても、占有・消去・隔離記録を変更できない。 */
+	reject_old_control(table, disk.group, 1);
+	reject_old_control(table, current.contract.group, 1);
+	reject_old_control(table, disk.group, current.sequence);
+	Assert(!memcmp(&before, table, sizeof(before)));
+}
+
+static void test_reissued_device(void) {
+	ipm_device_table_t table = {0};
+	ipm_device_contract_t next = disk;
+	next.group.generation += 3;
+	next.driver.generation++;
+
+	Assert(ipm_device_issue(&table, &disk, &disk, 1));
+	Assert(ipm_device_stop(&table, disk.group, 1));
+	Assert(ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(ipm_device_issue(&table, &next, &next, 2));
+	Assert(table.leases[0].sequence == 2);
+	check_reissued_device(&table);
+
+	Assert(ipm_device_stop(&table, next.group, 2));
+	check_reissued_device(&table);
+	Assert(ipm_device_quarantine(&table, next.group, 2));
+	check_reissued_device(&table);
+	Assert(!ipm_device_retire(&table, next.group, 2, true, true, true));
+	next.group.generation++;
+	Assert(!ipm_device_issue(&table, &next, &next, 3));
 }
 
 static void test_quarantine(void) {
@@ -274,6 +316,7 @@ int main(void) {
 	RunTest(test_exact_contract);
 	RunTest(test_exclusive_owner);
 	RunTest(test_retirement);
+	RunTest(test_reissued_device);
 	RunTest(test_quarantine);
 	return ipm_test_end();
 }

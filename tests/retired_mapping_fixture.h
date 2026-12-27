@@ -13,21 +13,28 @@ static void require_denied(ipm_eap1_status_session_t *session, ipm_eap1_kind_t k
 	    !exchange_control(session, size, &reply) || reply.status != IpmEap1Denied) finish(61);
 }
 
+static void reject_old_execution(ipm_eap1_status_session_t *session, uint8_t operation) {
+	const uint8_t old = (uint8_t)permit.epoch;
+	uint8_t execute[] = {0x86, 0x82, operation, old, 1, old, 0xf6, 0xf6, 0xf6};
+	require_denied(session, IpmEap1Execute, execute, sizeof(execute));
+	execute[5] = mapping_epoch;
+	require_denied(session, IpmEap1Execute, execute, sizeof(execute));
+}
+
 static void check_retired_mapping(ipm_eap1_status_session_t *session, ipm_eap1_kind_t stage) {
 	if (mapping_epoch != successor.epoch) return;
 
-	/* 複数行では旧表の先頭は発行済み、末尾は登録前に停止している。 */
-	const uint8_t old = (uint8_t)permit.epoch;
-	uint8_t execute[] = {0x86, 0x82, (uint8_t)permit.operation.id, old, 1, old, 0xf6, 0xf6, 0xf6};
-	uint8_t close[] = {0x84, 0x82, (uint8_t)permit.reservation.id, old, 0x82, 2, 1, old, MappingRevoked};
 	require_denied(session, IpmEap1PlanRegister, retired_plan, retired_length);
-	require_denied(session, IpmEap1Execute, execute, sizeof(execute));
-	require_denied(session, IpmEap1CloseGate, close, sizeof(close));
+	reject_old_execution(session, (uint8_t)permit.operation.id);
+#if IPM_MAPPING_LIMIT > 1
+	/* 先頭と障害対象の両方を再提示する。障害は登録前と引き渡し後の二通り。 */
+	reject_old_execution(session, (uint8_t)(permit.operation.id + 1));
+#endif
 
-	/* 発行世代だけを現行値に合わせても、旧操作と旧制御 ID は使えない。 */
-	execute[5] = mapping_epoch;
+	const uint8_t old = (uint8_t)permit.epoch;
+	uint8_t close[] = {0x84, 0x82, (uint8_t)permit.reservation.id, old, 0x82, 2, 1, old, MappingRevoked};
+	require_denied(session, IpmEap1CloseGate, close, sizeof(close));
 	close[7] = mapping_epoch;
-	require_denied(session, IpmEap1Execute, execute, sizeof(execute));
 	require_denied(session, IpmEap1CloseGate, close, sizeof(close));
 
 	ipm_eap1_status_reply_t reply;
