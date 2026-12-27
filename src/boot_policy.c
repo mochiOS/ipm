@@ -859,7 +859,7 @@ static bool resource_table(ipm_observation_t *view, bool *checked) {
 	view->remaining -= 16u + 8u * (uint32_t)count;
 	if (*checked) return true;
 
-	if (!ipm_valid_backings(policy->backings, count)) return false;
+	if (!ipm_current_backings(policy)) return false;
 	view->resource_reads |= count == 32 ? UINT32_MAX : (UINT32_C(1) << count) - 1;
 	*checked = true;
 	return true;

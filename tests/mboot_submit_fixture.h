@@ -286,6 +286,30 @@ static ipm_ea01_control_phase_t observe_mapping(void *context, ipm_ea01_ref_t ta
 }
 
 #ifdef IPM_MBOOT_RANGE
+/* 同じ世代の別名が移動しても、停止対象は元のページのままにする。 */
+static void reject_moved_alias(void) {
+	const uintptr_t last = (uintptr_t)window + sizeof(window) - 1;
+	ipm_memory_backing_t entries[] = {
+		{{1, 1}, (uintptr_t)window, sizeof(window)}, {{2, 1}, last, 1}};
+	ipm_memory_registration_t record = {.initial = {entries[0], entries[1]}, .initial_count = 2};
+	ipm_memory_policy_t policy = {.backings = entries, .backing_count = 2, .registration = &record};
+	const ipm_frame_plan_t writer = {{5, 1}, 1, IpmMediatedWrite, {{2, 1}, 0, 1}};
+	ipm_frame_table_t frames = {0};
+	ipm_frame_ticket_t ticket, next = {0};
+	if (!ipm_frame_reserve(&frames, &policy, &writer, 1, &ticket)) finish(56);
+
+	entries[1].base = (uintptr_t)window;
+	if (ipm_frame_reserve(&frames, &policy, &writer, 1, &next) ||
+	    ipm_memory_observe_backings(&policy, entries, 2) || !policy.quarantined ||
+	    !record.changed || !ipm_frame_close(&frames, ticket)) finish(57);
+
+	const ipm_frame_stop_t stop = {ticket, IpmMediatedWrite, last >> 12, last >> 12, true, true, true};
+	entries[1].base = last;
+	if (!ipm_frame_release(&frames, &stop) || ipm_frame_reserve(&frames, &policy, &writer, 1, &next) ||
+	    next.sequence || frames.sequence != 1) finish(58);
+	report("EA MAP: moved alias denied; original reservation stopped\n");
+}
+
 /* ゲストの共有予定領域で、停止報告と残存データを別々に検査する。 */
 static void reject_residual_data(void) {
 	volatile uint8_t *last = (volatile uint8_t *)&window + sizeof(window) - 1;
@@ -337,6 +361,7 @@ static void reject_residual_data(void) {
 
 static void test_submit(void) {
 #ifdef IPM_MBOOT_RANGE
+	reject_moved_alias();
 	reject_residual_data();
 #endif
 #if defined(IPM_MBOOT_CLOCK_WRITE) || defined(IPM_MBOOT_CLOCK_EXECUTE)

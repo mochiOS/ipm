@@ -96,13 +96,24 @@ static bool install(ipm_frame_table_t *table, ipm_frame_slot_t *pending, size_t 
 	return true;
 }
 
+/* 初回の固定枠だけは台帳の確定に先立って確保する。 */
+static bool can_bind(const ipm_memory_policy_t *policy) {
+	if (!policy || policy->quarantined) return false;
+	const ipm_memory_registration_t *record = policy->registration;
+	if (record && !record->initial_count)
+		return !record->changed && !record->unknown &&
+		       ipm_valid_backings(policy->backings, policy->backing_count);
+
+	return ipm_current_backings(policy);
+}
+
 bool ipm_frame_bind(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
 		    const ipm_memory_object_t *region, const volatile void *window, size_t size) {
 	ipm_physical_range_t range;
 	if (!region || region->type != IpmMemoryRegion || region->state != IpmActive ||
 	    !valid_ref(region->ref) || !region->version || !region->value.region.initialized ||
 	    !valid_ref(region->value.region.reader) || !window || size != region->value.region.claim.length ||
-	    !ipm_exclusive_range(policy, region, &range) ||
+	    !can_bind(policy) || !ipm_exclusive_range(policy, region, &range) ||
 	    (uintptr_t)window != range.start || ((range.start | range.end) & 4095u))
 		return false;
 
@@ -119,7 +130,8 @@ bool ipm_frame_bind(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
 
 bool ipm_frame_reserve(ipm_frame_table_t *table, const ipm_memory_policy_t *policy,
 		       const ipm_frame_plan_t *plans, size_t count, ipm_frame_ticket_t *tickets) {
-	if (!policy || !plans || !tickets || !count || count > IpmFrameSlots) return false;
+	if (!plans || !tickets || !count || count > IpmFrameSlots || !ipm_current_backings(policy))
+		return false;
 
 	ipm_frame_slot_t pending[IpmFrameSlots];
 	for (size_t i = 0; i < count; i++) {
@@ -255,7 +267,8 @@ bool ipm_frame_switch(ipm_frame_table_t *table, const ipm_memory_policy_t *polic
 	if (plans[0].mode != IpmCpuWrite && plans[0].mode != IpmCpuExecute)
 		return false;
 
-	if ((plans[0].mode == IpmCpuExecute) != (code != NULL)) return false;
+	if ((plans[0].mode == IpmCpuExecute) != (code != NULL) || !ipm_current_backings(policy))
+		return false;
 
 	/* 規則の検査中も他の枠を停止できるようにする。 */
 	ipm_frame_slot_t pending[IpmFrameSlots];
@@ -285,7 +298,9 @@ bool ipm_frame_switch(ipm_frame_table_t *table, const ipm_memory_policy_t *polic
 		if (!locked) return false;
 	}
 
-	bool switched = commit_switch(table, targets, pending, count, tickets);
+	/* コード照合中はロックを外すため、公開直前にも登録の失効を確認する。 */
+	bool switched = (!code || ipm_current_backings(policy)) &&
+			commit_switch(table, targets, pending, count, tickets);
 	unlock(table);
 	return switched;
 }

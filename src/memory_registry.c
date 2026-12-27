@@ -238,6 +238,13 @@ bool ipm_registered_backings(const ipm_memory_policy_t *policy) {
 	       same_backings(policy->backings, record->initial, record->initial_count);
 }
 
+/* 固定の機器用台帳は直接検査し、登録記録がある場合は初回の対応も照合する。 */
+bool ipm_current_backings(const ipm_memory_policy_t *policy) {
+	if (!policy || policy->quarantined) return false;
+	if (policy->registration) return ipm_registered_backings(policy);
+	return ipm_valid_backings(policy->backings, policy->backing_count);
+}
+
 bool ipm_memory_observe_backings(ipm_memory_policy_t *policy, const ipm_memory_backing_t *entries,
 				 size_t count) {
 	if (!policy || !policy->registration) return false;

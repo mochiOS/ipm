@@ -112,8 +112,18 @@ static void typed_overlap_requires_registered_memory(void) {
 	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyPass);
 	Assert(view.resource_reads == 3 && !view.remaining);
 
+	ipm_memory_registration_t record = {.initial = {entries[0], entries[1]}, .initial_count = 2};
+	ipm_memory_policy_t pinned = memory;
+	pinned.registration = &record;
+	view = (ipm_observation_t){.candidate = &state, .resources = &pinned, .remaining = Fuel};
+	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyPass);
+	Assert(!view.remaining);
+	record.changed = true;
+	view.remaining = Fuel;
+	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyError);
+
 	/* 同じ評価記録でも呼び出しをまたいで以前の台帳検査を流用しない。 */
-	view.remaining = 2 * Fuel;
+	view = (ipm_observation_t){.candidate = &state, .resources = &memory, .remaining = 2 * Fuel};
 	entries[1].base++;
 	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyReject);
 	entries[1].resource.id = 1;
@@ -219,6 +229,34 @@ static void alias_failure_preserves_first_fault(void) {
 	Assert(view.fault == IpmLookupInvalid);
 }
 
+static void rejected_registration_keeps_tickets(void) {
+	ipm_memory_backing_t entries[] = {backings[0], backings[1], backings[2]};
+	ipm_memory_registration_t record = {.initial = {backings[0], backings[1], backings[2]}};
+	ipm_memory_policy_t memory = {.registration = &record, .backings = entries, .backing_count = 3};
+	ipm_frame_table_t table = {0};
+	ipm_frame_ticket_t tickets[3] = {0};
+
+	Assert(!ipm_frame_reserve(&table, &memory, writes, 3, tickets));
+	record.initial_count = 3;
+	entries[1].base++;
+	Assert(!ipm_frame_reserve(&table, &memory, writes, 3, tickets));
+	entries[1] = backings[1];
+	record.unknown = true;
+	Assert(!ipm_frame_reserve(&table, &memory, writes, 3, tickets));
+	record.unknown = false;
+	record.changed = true;
+	Assert(!ipm_frame_reserve(&table, &memory, writes, 3, tickets));
+	Assert(!table.sequence && !tickets[0].sequence && !tickets[1].sequence && !tickets[2].sequence);
+
+	record.changed = false;
+	Assert(ipm_frame_reserve(&table, &memory, writes, 3, tickets));
+	memory.quarantined = true;
+	ipm_frame_ticket_t next = {0};
+	Assert(!ipm_frame_reserve(&table, &memory, writes, 1, &next));
+	Assert(!next.sequence && table.sequence == 3);
+	for (size_t i = 0; i < 3; i++) Assert(ipm_frame_close(&table, tickets[i]));
+}
+
 static void registered_alias_blocks_fixed_slot(void) {
 	static uint8_t ram[8192] __attribute__((aligned(4096)));
 	const ipm_memory_backing_t mapped[] = {
@@ -244,6 +282,15 @@ static void registered_alias_blocks_fixed_slot(void) {
 
 	next.objects = regions;
 	regions[1].value.region.claim.start = 1;
+	ipm_memory_registration_t record = {.unknown = true};
+	next.registration = &record;
+	Assert(!ipm_frame_bind(&table, &next, regions, ram, 4096));
+	record = (ipm_memory_registration_t){.initial = {mapped[0], mapped[1]}, .initial_count = 2};
+	record.initial[1].base++;
+	Assert(!ipm_frame_bind(&table, &next, regions, ram, 4096));
+	Assert(!next.allocation && !table.sequence);
+
+	record = (ipm_memory_registration_t){0};
 	Assert(ipm_frame_bind(&table, &next, regions, ram, 4096));
 	Assert(next.allocation && table.sequence == 1);
 }
@@ -422,10 +469,12 @@ static void exhaustion_preserves_stop_path(void) {
 static ipm_frame_table_t *checking;
 static const ipm_frame_stop_t *closing;
 static size_t checked;
+static ipm_memory_registration_t *invalidate;
 
 bool __real_ipm_code_matches(const ipm_code_page_t *page, const uint8_t *rule, size_t size);
 
 bool __wrap_ipm_code_matches(const ipm_code_page_t *page, const uint8_t *rule, size_t size) {
+	if (invalidate) invalidate->changed = true;
 	if (checking) {
 		ipm_frame_ticket_t ticket;
 		ipm_frame_plan_t other = writes[0];
@@ -517,6 +566,16 @@ static void switches_only_complete_batches(void) {
 	Assert(!next[0].sequence && !next[1].sequence && table.sequence == 4);
 
 #ifdef IPM_TEST_VERIFY_INTERLEAVING
+	/* 検証中に登録が失効した場合、どのページも実行用に切り替えない。 */
+	ipm_memory_registration_t record = {.initial = {backings[0], backings[1], backings[2]}, .initial_count = 3};
+	ipm_memory_policy_t memory = policy;
+	memory.registration = &record;
+	invalidate = &record;
+	Assert(!ipm_frame_switch(&table, &memory, plans, stops, pages, 2, next));
+	invalidate = NULL;
+	Assert(record.changed && table.sequence == 4 && !next[0].sequence && !next[1].sequence);
+	Assert(!table.slots[0].verifying && !table.slots[1].verifying);
+
 	checking = &table;
 	closing = stops;
 	checked = 0;
@@ -554,6 +613,7 @@ int main(void) {
 	RunTest(requires_all_stops);
 	RunTest(writer_stop_order);
 	RunTest(execution_aliases_block_writes);
+	RunTest(rejected_registration_keeps_tickets);
 	RunTest(registered_alias_blocks_fixed_slot);
 	RunTest(cpu_stop_does_not_release_aliases);
 	RunTest(rejects_whole_batch);
