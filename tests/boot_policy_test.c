@@ -350,6 +350,7 @@ static void test_read_cost_and_view(void) {
 		Assert(false);
 		return;
 	}
+	Assert(!functions[0].referenced && functions[1].referenced);
 	Assert(functions[0].reads == 2 && functions[1].reads == 2);
 
 	ipm_certificates_t view = {

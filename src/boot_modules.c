@@ -576,7 +576,7 @@ static bool effect_contract(ipm_cbor_reader_t *reader, const ipm_boot_types_t *t
 }
 
 static bool query_entry(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types,
-			const ipm_boot_function_t *functions, size_t count, ipm_boot_query_t *entry) {
+			ipm_boot_function_t *functions, size_t count, ipm_boot_query_t *entry) {
 	uint64_t request, output = 0, auth, action, kind;
 	if (!number(reader, 1) || ipm_cbor_read_uint(reader, &kind) != IpmCborOk || kind > 1 ||
 	    !read_type_index(reader, types, &request) ||
@@ -617,6 +617,8 @@ static bool query_entry(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types
 
 	entry->constraint_count = 0;
 	entry->first_constraint = 0;
+	functions[auth].referenced = true;
+	functions[action].referenced = true;
 	entry->authorize = check->entry;
 	entry->evaluate = read->entry;
 	entry->request = (uint8_t)request;
@@ -625,7 +627,7 @@ static bool query_entry(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types
 }
 
 static bool query_table(ipm_boot_module_t *module, struct registry *registry,
-			const ipm_boot_types_t *types, const ipm_boot_function_t *functions, size_t count) {
+			const ipm_boot_types_t *types, ipm_boot_function_t *functions, size_t count) {
 	ipm_cbor_reader_t *reader = &module->definitions;
 	uint64_t total;
 	if (ipm_cbor_read_array(reader, &total) != IpmCborOk ||
@@ -723,7 +725,7 @@ static bool bind_constraint(struct registry *registry, const ipm_boot_types_t *t
 
 /* 資源制約を先頭に置き、その後に操作別の制約を宣言順に並べる。 */
 static bool constraint_table(ipm_boot_module_t *module, struct registry *registry,
-			     const ipm_boot_types_t *types, const ipm_boot_function_t *functions,
+			     const ipm_boot_types_t *types, ipm_boot_function_t *functions,
 			     size_t count) {
 	ipm_cbor_reader_t *reader = &module->definitions;
 	uint64_t total;
@@ -750,6 +752,7 @@ static bool constraint_table(ipm_boot_module_t *module, struct registry *registr
 		    !declared_reads(reader, types, functions[index].reads, NULL)) return false;
 
 		previous = name;
+		functions[index].referenced = true;
 		indices[i] = (uint16_t)index;
 	}
 
@@ -804,6 +807,7 @@ static bool stage_module(ipm_boot_module_t *module, struct registry *registry,
 		    !declared_reads(reader, types, functions[index].reads, NULL))
 			return false;
 		previous = name;
+		functions[index].referenced = true;
 		registry->names[registry->rules] = name;
 		const uint64_t reads = functions[index].reads;
 		uint32_t dependencies = (uint32_t)reads;
@@ -813,6 +817,14 @@ static bool stage_module(ipm_boot_module_t *module, struct registry *registry,
 		}
 		registry->program->reads[registry->rules] = dependencies;
 		registry->program->rules[registry->rules++] = functions[index].entry;
+	}
+
+	/* 循環は検査済みで、呼び出し元には下位のアクセスも集約されている。
+	 * 入口にも呼び出し先にもならない関数には、アクセスを許す宣言がない。 */
+	for (size_t i = 0; i < count; i++) {
+		const ipm_boot_function_t *function = &functions[i];
+		if (!function->referenced && (function->reads || function->writes || function->uses_after))
+			return false;
 	}
 
 	return array(reader, 0) && ipm_cbor_finish(reader) == IpmCborOk;

@@ -1274,7 +1274,8 @@ static bool link_calls(ipm_boot_function_t *functions, size_t index, unsigned re
 		if (ins->op != Call) continue;
 		if (!link_calls(functions, ins->target, remaining - 1)) return false;
 
-		const ipm_boot_function_t *target = &functions[ins->target];
+		ipm_boot_function_t *target = &functions[ins->target];
+		target->referenced = true;
 		function->reads |= target->reads;
 		function->writes |= target->writes;
 		function->uses_after |= target->uses_after;
@@ -1325,6 +1326,7 @@ bool ipm_boot_verify_typed(ipm_boot_function_t *functions, size_t count, ipm_boo
 		function->reads = program.reads;
 		function->writes = 0;
 		function->uses_after = false;
+		function->referenced = false;
 		function->height = 0;
 		function->visiting = false;
 		next += program.count;

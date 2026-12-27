@@ -167,6 +167,9 @@ static void malformed_constraints(void) {
 	check_change(kind + 23, 1);
 	check_change(kind + 23, 7);
 	check_change(kind + 23, 11);
+
+	/* 同じ型の zone に付け替えて、読み取りを行う within だけを宣言から外す。 */
+	check_change(kind + 23, 10);
 	check_change(kind + 25, U64);
 
 	uint8_t *resource = kind + 26 + 3 + sizeof("::ipm::Queries::within_capacity") - 1;
