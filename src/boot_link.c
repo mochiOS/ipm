@@ -114,8 +114,9 @@ ipm_boot_result_t ipm_link_boot_modules(const uint8_t *image, size_t size, ipm_b
 	ipm_cbor_reader_t catalog = {.buf = image, .len = size};
 	uint64_t count;
 	if (image == NULL || ipm_cbor_read_array(&catalog, &count) != IpmCborOk ||
-	    count == 0 || count > MaxBootModules)
+	    count == 0)
 		return IpmBootFormat;
+	if (count > MaxBootModules) return IpmBootLimit;
 
 	for (size_t i = 0; i < count; i++) {
 		ipm_boot_module_t *module = &set->modules[i];

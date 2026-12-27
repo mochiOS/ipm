@@ -14,6 +14,13 @@ typedef enum ipm_boot_result {
 	IpmBootFormat,
 	IpmBootDependency,
 	IpmBootPolicy,
+	IpmBootVersion,
+	IpmBootLimit,
+	IpmBootType,
+	IpmBootRole,
+	IpmBootBytecode,
+	IpmBootAccess,
+	IpmBootInitialState,
 } ipm_boot_result_t;
 
 struct ipm_certificates;

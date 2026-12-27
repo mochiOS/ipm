@@ -54,10 +54,11 @@ static bool load(const char *path) {
 	return ipm_certify(&initial, &fact, 1, active);
 }
 
-static void check_change(uint8_t *field, uint8_t value) {
+static void check_change(uint8_t *field, uint8_t value, ipm_boot_result_t expected) {
 	const uint8_t saved = *field;
 	*field = value;
-	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootPolicy);
+	const ipm_boot_result_t result = ipm_check_boot_modules(image, size, &initial, &rules);
+	Assert(result == expected);
 	Assert(!rules.query_count && !rules.count);
 	*field = saved;
 }
@@ -100,7 +101,7 @@ static void check_premature_candidate(const char *name) {
 	uint8_t *operand = candidate_operand(name);
 	Assert(operand != NULL);
 	if (!operand) return;
-	check_change(operand, 4);
+	check_change(operand, 4, IpmBootRole);
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 }
 
@@ -125,21 +126,23 @@ static void registration(void) {
 	uint8_t *fields = image + (rules.queries[0].name.data - image) + rules.queries[0].name.len;
 	const uint8_t layout[] = {1, 1, 20, 12, 1, 0, 1, 0x81, 15, 0x80, 0xf6, 0x82, 1, 9};
 	Assert(memcmp(fields, layout, sizeof(layout)) == 0);
-	check_change(fields + 1, 2);
-	check_change(fields + 2, 15);
-	check_change(fields + 3, Bool);
-	check_change(fields + 4, 0);
-	check_change(fields + 4, 4);
-	check_change(fields + 5, 1);
-	check_change(fields + 6, 3);
-	check_change(fields + 12, 0);
-	check_change(fields + 13, 0);
+	check_change(fields, 0xf6, IpmBootFormat);
+	check_change(fields, 2, IpmBootVersion);
+	check_change(fields + 1, 2, IpmBootRole);
+	check_change(fields + 2, 15, IpmBootType);
+	check_change(fields + 3, Bool, IpmBootType);
+	check_change(fields + 4, 0, IpmBootRole);
+	check_change(fields + 4, 4, IpmBootRole);
+	check_change(fields + 5, 1, IpmBootRole);
+	check_change(fields + 6, 3, IpmBootType);
+	check_change(fields + 12, 0, IpmBootLimit);
+	check_change(fields + 13, 0, IpmBootLimit);
 
 	/* 照会と不変条件は同じインターフェースの名前空間に属する。 */
 	uint8_t *name = image + size - 64 - 4 - 5;
 	Assert(!memcmp(name, "valid", 5));
 	memcpy(name, "limit", 5);
-	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootRole);
 	Assert(!rules.query_count && !rules.count);
 	memcpy(name, "valid", 5);
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
@@ -161,27 +164,27 @@ static void malformed_constraints(void) {
 	}
 	uint8_t *kind = start + sizeof(name) - 1;
 	Assert(kind[0] == 1 && kind[1] == 0x75 && kind[23] == 8);
-	check_change(kind, 0);
-	check_change(kind + 2, 'x');
-	check_change(kind + 23, 4);
-	check_change(kind + 23, 1);
-	check_change(kind + 23, 7);
-	check_change(kind + 23, 11);
+	check_change(kind, 0, IpmBootRole);
+	check_change(kind + 2, 'x', IpmBootRole);
+	check_change(kind + 23, 4, IpmBootRole);
+	check_change(kind + 23, 1, IpmBootRole);
+	check_change(kind + 23, 7, IpmBootRole);
+	check_change(kind + 23, 11, IpmBootRole);
 
 	/* 同じ型の zone に付け替えて、読み取りを行う within だけを宣言から外す。 */
-	check_change(kind + 23, 10);
-	check_change(kind + 25, U64);
+	check_change(kind + 23, 10, IpmBootAccess);
+	check_change(kind + 25, U64, IpmBootAccess);
 
 	uint8_t *resource = kind + 26 + 3 + sizeof("::ipm::Queries::within_capacity") - 1;
 	Assert(resource[0] == 0 && resource[1] == 0x71 && resource[19] == 7);
-	check_change(resource, 1);
-	check_change(resource + 2, 'x');
-	check_change(resource + 19, 8);
-	check_change(resource + 21, U64);
+	check_change(resource, 1, IpmBootRole);
+	check_change(resource + 2, 'x', IpmBootRole);
+	check_change(resource + 19, 8, IpmBootRole);
+	check_change(resource + 21, U64, IpmBootAccess);
 
 	/* 同名の照会を制約として再宣言できない。 */
 	memcpy(start + sizeof(name) - 7, "report", 6);
-	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootRole);
 	Assert(!rules.query_count && !rules.count);
 	memcpy(start, name, sizeof(name) - 1);
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
@@ -293,7 +296,7 @@ static void rejects_partial_registration(void) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 	ipm_certificates_t empty = {0};
 	Assert(ipm_certify(&empty, NULL, 0, active));
-	Assert(ipm_check_boot_modules(image, size, &empty, &rules) == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &empty, &rules) == IpmBootInitialState);
 	check_empty_registration();
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 }
@@ -301,7 +304,7 @@ static void rejects_partial_registration(void) {
 static void rejects_initial_state(void) {
 	ipm_certificates_t empty = {0};
 	Assert(ipm_certify(&empty, NULL, 0, active));
-	Assert(ipm_check_boot_modules(image, size, &empty, &rules) == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &empty, &rules) == IpmBootInitialState);
 	Assert(!rules.query_count && !rules.count);
 }
 
@@ -338,7 +341,7 @@ static void resource_constraints(void) {
 static void check_unregistered_fact(const ipm_certificates_t *before, ipm_fact_t extra) {
 	ipm_certificates_t candidate = *before;
 	candidate.facts[candidate.count++] = extra;
-	Assert(ipm_check_boot_modules(image, size, &candidate, &rules) == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &candidate, &rules) == IpmBootInitialState);
 	Assert(!rules.count && !rules.query_count);
 	Assert(ipm_check_boot_modules(image, size, before, &rules) == IpmBootOk);
 	Assert(!rules.relations && !rules.automatic);
@@ -549,16 +552,16 @@ static void malformed_effects(void) {
 	/* 汎用参照を含む型表で Logical は24。型番号の符号化は2バイトになる。 */
 	const uint8_t layout[] = {1, 0, 0x18, 27, 0xf6, 1, 0, 1, 0x80, 0x81, 0x18, 24, 0xf6, 0x82, 0, 0};
 	Assert(!memcmp(fields, layout, sizeof(layout)));
-	check_change(fields + 1, 1);
-	check_change(fields + 4, U64);
-	check_change(fields + 5, 0);
-	check_change(fields + 5, 4);
-	check_change(fields + 6, 1);
-	check_change(fields + 7, 0);
-	check_change(fields + 11, 25);
-	check_change(fields + 11, 28);
-	check_change(fields + 14, 1);
-	check_change(fields + 15, 1);
+	check_change(fields + 1, 1, IpmBootType);
+	check_change(fields + 4, U64, IpmBootType);
+	check_change(fields + 5, 0, IpmBootRole);
+	check_change(fields + 5, 4, IpmBootRole);
+	check_change(fields + 6, 1, IpmBootRole);
+	check_change(fields + 7, 0, IpmBootRole);
+	check_change(fields + 11, 25, IpmBootAccess);
+	check_change(fields + 11, 28, IpmBootAccess);
+	check_change(fields + 14, 1, IpmBootFormat);
+	check_change(fields + 15, 1, IpmBootFormat);
 
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 	uint8_t args[] = {0x82, 0, 7};
@@ -632,15 +635,15 @@ static void malformed_relations(void) {
 
 	Assert(edge[1] == 7 && edge[50] == 1 && edge[51] == 0xf5 && ref[14] == 2);
 	Assert(tie[11] == 0x18 && tie[12] == 24 && tie[14] == 18);
-	check_change(edge + 1, 6);
-	check_change(edge + 34, 'X');
-	check_change(edge + 49, 'X');
-	check_change(edge + 50, 2);
-	check_change(edge + 51, 1);
-	check_change(ref + 14, 0);
-	check_change(tie + 12, 25);
-	check_change(tie + 12, 28);
-	check_change(tie + 14, 19);
+	check_change(edge + 1, 6, IpmBootType);
+	check_change(edge + 34, 'X', IpmBootType);
+	check_change(edge + 49, 'X', IpmBootType);
+	check_change(edge + 50, 2, IpmBootType);
+	check_change(edge + 51, 1, IpmBootType);
+	check_change(ref + 14, 0, IpmBootType);
+	check_change(tie + 12, 25, IpmBootAccess);
+	check_change(tie + 12, 28, IpmBootAccess);
+	check_change(tie + 14, 19, IpmBootAccess);
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 }
 
@@ -655,7 +658,7 @@ static void reversed_endpoint_signature(void) {
 
 	/* 両方とも有効な型でも、命令側の引数順が宣言と違えば登録できない。 */
 	memcpy(link + 20, reversed, sizeof(reversed) - 1);
-	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootBytecode);
 	Assert(!rules.query_count && !rules.count);
 	memcpy(link + 20, original, sizeof(original) - 1);
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
@@ -838,12 +841,12 @@ static void malformed_reference_fields(void) {
 
 	const uint8_t metadata[] = {0x81, 0x86, 1, 0, 1, 0xf5, 0, 0};
 	Assert(!memcmp(watch + 47, metadata, sizeof(metadata)));
-	check_change(watch + 49, 0);
-	check_change(watch + 50, 1);
-	check_change(watch + 51, 2);
-	check_change(watch + 52, 1);
-	check_change(watch + 53, 1);
-	check_change(watch + 54, 1);
+	check_change(watch + 49, 0, IpmBootType);
+	check_change(watch + 50, 1, IpmBootType);
+	check_change(watch + 51, 2, IpmBootType);
+	check_change(watch + 52, 1, IpmBootType);
+	check_change(watch + 53, 1, IpmBootType);
+	check_change(watch + 54, 1, IpmBootType);
 
 	/* 参照先の型と世代は初期状態でも検査する。 */
 	ipm_certificates_t graph = {.count = 2, .rule = active};
@@ -851,10 +854,10 @@ static void malformed_reference_fields(void) {
 	graph.facts[1] = (ipm_fact_t){.ref = {33, 1}, .kind = IpmProjection, .links = {{32, 1}}};
 	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootOk);
 	graph.facts[1].links[0].generation++;
-	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootInitialState);
 	graph.facts[1].links[0].generation--;
 	graph.facts[0].kind = IpmCapability;
-	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootInitialState);
 }
 
 static void typed_endpoints(void) {
@@ -1126,7 +1129,7 @@ static void relation_variants(void) {
 		const bool valid = relation_variant(i, &before) && !relation_cycle(&before);
 		const ipm_boot_result_t result = ipm_check_boot_modules(image, size, &before, &rules);
 		if (!valid) {
-			Assert(result == IpmBootPolicy && !rules.count && !rules.query_count);
+			Assert(result == IpmBootInitialState && !rules.count && !rules.query_count);
 			continue;
 		}
 
@@ -1257,7 +1260,7 @@ static void relation_order(void) {
 	Assert(ipm_boot_check_candidate(&rules, &graph, &rules.initial) == IpmPolicyInvalid);
 	Assert(ipm_boot_check_candidate(&rules, &rules.initial, &graph) == IpmPolicyInvalid);
 	Assert(ipm_boot_recheck(&rules, &graph) == IpmPolicyInvalid);
-	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &graph, &rules) == IpmBootInitialState);
 	Assert(!rules.count && !rules.query_count);
 }
 
@@ -1287,10 +1290,10 @@ static void relation_limit(void) {
 		return;
 	}
 	Assert(tie[13] == 33 && limit[3] == 33);
-	check_change(tie + 13, 31);
-	check_change(limit + 3, 31);
-	check_change(tie + 3, MaxModuleTypes);
-	check_change(tie + 3, MaxBootTypes);
+	check_change(tie + 13, 31, IpmBootAccess);
+	check_change(limit + 3, 31, IpmBootAccess);
+	check_change(tie + 3, MaxModuleTypes, IpmBootType);
+	check_change(tie + 3, MaxBootTypes, IpmBootType);
 }
 
 static void enum_query(void) {
@@ -1361,11 +1364,11 @@ static void malformed_enum(void) {
 	const uint8_t stop[] = {0x82, 0x64, 'S', 't', 'o', 'p', 2};
 	for (size_t i = 0; i + sizeof(stop) <= size; i++) {
 		if (memcmp(image + i, stop, sizeof(stop))) continue;
-		check_change(image + i + 6, 1);
+		check_change(image + i + 6, 1, IpmBootType);
 		/* 宣言から定数2が消えるため、命令検査で拒否する。 */
-		check_change(image + i + 6, 3);
+		check_change(image + i + 6, 3, IpmBootBytecode);
 		memcpy(image + i + 2, "Read", 4);
-		Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootPolicy);
+		Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootType);
 		Assert(!rules.query_count && !rules.count);
 		memcpy(image + i, stop, sizeof(stop));
 		return;
@@ -2872,7 +2875,7 @@ static void lifecycle_modes(void) {
 		return;
 	}
 	const uint64_t targets = logical_bit(32) | logical_bit(33);
-	check_change(logical + 18, 4);
+	check_change(logical + 18, 4, IpmBootType);
 	for (uint8_t mode = 0; mode < 4; mode++) {
 		logical[18] = mode;
 		ipm_certificates_t unheld = initial;
@@ -2957,10 +2960,10 @@ static void composed_pair(void) {
 static void cross_module_seal(void) {
 	const ipm_fact_t document = {.ref = {32, 1}, .kind = IpmLogical, .state = 0};
 	Assert(ipm_certify(&initial, &document, 1, active));
-	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootPolicy);
-	Assert(ipm_check_boot_operation(image, size, &initial, &rules, "::maintenance::Ops::other") == IpmBootPolicy);
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootAccess);
+	Assert(ipm_check_boot_operation(image, size, &initial, &rules, "::maintenance::Ops::other") == IpmBootAccess);
 	Assert(!rules.count && !rules.query_count && !rules.resource_count);
-	Assert(ipm_check_boot_operation(image, size, &initial, &rules, "::ipm::Ops::edit") == IpmBootPolicy);
+	Assert(ipm_check_boot_operation(image, size, &initial, &rules, "::ipm::Ops::edit") == IpmBootAccess);
 	if (ipm_check_boot_operation(image, size, &initial, &rules, maintenance_operation) != IpmBootOk) {
 		Assert(false);
 		return;

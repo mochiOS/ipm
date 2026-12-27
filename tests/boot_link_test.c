@@ -230,7 +230,20 @@ static void test_type_owner(void) {
 	Assert(!ipm_boot_type_owner(&set, &set.modules[1], name, altered));
 }
 
+/* 一覧の長さだけで判定できる上限超過と、項目が欠けた入力を区別する。 */
+static void test_catalog_limit(void) {
+	ipm_boot_set_t set = {.count = 1};
+	const uint8_t excess[] = {0x98, MaxBootModules + 1};
+	const uint8_t truncated[] = {0x98, MaxBootModules};
+
+	Assert(ipm_link_boot_modules(excess, sizeof(excess), &set) == IpmBootLimit);
+	Assert(!set.count);
+	Assert(ipm_link_boot_modules(truncated, sizeof(truncated), &set) == IpmBootFormat);
+	Assert(!set.count);
+}
+
 int main(void) {
+	RunTest(test_catalog_limit);
 	RunTest(test_dependency_order);
 	RunTest(test_all_dependency_graphs);
 	RunTest(test_full_chain);
