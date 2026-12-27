@@ -147,7 +147,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T45 | 旧別名の停止 | 部分（frame_access_test、modules-alias-change）。CPU 停止後も DMA と仲介書込みを別々に追跡。停止証拠が不足する7通りで再割当を拒否。固定枠の確保前と権限発行前に別名を照合。range で CPU 停止後の DMA・仲介予約、DMA 停止後の仲介予約、全停止後の残存1バイトを順に拒否。停止報告は試験用で実機未確認 |
 | T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。handoff-loss-replay で応答喪失から共有解除と次回起動の旧番号拒否まで、handoff-proof-loss で解除確認喪失時の停止を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。system-data-replay-test で前回の Data 読み取り承認を転送前に拒否。system-window-replay-test で別起動の機器更新を拒否。system-exec-replay-test で初期プロセスと追加サービスの旧承認を拒否。system-code-test でコード規則の取得と承認に異なる起動番号を指定して拒否を確認。isolated-nvme-release-test で停止対象の照会と隔離確認の起動番号違い、未照会の確認を拒否。modules-delegate-replay と modules-effect-replay で前回の起動の要求を3ポート、計10件確認。system-operations-test では mnu 起動時に前回の照会と変更を各1件拒否。再起動をまたぐ全要求の拒否は未確認 |
 | T47–T48 | 列挙の再現性、未登録機器と直接操作 | T47 はオブジェクト射影の全6順列で判定・依存・燃料を照合（invariant_test）。2オブジェクトと2型3辺の全120順列で、全件検証と証票再利用時の条件付き列挙、許可から拒否への変更、依存記録、燃料の境界を照合（boot_registry_test）。他のグラフや規則への一般化は未検証。T48 の一部を設定試験と専用 VM で確認。直接割り当て拡張では、署名済みの未登録プロファイルを起動前に拒否（system-profile-reject-test、system-input-profile-reject-test）。設定での raw 指定はブロック、表示、入力、NVMe で拒否。原案の完全仲介とは区別する |
-| T49 | 依存関係 | 部分（boot_link_test、modules-import、modules-import-reject）。3件の依存グラフ全512通り、64件の鎖と最大2,016辺のグラフを検査。循環はホストで、欠落、版・ダイジェストの不一致は署名検証後の VM でも拒否。boot_registry_test で登録失敗後の表の消去を確認。modules-query-import で構造体と固定配列を直接の依存先から解決。modules-alias-import で IPM が提供する固定メモリの登録と別名を外部の不変条件から参照。外部で定義した保護対象型は未対応 |
+| T49 | 依存関係 | 部分（boot_link_test、modules-import、modules-import-reject）。3件の依存グラフ全512通り、64件の鎖と最大2,016辺のグラフを検査。循環はホストで、欠落、版・ダイジェストの不一致は署名検証後の VM でも拒否。boot_registry_test で登録失敗後の表の消去を確認。modules-query-import と modules-query-values で構造体と固定配列を直接の依存先から解決。modules-alias-import で IPM が提供する固定メモリの登録と別名を外部の不変条件から参照。外部で定義した保護対象型は未対応 |
 | T50 | 祖先制限 | memory_test では親の制限時と隔離時に、停止通知前から旧許可表の出力を止め、応答喪失と再試行を経ても発行済みの行を保持。parent-cutoff、shorten では子の予約後に親から委任権限だけを外し、残回数があってもIPMの再認可とmBootの旧許可による実行を拒否。未使用の取消記録と非公開ページの維持をVMで確認。multi-parent-cutoff（1・3 vCPU）では1件を発行し、2件目の登録直後に親を制限。発行は1件だけで、私有ページの復元、再送時の結果保持、残り1枠での新規要求の拒否を確認。mBootのホスト試験では発行済み3件と予約中1件の遮断、部分解除、遅延完了後の再試行、別種の発行の停止待ちを確認。mBootで登録時の範囲を発行・停止に共用し、逆順の発行と、許可表への重複しない最大3件の追記をホストで検査。VMでは既定1件、明示設定時の2件・3件の非重複割り当て、重複拒否と一括遮断後の私有ページ復元を確認（multi-two、multi）。multi-loss では各行の応答喪失後も公開・登録・実行が各3回であることを照合。復旧時は残り枠から最終行だけを再申請可能 |
 | T51 | 公開応答の喪失と状態照合 | reply-loss、multi-loss、modules-multi-reserve で公開・登録・実行の応答を破棄し、再発行せずに公開状態と操作別の結果を照会する順序を照合。複数件では追記前と一括遮断後の版の取得も確認。登録・実行で版が進んだ後の追記には確定済みの候補と射影の一致を要求し、参照とダイジェスト計68バイトを個別に変更して拒否を確認。同一起動で観測済みの版より古い状態、同一版で異なる記述子、同一版での遮断解除、永久閉鎖の撤回を拒否。停止要求と状態照会を維持（eap1_status_test、競合はホスト試験のみ） |
 | T52 | 発行準備と遮断 | mBoot のホスト試験で発行準備中の遮断を挟み、未消費の取消と先行発行の範囲維持を照合。VM では準備直後の停止（prepare-close）、引き渡し後の停止（handoff-status）、照会応答の連続喪失（execute-loss）を検査。multi-prepare-close と multi-handoff-status（KVM、1・3 vCPU）は1件目の共有を維持して2件目の引き渡し前後で遮断し、実発行数がそれぞれ1件・2件であること、私有ページの復元、再送結果、新規要求の拒否を確認。停止一覧の最終行と操作別照会で消費の有無が矛盾した場合は確定しない。IPM の送信と書き込みは stop_at_packet_handoff と stop_at_write_boundary で停止と引き渡しを2スレッドで競合させる。mBoot の VM 試験では停止順を固定しており、同一制御への複数 CPU からの同時発行は未検証 |
@@ -985,6 +985,16 @@ IPM が型付き引数と状態を検査し、受付記録と同時に返却枠�
 modules-query は eac で構築した `::ipm` の署名済みモジュールを使う。
 modules-query-import では同じ照会の Report に含まれる構造体 Stats と
 固定長配列 Tags を別の署名済みモジュール ::contract に置く。
+
+第34.9節の共有型を試す modules-query-values では、同じ照会に対して
+`eac compile --module ::contract --version 1.0.0 --idl tests/shared_values.idl --output values.eam`
+で型だけを定義し、通常どおり署名して取り込む。実行項目を持たない依存先では
+列挙型、通常構造体、固定配列だけを扱う。IPM は型の展開を検査し、関数、操作、制約、
+不変条件、資源契約を登録しない。直接の利用側が存在しない構成は拒否する。
+boot_registry_test で各表の形式異常、空でない操作・制約・不変条件・資源契約、
+単独登録の拒否を検査した。AMD-V では照会の返却上限と操作制約を確認した。
+実行コードを持つモジュールでは従来どおり不変条件を必須とする。
+
 IPM は起動一覧、依存先、モジュール本体の名前をそれぞれ検査する。
 mBoot と同じく、ASCII の識別子を :: で修飾した 255 バイト以内の名前に限定し、
 組み込みの ::ea とその配下を拒否する。boot_link_test では一覧と本体の名前が

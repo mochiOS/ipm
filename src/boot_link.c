@@ -169,6 +169,7 @@ ipm_boot_result_t ipm_link_boot_modules(const uint8_t *image, size_t size, ipm_b
 	while (ready) {
 		const unsigned i = (unsigned)__builtin_ctzll(ready);
 		ready &= ready - 1;
+		set->modules[i].imported = users[i] != 0;
 		set->order[end++] = (uint8_t)i;
 		linked |= UINT64_C(1) << i;
 

@@ -253,6 +253,8 @@ bool ipm_boot_read_scalar(ipm_cbor_reader_t *reader, uint8_t type, uint64_t *val
 
 ipm_boot_result_t ipm_boot_read_declaration(ipm_cbor_reader_t *reader, ipm_boot_function_t *function,
 					    ipm_boot_order_t order);
+ipm_boot_result_t ipm_boot_check_layout(const ipm_boot_types_t *types);
+
 ipm_boot_result_t ipm_boot_check_functions(ipm_boot_function_t *functions, size_t count,
 					   ipm_boot_code_t *code, const ipm_boot_types_t *types);
 

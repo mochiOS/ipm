@@ -241,6 +241,11 @@ static ipm_boot_result_t layout(const ipm_boot_types_t *types, uint8_t *widths) 
 	return IpmBootOk;
 }
 
+ipm_boot_result_t ipm_boot_check_layout(const ipm_boot_types_t *types) {
+	uint8_t widths[MaxBootTypes];
+	return layout(types, widths);
+}
+
 /* 検証中だけ型番号の外側に参照先のスロット番号を保持する。 */
 static uint16_t value_words(const struct program *program, uint16_t type) {
 	return type < MaxBootTypes ? program->words[type] : 1;

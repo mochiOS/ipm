@@ -3001,23 +3001,55 @@ static bool append_module(const char *path, size_t digest) {
 	return true;
 }
 
-static bool load_pair(const char *owner, const char *consumer) {
-	static const uint8_t second[] = "\x84\x6d::maintenance\x83\x01\x00\x00\x58\x20";
+static size_t catalog_entry(const char *name) {
+	const size_t length = strlen(name);
+	image[size++] = 0x84;
+	image[size++] = (uint8_t)(0x60 + length);
+	memcpy(image + size, name, length);
+	size += length;
+	memcpy(image + size, "\x83\x01\x00\x00\x58\x20", 6);
+	size += 6;
+	const size_t digest = size;
+	size += 32;
+	image[size++] = 0x58;
+	image[size++] = 32;
+	size += 32;
+	return digest;
+}
+
+static bool load_pair(const char *owner, const char *consumer, const char *first, const char *second) {
 	memset(image, 0, sizeof(image));
-	memcpy(image, catalog, sizeof(catalog));
 	image[0] = 0x82;
-	const size_t first = sizeof(catalog);
-	size = first + 32;
-	image[size++] = 0x58;
-	image[size++] = 32;
-	size += 32;
-	memcpy(image + size, second, sizeof(second) - 1);
-	const size_t digest = size + sizeof(second) - 1;
-	size = digest + 32;
-	image[size++] = 0x58;
-	image[size++] = 32;
-	size += 32;
-	return append_module(owner, first) && append_module(consumer, digest);
+	size = 1;
+	const size_t provider = catalog_entry(first);
+	const size_t user = catalog_entry(second);
+	return append_module(owner, provider) && append_module(consumer, user);
+}
+
+static void shared_values_alone(void) {
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootDependency);
+	Assert(!rules.query_count && !rules.count && !rules.code.count);
+}
+
+static void shared_values(void) {
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	Assert(rules.query_count == 3 && rules.count == 1);
+	ipm_boot_set_t set;
+	if (ipm_link_boot_modules(image, size, &set) != IpmBootOk) {
+		Assert(false);
+		return;
+	}
+
+	/* 関数、操作、制約、不変条件、資源契約はどれも空でなければならない。 */
+	ipm_cbor_reader_t reader = set.modules[0].definitions;
+	Assert(ipm_cbor_skip_value(&reader) == IpmCborOk);
+	uint8_t *tables = image + (reader.buf - image) + reader.offset;
+	Assert(reader.len - reader.offset == 5);
+	for (size_t i = 0; i < 5; i++) {
+		Assert(tables[i] == 0x80);
+		check_change(tables + i, 0xf6, IpmBootFormat);
+		if (i) check_change(tables + i, 0x81, IpmBootFormat);
+	}
 }
 
 /* 同じ二つの候補に対し、拒否した規則を個別に確認する。 */
@@ -3143,7 +3175,16 @@ static void initial_rule_limit(void) {
 }
 
 int main(int argc, char **argv) {
-	if (argc != 14 || !load(argv[1])) return 1;
+	if (argc != 16 || !load(argv[1])) return 1;
+	if (!load_pair(argv[14], argv[15], "::contract", "::ipm")) return 1;
+	RunTest(shared_values);
+	memset(image, 0, sizeof(image));
+	image[0] = 0x81;
+	size = 1;
+	const size_t digest = catalog_entry("::contract");
+	if (!append_module(argv[14], digest)) return 1;
+	RunTest(shared_values_alone);
+	if (!load(argv[1])) return 1;
 	RunTest(registration);
 	RunTest(query_candidate);
 	RunTest(malformed_constraints);
@@ -3203,7 +3244,7 @@ int main(int argc, char **argv) {
 	RunTest(parallel_retirement);
 #endif
 	RunTest(lifecycle_modes);
-	if (!load_pair(argv[8], argv[9])) return 1;
+	if (!load_pair(argv[8], argv[9], "::ipm", "::maintenance")) return 1;
 	RunTest(cross_module_seal);
 	if (!load(argv[10])) return 1;
 	RunTest(authenticated_mode);

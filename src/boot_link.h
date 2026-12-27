@@ -25,6 +25,8 @@ enum { MaxBootModules = 64 };
 typedef struct ipm_boot_module {
 	ipm_cbor_span_t name;
 	uint16_t version[3];
+	bool imported;
+	bool defines_value;
 	const uint8_t *digest;
 	ipm_cbor_reader_t definitions;
 	uint64_t imports;

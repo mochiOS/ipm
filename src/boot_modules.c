@@ -457,6 +457,7 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 	enum { ValueType, SystemType, RestrictedType } access[MaxBootTypes];
 	ipm_cbor_reader_t bodies[MaxBootTypes];
 	size_t next = CoreTypes;
+	module->defines_value = false;
 	for (size_t pos = 0; pos < count; pos++) {
 		ipm_cbor_reader_t entry = *reader;
 		ipm_cbor_span_t name;
@@ -486,7 +487,10 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 		if (!owner) return IpmBootDependency;
 		/* 提供元・直接依存・記述子の一致を確認した型に限って解釈する。 */
 		access[i] = ValueType;
-		if (!named(owner->name, "::ipm")) continue;
+		if (!named(owner->name, "::ipm")) {
+			if (owner == module) module->defines_value = true;
+			continue;
+		}
 		access[i] = owner == module || selected || ledger_type(name) ? SystemType : RestrictedType;
 	}
 
@@ -786,12 +790,26 @@ static ipm_boot_result_t constraint_table(ipm_boot_module_t *module, struct regi
 	return IpmBootOk;
 }
 
+/* 第34.9節の共有値型は直接の依存先に限り、実行項目を一つも登録しない。 */
+static ipm_boot_result_t shared_values(ipm_boot_module_t *module, const ipm_boot_types_t *types) {
+	if (!module->imported || !module->defines_value) return IpmBootDependency;
+	for (size_t i = CoreTypes; i < MaxModuleTypes && types->names[i].len; i++) {
+		if (!types->records[i].count && !types->enums[i].count) return IpmBootType;
+	}
+
+	ipm_cbor_reader_t *reader = &module->definitions;
+	if (!array(reader, 0) || !array(reader, 0) || !array(reader, 0) || !array(reader, 0) ||
+	    ipm_cbor_finish(reader) != IpmCborOk) return IpmBootFormat;
+	return ipm_boot_check_layout(types);
+}
+
 /* 先に宣言を集め、前方参照を含む全関数を検証してから規則を登録する。 */
 static ipm_boot_result_t stage_module(ipm_boot_module_t *module, struct registry *registry,
 			 const ipm_boot_types_t *types) {
 	ipm_cbor_reader_t *reader = &module->definitions;
 	uint64_t count;
-	if (ipm_cbor_read_array(reader, &count) != IpmCborOk || !count) return IpmBootFormat;
+	if (ipm_cbor_read_array(reader, &count) != IpmCborOk) return IpmBootFormat;
+	if (!count) return shared_values(module, types);
 	if (count > MaxBootFunctions) return IpmBootLimit;
 
 	ipm_boot_function_t functions[MaxBootFunctions];
