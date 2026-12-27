@@ -608,28 +608,34 @@ static ipm_memory_capability_t serve(
 		finish(2);
 	policy.fallback = control.target;
 	ipm_boot_rules_t rules;
-#if defined(IPM_TEST_SEAL) || defined(IPM_TEST_PAIR)
+#if defined(IPM_TEST_SEAL) || defined(IPM_TEST_PAIR) || defined(IPM_EXTERNAL_OBJECTS)
 	if (!info || !info->module_size) finish(47);
 #endif
 	if (info && info->module_size) {
-#ifdef IPM_TEST_SEAL
-		const ipm_boot_result_t result = ipm_check_memory_modules(
-			(const uint8_t *)info->module_start, info->module_size, &policy, &rules,
-			maintenance_operation);
-		if (result == IpmBootOk && (!seal_preserved(&rules, "::ipm::Ops::edit") ||
-		    !seal_preserved(&rules, maintenance_operation))) finish(47);
-#else
-		const ipm_boot_result_t result = ipm_check_memory_modules(
-			(const uint8_t *)info->module_start, info->module_size, &policy, &rules, NULL);
+		ipm_boot_profile_t profile = {0};
+#ifdef IPM_EXTERNAL_OBJECTS
+		static const ipm_boot_object_t external[] = {
+#include "external_objects.inc"
+		};
+		profile.objects = external;
+		profile.count = sizeof(external) / sizeof(external[0]);
 #endif
+#ifdef IPM_TEST_SEAL
+		profile.operation = maintenance_operation;
+#endif
+		const ipm_boot_result_t result = ipm_bind_memory_modules(
+			(const uint8_t *)info->module_start, info->module_size, &policy, &rules, profile);
 		if (result == IpmBootDependency) finish(48);
 		if (result != IpmBootOk) finish(47);
+#ifdef IPM_TEST_SEAL
+		if (!seal_preserved(&rules, "::ipm::Ops::edit") ||
+		    !seal_preserved(&rules, maintenance_operation)) finish(47);
+#endif
 #ifdef IPM_TEST_PAIR
 		if (!pair_preserved(&rules)) finish(47);
 		static const char pair[] = "EA pair: unequal and excess rejected; equal total preserved\n";
 		call(Console, (uintptr_t)pair, sizeof(pair) - 1);
 #endif
-		policy.rules = &rules;
 	}
 
 #ifdef IPM_LOGICAL_REPAIR

@@ -3077,6 +3077,43 @@ static void imported_objects(void) {
 	Assert(ipm_check_boot_modules(image, size, &changed, &rules) == IpmBootInitialState);
 }
 
+/* 読取り専用の初期値を実際のメモリ台帳と一緒に再検査する。 */
+static void external_boot_profile(void) {
+	ipm_memory_object_t memory[] = {
+		{.ref = {1, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
+		{{2, 1}, 1, IpmMemoryRegion, IpmActive, {.region = {{{1, 1}, 0, 4096}, {1, 1}, true}}},
+		{{8, 1}, 1, IpmCapability, IpmActive, {.capability = {.holder = {1, 1}, .target = {2, 1}}}}};
+	ipm_memory_policy_t policy = {.objects = memory, .count = 3};
+	Assert(ipm_memory_certify(&policy));
+	ipm_boot_object_t objects[] = {
+		{{(const uint8_t *)"::contract::Counter", 19}, 32, UINT64_MAX},
+		{{(const uint8_t *)"::contract::Item", 16}, 95, 10}};
+	const ipm_boot_profile_t profile = {.objects = objects, .count = 2};
+
+	objects[1].type.len--;
+	Assert(ipm_bind_memory_modules(image, size, &policy, &rules, profile) == IpmBootType);
+	objects[1].type.len++;
+	objects[1].id = 32;
+	Assert(ipm_bind_memory_modules(image, size, &policy, &rules, profile) == IpmBootInitialState);
+	objects[1].id = 95;
+	objects[1].state = 11;
+	Assert(ipm_bind_memory_modules(image, size, &policy, &rules, profile) == IpmBootInitialState);
+	Assert(!policy.rules && policy.registry.count == 3 && !rules.external_count);
+
+	objects[1].state = 10;
+	Assert(ipm_bind_memory_modules(image, size, &policy, &rules, profile) == IpmBootOk);
+	Assert(policy.rules == &rules && policy.registry.count == 5);
+	Assert(policy.registry.facts[3].state == UINT64_MAX);
+	Assert(policy.registry.facts[4].ref.id == 95 && policy.registry.facts[4].state == 10);
+
+	objects[1].state = 0;
+	Assert(ipm_bind_memory_modules(image, size, &policy, &rules, profile) == IpmBootPolicy);
+	Assert(ipm_memory_certify(&policy));
+	Assert(ipm_same_projection(&policy.registry, &rules.initial));
+	Assert(ipm_boot_graph(&policy.registry, &rules));
+	Assert(policy.registry.facts[4].state == 10);
+}
+
 static void shared_values_alone(void) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootDependency);
 	Assert(!rules.query_count && !rules.count && !rules.code.count);
@@ -3229,6 +3266,7 @@ int main(int argc, char **argv) {
 	if (argc != 18 || !load(argv[1])) return 1;
 	if (!load_pair(argv[16], argv[17], "::contract", "::ipm")) return 1;
 	RunTest(imported_objects);
+	RunTest(external_boot_profile);
 	if (!load_pair(argv[14], argv[15], "::contract", "::ipm")) return 1;
 	RunTest(shared_values);
 	memset(image, 0, sizeof(image));

@@ -189,7 +189,17 @@ static bool certify_current(ipm_memory_policy_t *policy) {
 	}
 
 	/* 全対象の参照を検査してから、登録時の世代ごとに退役・破棄を記録する。 */
-	if (!ipm_certify(&policy->registry, facts, policy->count, consistent)) return false;
+	size_t count = policy->count;
+	if (policy->rules && policy->rules->external_count) {
+		const ipm_certificates_t *initial = &policy->rules->initial;
+		if (initial->count > IpmInvariantCapacity) return false;
+		for (size_t i = 0; i < initial->count; i++) {
+			if (!ipm_external_kind(initial->facts[i].kind)) continue;
+			if (count == IpmInvariantCapacity) return false;
+			facts[count++] = initial->facts[i];
+		}
+	}
+	if (!ipm_certify(&policy->registry, facts, count, consistent)) return false;
 	if (policy->registered) {
 		memcpy(policy->lifecycle, lifecycle, sizeof(lifecycle));
 		policy->lifecycle_count = (uint8_t)policy->count;

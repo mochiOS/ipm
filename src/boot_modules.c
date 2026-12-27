@@ -943,9 +943,42 @@ static ipm_policy_result_t evaluate_rule(const ipm_boot_rules_t *rules, size_t i
 	return ipm_boot_call(rules->rules[index], &view, NULL, NULL);
 }
 
+/* 型番号はモジュールの検証後に解決し、前回起動の番号を引き継がない。 */
+static uint8_t external_kind(const ipm_boot_rules_t *rules, ipm_cbor_span_t name) {
+	if (!name.data || !name.len || name.len > 255) return 0;
+	for (size_t i = 0; i < rules->external_count; i++) {
+		const ipm_cbor_span_t type = rules->external[i];
+		if (name.len == type.len && !memcmp(name.data, type.data, name.len))
+			return (uint8_t)(IpmExternal + i);
+	}
+	return 0;
+}
+
+static ipm_boot_result_t seed_external(ipm_boot_rules_t *rules, const ipm_boot_profile_t *profile) {
+	ipm_certificates_t *initial = &rules->initial;
+	if (!profile->objects || initial->count > IpmInvariantCapacity ||
+	    profile->count > IpmInvariantCapacity - initial->count) return IpmBootLimit;
+
+	ipm_fact_t facts[IpmInvariantCapacity];
+	for (size_t i = 0; i < initial->count; i++) facts[i] = initial->facts[i];
+	uint64_t previous = LogicalFirst - 1;
+	for (size_t i = 0; i < profile->count; i++) {
+		const ipm_boot_object_t *entry = &profile->objects[i];
+		const uint8_t kind = external_kind(rules, entry->type);
+		if (!kind) return IpmBootType;
+		if (entry->id <= previous || entry->id > LogicalLast) return IpmBootInitialState;
+		facts[initial->count + i] = (ipm_fact_t){
+			.ref = {entry->id, 1}, .kind = kind, .state = entry->state};
+		previous = entry->id;
+	}
+	return ipm_certify(initial, facts, initial->count + profile->count, initial->rule)
+		? IpmBootOk : IpmBootInitialState;
+}
+
 static ipm_boot_result_t stage_boot_modules(const uint8_t *image, size_t size,
 					    const ipm_certificates_t *initial, ipm_boot_rules_t *rules,
-					    const char *operation, const ipm_memory_policy_t *resources) {
+					    const ipm_boot_profile_t *profile, const ipm_memory_policy_t *resources) {
+	const char *operation = profile->operation;
 	rules->external_count = 0;
 	rules->ledger_required = false;
 	rules->relations = rules->strong = rules->dependency = 0;
@@ -984,6 +1017,11 @@ static ipm_boot_result_t stage_boot_modules(const uint8_t *image, size_t size,
 
 	/* 外部型の読取り専用原本も検査完了までは非公開。失敗時は登録表ごと破棄する。 */
 	rules->initial = *initial;
+	if (profile->count) {
+		const ipm_boot_result_t status = seed_external(rules, profile);
+		if (status != IpmBootOk) return status;
+		initial = &rules->initial;
+	}
 	if (!ipm_boot_graph(initial, rules)) return IpmBootInitialState;
 	for (size_t i = 0; i < registry.rules; i++) {
 		const ipm_policy_result_t verdict = evaluate_rule(rules, i, initial, resources);
@@ -1004,11 +1042,11 @@ ipm_boot_result_t ipm_check_boot_modules(const uint8_t *image, size_t size,
 
 static ipm_boot_result_t check_modules(const uint8_t *image, size_t size,
 				       const ipm_certificates_t *initial, ipm_boot_rules_t *rules,
-				       const char *operation, const ipm_memory_policy_t *resources) {
+				       const ipm_boot_profile_t *profile, const ipm_memory_policy_t *resources) {
 	if (!rules) return IpmBootPolicy;
 
 	/* 成功時は登録表を複製しない。失敗時は借用中の宣言と検査途中の命令も破棄する。 */
-	const ipm_boot_result_t result = stage_boot_modules(image, size, initial, rules, operation, resources);
+	const ipm_boot_result_t result = stage_boot_modules(image, size, initial, rules, profile, resources);
 	if (result != IpmBootOk) memset(rules, 0, sizeof(*rules));
 	return result;
 }
@@ -1016,13 +1054,21 @@ static ipm_boot_result_t check_modules(const uint8_t *image, size_t size,
 ipm_boot_result_t ipm_check_boot_operation(const uint8_t *image, size_t size,
 					   const ipm_certificates_t *initial,
 					   ipm_boot_rules_t *rules, const char *operation) {
-	return check_modules(image, size, initial, rules, operation, NULL);
+	const ipm_boot_profile_t profile = {.operation = operation};
+	return check_modules(image, size, initial, rules, &profile, NULL);
 }
 
-ipm_boot_result_t ipm_check_memory_modules(const uint8_t *image, size_t size,
-					   const ipm_memory_policy_t *policy,
-					   ipm_boot_rules_t *rules, const char *operation) {
-	return check_modules(image, size, policy ? &policy->registry : NULL, rules, operation, policy);
+ipm_boot_result_t ipm_bind_memory_modules(const uint8_t *image, size_t size,
+					  ipm_memory_policy_t *policy, ipm_boot_rules_t *rules,
+					  ipm_boot_profile_t profile) {
+	if (!policy || policy->rules) return IpmBootPolicy;
+	const ipm_boot_result_t status = check_modules(image, size, &policy->registry, rules, &profile, policy);
+	if (status != IpmBootOk) return status;
+
+	/* 通信開始前に全検査が通った初期値と規則を同時に確定する。 */
+	if (profile.count) policy->registry = rules->initial;
+	policy->rules = rules;
+	return IpmBootOk;
 }
 
 /* 起動時の証明を再利用できるのは、規則から見える集合と値が一致する場合だけ。 */

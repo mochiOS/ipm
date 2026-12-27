@@ -16,9 +16,20 @@ ipm_boot_result_t ipm_check_boot_operation(const uint8_t *image, size_t size,
 					   struct ipm_boot_rules *rules, const char *operation);
 
 struct ipm_memory_policy;
-ipm_boot_result_t ipm_check_memory_modules(const uint8_t *image, size_t size,
-					   const struct ipm_memory_policy *policy,
-					   struct ipm_boot_rules *rules, const char *operation);
+typedef struct ipm_boot_object {
+	ipm_cbor_span_t type;
+	uint64_t id, state;
+} ipm_boot_object_t;
+
+typedef struct ipm_boot_profile {
+	const char *operation;
+	const ipm_boot_object_t *objects;
+	size_t count;
+} ipm_boot_profile_t;
+
+ipm_boot_result_t ipm_bind_memory_modules(const uint8_t *image, size_t size,
+					  struct ipm_memory_policy *policy,
+					  struct ipm_boot_rules *rules, ipm_boot_profile_t profile);
 
 enum { MaxBootModules = 64 };
 

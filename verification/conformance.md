@@ -1019,7 +1019,23 @@ boot_registry_test は定義元の Counter と Item のうち Item だけを利�
 異なるローカル番号で同じ状態を読む。件数と値の違反、未登録型、追加、削除、世代変更、
 参照の追加、通常変更と修復による値の更新を拒否する。AMD-V では外部型の初期集合が
 空の状態で、双方の署名済み不変条件を登録し、既存の3照会と操作制約を確認した。
-実体のある外部型の評価はホスト試験に限る。
+同じ試験の external_boot_profile は、初期値の全検査が通るまでメモリ台帳と規則を
+公開せず、再登録を拒否し、台帳の再検査後も原本の値が残ることを確認する。
+
+mBoot の保護起動設定で external_objects を指定すると、IPM のビルド時に
+型名、論理 ID、符号なし64ビットの値を読み取り専用データにする。例は次のとおり。
+
+```toml
+external_objects = "::contract::Counter@32=100,::contract::Item@33=10"
+```
+
+機器の直接割当がない保護構成で IPM に EAM を指定する。ID は32から95の昇順で、
+通常の変更および復旧の対象と重ねない。登録数の上限は既存のメモリ台帳と合わせて
+16件。世代は1で、起動後の変更や別の起動への引継ぎは行わない。
+AMD-V の modules-query-objects-live で上記の値と3件の照会を検査した。
+modules-query-objects-reject は Item を11に変更し、modules-query-objects-unknown は
+未登録の Other を指定する。両方とも mBoot の2件の署名検証を通過し、IPM が
+通信開始前に理由47で停止した。通常のデスクトップ起動での検証は未実施。
 
 IPM は全モジュールの型、操作、宣言した読み取り範囲、初期状態の不変条件を確認してから
 照会を登録する。版1、SELF、有限の返却枠、書込みなしを対象とし、認可、操作制約、照会本体には
@@ -3037,6 +3053,9 @@ mBoot のルートで次のように実行すると、試行ごとに新しい�
 EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-import
 EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-query-values
 EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-query-objects
+EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-query-objects-live
+EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-query-objects-reject
+EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-query-objects-unknown
 EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-replaced
 EA_EVIDENCE_DIR=output/evidence scripts/test-ea-status.sh modules-invalid-signature
 for test in header-magic header-version header-size header-reserved header-hash \
