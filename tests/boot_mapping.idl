@@ -8,9 +8,15 @@ module ipm {
     @ea::reference("::ipm::MemoryRegion")
     struct MemoryRegionRef { ea::ObjectRef value; };
 
+    @ea::resource_record(ea::RESOURCE_MEMORY_BYTES)
+    struct MemoryResource { uint64 extent; };
+
+    @ea::resource_reference("::ipm::MemoryResource")
+    struct MemoryResourceRef { ea::ResourceRef value; };
+
     interface Rules {
         @ea::resource_constraint("::ipm::MemoryRegion")
-        @ea::reads("::ipm::MemoryRegion")
+        @ea::reads("::ipm::MemoryRegion,::ipm::MemoryResource")
         ea::PolicyResult mapping();
 
         @ea::invariant

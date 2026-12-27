@@ -169,7 +169,14 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 
 `frame_access_test` で別名・境界・世代・燃料・型付き命令を、
 `memory_test` で割り当て要求からの件数取得と長さの読取りを確認した。
-eac による命令生成と署名済みモジュールでの実行は未確認。
+eac は `@ea::resource_record(ea::RESOURCE_MEMORY_BYTES)` と
+`@ea::resource_reference` から読取り専用の型を生成する。
+`ea_ipm_MemoryResource_overlap` は両辺の型を指定した HOST 16 に変換する。
+KVM の 1、3 vCPU で署名済みの二つの制約を実行した。
+`modules-authority` は同じ登録内の1バイトの重なりと隣接の区別を検査する。
+`modules-overlap-fault` は終端を超える照会で規則が許可を返そうとしても、
+要求が評価エラーとなり、非公開のまま停止を確認できることを検査する。
+複数登録の別名はホスト試験のみで、VM の固定台帳は1件。
 固定台帳以外の資源種別、別名レコードの列挙、Query と不変条件での参照は未対応。
 
 ## 要求キー（第27.3、32.1節）
