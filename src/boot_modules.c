@@ -4,6 +4,7 @@
  */
 
 #include "boot_link.h"
+#include "boot_name.h"
 #include "boot_policy.h"
 #include "memory_claim.h"
 
@@ -95,31 +96,9 @@ static bool core_types(ipm_cbor_reader_t *reader, bool *extended) {
 	       opaque(reader, "::ea::View", 1);
 }
 
-static bool identifier(ipm_cbor_span_t name) {
-	if (name.len == 0) return false;
-	for (size_t i = 0; i < name.len; i++) {
-		const uint8_t c = name.data[i];
-		if (c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) continue;
-		if (i == 0 || c < '0' || c > '9') return false;
-	}
-	return true;
-}
-
-static bool qualified_suffix(ipm_cbor_span_t name, size_t offset) {
-	if (offset >= name.len) return false;
-	while (offset < name.len) {
-		if (name.len - offset < 3 || memcmp(name.data + offset, "::", 2) != 0) return false;
-		offset += 2;
-		const size_t start = offset;
-		while (offset < name.len && name.data[offset] != ':') offset++;
-		if (!identifier((ipm_cbor_span_t){name.data + start, offset - start})) return false;
-	}
-	return true;
-}
-
 static bool owns_name(ipm_cbor_span_t module, ipm_cbor_span_t name) {
 	return name.len > module.len && !memcmp(name.data, module.data, module.len) &&
-		qualified_suffix(name, module.len);
+		ipm_boot_qualified_suffix(name, module.len);
 }
 
 struct registry {
@@ -222,7 +201,7 @@ static uint8_t member_id(const ipm_boot_types_t *types, ipm_cbor_span_t name) {
 }
 
 static bool unique_field(const ipm_cbor_span_t *names, size_t count, ipm_cbor_span_t field) {
-	if (field.len > 255 || !identifier(field)) return false;
+	if (!ipm_boot_identifier(field)) return false;
 	for (size_t i = 0; i < count; i++) {
 		if (names[i].len == field.len && !memcmp(names[i].data, field.data, field.len))
 			return false;
@@ -326,7 +305,7 @@ static bool projected_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, s
 	if (!array(reader, 4) || !number(reader, 6) || !array(reader, 2) ||
 	    !array(reader, 2) || !text(reader, "state") || !text(reader, "::ea::U64") ||
 	    !array(reader, 2) || ipm_cbor_read_text(reader, &field) != IpmCborOk ||
-	    !identifier(field) || named(field, "state") || !text(reader, "::ipm::LogicalRef") ||
+	    !ipm_boot_identifier(field) || named(field, "state") || !text(reader, "::ipm::LogicalRef") ||
 	    !lifecycle(reader, types, kind) || !array(reader, 1) || !array(reader, 6) ||
 	    !number(reader, 1) || !number(reader, 0) ||
 	    ipm_cbor_read_uint(reader, &retention) != IpmCborOk || retention > 1 ||
@@ -494,7 +473,7 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 			continue;
 		}
 
-		if (next >= MaxModuleTypes || !qualified_suffix(name, 0)) return IpmBootType;
+		if (next >= MaxModuleTypes || !ipm_boot_qualified_suffix(name, 0)) return IpmBootType;
 		const size_t i = next++;
 		previous = types->names[i] = name;
 		*reader = entry;
@@ -820,7 +799,7 @@ static ipm_boot_result_t stage_module(ipm_boot_module_t *module, struct registry
 	for (size_t i = 0; i < count; i++) {
 		ipm_cbor_span_t name;
 		if (!array(reader, 5) || ipm_cbor_read_text(reader, &name) != IpmCborOk ||
-		    !ordered(previous, name) || !identifier(name)) return IpmBootFormat;
+		    !ordered(previous, name) || !ipm_boot_identifier(name)) return IpmBootFormat;
 		const ipm_boot_result_t status = ipm_boot_read_declaration(reader, &functions[i], types->order);
 		if (status != IpmBootOk) return status;
 		functions[i].name = name;

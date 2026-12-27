@@ -4,6 +4,7 @@
  */
 
 #include "boot_link.h"
+#include "boot_name.h"
 #include "ipm_endian.h"
 
 #include <stdbool.h>
@@ -22,9 +23,16 @@ static int compare(ipm_cbor_span_t left, ipm_cbor_span_t right) {
 	return order != 0 ? order : (left.len > right.len) - (left.len < right.len);
 }
 
+/* Core の名前空間は組み込み型専用。::east など別の名前は制限しない。 */
+static bool module_name(ipm_cbor_span_t name) {
+	if (!ipm_boot_qualified_suffix(name, 0)) return false;
+	if (name.len < 4 || memcmp(name.data, "::ea", 4)) return true;
+	return name.len > 4 && name.data[4] != ':';
+}
+
 static bool identity(ipm_cbor_reader_t *reader, ipm_boot_module_t *module) {
 	if (ipm_cbor_read_text(reader, &module->name) != IpmCborOk ||
-	    module->name.len == 0 || module->name.len > 255 || !array(reader, 3))
+	    !module_name(module->name) || !array(reader, 3))
 		return false;
 
 	for (unsigned i = 0; i < 3; i++) {

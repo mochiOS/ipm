@@ -231,6 +231,52 @@ static void test_no_partial_link(void) {
 	}
 }
 
+/* 一覧と本体に同じ名前を記録し、名前自体の妥当性を調べる。 */
+static void single_module(struct image *image, const char *name) {
+	const size_t len = strlen(name);
+	const uint8_t text[] = {(uint8_t)(len < 24 ? 0x60 + len : 0x78), (uint8_t)len};
+	const uint8_t hash[34] = {0x58, 32, 1};
+
+	image->size = 0;
+	append(image, "\x81\x84", 2);
+	append(image, text, len < 24 ? 1 : 2);
+	append(image, name, len);
+	append(image, "\x83\x01\x00\x00", 4);
+	const size_t identity_size = image->size - 2;
+	append(image, hash, sizeof(hash));
+	append(image, hash, sizeof(hash));
+
+	const size_t start = image->size;
+	append(image, (const uint8_t[128]){0}, 128);
+	image->bytes[start + 24] = 1;
+	append(image, "\x89", 1);
+	append(image, image->bytes + 2, identity_size);
+	append(image, "\x80\x80\x80\x80\x80\x80\x80", 7);
+	const size_t length = image->size - start - 128;
+	image->bytes[start + 16] = (uint8_t)length;
+	image->bytes[start + 17] = (uint8_t)(length >> 8);
+	append(image, (const uint8_t[64]){0}, 64);
+}
+
+static void test_module_names(void) {
+	struct image image;
+	ipm_boot_set_t set;
+	const char *invalid[] = {"abc", "::0", "::a::", "::a:b", "::a::::b", "::a::0b",
+				 "::a-b", "::ea", "::ea::core", "::é"};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		single_module(&image, invalid[i]);
+		Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootFormat);
+		Assert(set.count == 0);
+	}
+
+	single_module(&image, "::east::_M2");
+	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootOk);
+	char longest[256] = "::";
+	memset(longest + 2, 'a', 253);
+	single_module(&image, longest);
+	Assert(ipm_link_boot_modules(image.bytes, image.size, &set) == IpmBootOk);
+}
+
 static void test_type_owner(void) {
 	struct image image;
 	ipm_boot_set_t set;
@@ -268,6 +314,7 @@ static void test_catalog_limit(void) {
 
 int main(void) {
 	RunTest(test_catalog_limit);
+	RunTest(test_module_names);
 	RunTest(test_import_format);
 	RunTest(test_dependency_order);
 	RunTest(test_all_dependency_graphs);
