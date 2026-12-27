@@ -1582,6 +1582,18 @@ AMD-V 上の make isolated-nvme-code-test と make isolated-nvme-code-reject-tes
 後者は別の CPU 構成向けの規則を署名し、拒否を要求する。どちらもその後の NVMe
 読み取りと隔離まで検査する。差し替えた命令そのものは実行しない。
 
+Linux の差し替え候補と元ページについて、mBoot は初回に確保した NPT の上位三段と
+リーフを照合する。大ページを分割する場合も、分割前に上位二段を検査する。
+申請時と拒否時には申請元のルート、凍結済みの候補、元ページをまとめて検査する。
+公開前と公開後は候補と全対象が同じルートに属することを確認する。
+全 vCPU の停止中、同じ表に属する連続した対象では上位三段の検査を一度だけ行う。
+各リーフの実フレームと権限の検査は全件に対して行う。
+
+ホスト試験 `code_changes_require_the_original_upper_tables` では、上位表が変わると
+凍結、書込み再開、元ページの検査、公開後の照合を拒否する。参照ビットの更新だけは許容する。
+`code_targets_cannot_cross_address_spaces` では別の NPT の対象と候補の組合せを
+公開前に拒否し、元ページが残ることを確認する。これらの表の変更はホスト試験内に限る。
+
 make isolated-nvme-code-batch-test は3ページを一括変更する。
 make isolated-nvme-code-batch-reject-test は3件目だけ異なる CPU 構成を指定し、
 IPM の拒否と元の3件の変換表の読戻しを確認する。ホスト試験
