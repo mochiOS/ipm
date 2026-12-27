@@ -491,13 +491,19 @@ static ipm_memory_capability_t serve(
 				 .deadline = &test_deadline,
 #endif
 				 .mask = UINT64_MAX, .limited = true, .remaining = MappingUses}}}};
-	const ipm_memory_backing_t window_backing = {{1, 1}, (uintptr_t)window, WindowSize};
+	const ipm_memory_backing_t backings[] = {
+		{{1, 1}, (uintptr_t)window, WindowSize},
+#ifdef IPM_TEST_ALIAS_OFFSET
+		/* 同じ領域の一部を別の世代で登録する。割り当てや権限は追加しない。 */
+		{{2, 7}, (uintptr_t)window + IPM_TEST_ALIAS_OFFSET, 4096},
+#endif
+	};
 	ipm_memory_object_t objects[sizeof(registered) / sizeof(registered[0])];
 	memcpy(objects, registered, sizeof(objects));
 
 	ipm_memory_policy_t policy = {
 		.registered = registered, .registered_count = sizeof(registered) / sizeof(registered[0]),
-		.backings = &window_backing, .backing_count = 1,
+		.backings = backings, .backing_count = sizeof(backings) / sizeof(backings[0]),
 		.objects = objects, .count = sizeof(objects) / sizeof(objects[0]),
 		.permit = &permit, .publish = issue_mapping, .close = close_mapping, .context = context};
 #ifdef IPM_TEST_PARENT_CUTOFF

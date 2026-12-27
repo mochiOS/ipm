@@ -103,9 +103,17 @@ static void typed_overlap_requires_registered_memory(void) {
 	ipm_memory_backing_t entries[] = {{{1, 1}, 4096, 1}, {{2, 2}, 4096, 1}};
 	const ipm_memory_policy_t memory = {.backings = entries, .backing_count = 2};
 	const ipm_certificates_t state = {0};
-	ipm_observation_t view = {.candidate = &state, .resources = &memory, .remaining = 10000};
+	/* 24命令、台帳の照合3回、重複の検査1回。走査を省いても論理コストは同じ。 */
+	enum { Fuel = 24 + 3 * (16 + 8 * 2) + 32 + 8 * 2 };
+	ipm_observation_t view = {.candidate = &state, .resources = &memory, .remaining = Fuel - 1};
+	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyLimit);
+
+	view = (ipm_observation_t){.candidate = &state, .resources = &memory, .remaining = Fuel};
 	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyPass);
-	Assert(view.resource_reads == 3);
+	Assert(view.resource_reads == 3 && !view.remaining);
+
+	/* 同じ評価記録でも呼び出しをまたいで以前の台帳検査を流用しない。 */
+	view.remaining = 2 * Fuel;
 	entries[1].base++;
 	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyReject);
 	entries[1].resource.id = 1;

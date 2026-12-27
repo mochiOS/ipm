@@ -830,7 +830,7 @@ static bool host_authority(const ipm_instruction_t *ins, ipm_observation_t *view
 }
 
 /* 評価中は台帳を固定する。型付き参照には検査済みの位置を1始まりで保持する。 */
-static bool resource_table(ipm_observation_t *view) {
+static bool resource_table(ipm_observation_t *view, bool *checked) {
 	const ipm_memory_policy_t *policy = view->resources;
 	if (!policy || (policy->backing_count && !policy->backings)) return false;
 	const size_t count = policy->backing_count;
@@ -839,7 +839,10 @@ static bool resource_table(ipm_observation_t *view) {
 		return false;
 	}
 
+	/* 固定台帳の検査は呼び出し内で一度だけ行い、論理コストは毎回引く。 */
 	view->remaining -= 16u + 8u * (uint32_t)count;
+	if (*checked) return true;
+
 	uint64_t previous = 0;
 	for (size_t i = 0; i < count; i++) {
 		const ipm_memory_backing_t *entry = &policy->backings[i];
@@ -848,6 +851,7 @@ static bool resource_table(ipm_observation_t *view) {
 		previous = entry->resource.id;
 	}
 	view->resource_reads |= count == 32 ? UINT32_MAX : (UINT32_C(1) << count) - 1;
+	*checked = true;
 	return true;
 }
 
@@ -867,7 +871,7 @@ static bool resource_overlap(ipm_observation_t *view, const uint64_t *args, uint
 static bool host_resource(uint8_t arg, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
 	const size_t inputs = arg == Overlap ? 6 : arg == Count ? 0 : 1;
 	const size_t base = *depth - inputs - 1;
-	if ((stack[base] ? !view->before : !view->candidate) || !resource_table(view)) return false;
+	if (stack[base] ? !view->before : !view->candidate) return false;
 
 	const ipm_memory_policy_t *policy = view->resources;
 	uint64_t output = policy->backing_count;
@@ -972,6 +976,7 @@ static ipm_policy_result_t observation_error(const ipm_observation_t *view) {
 static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observation_t *view,
 				   const ipm_boot_value_t *args, ipm_boot_value_t *value) {
 	struct frame frames[MaxBootDepth];
+	bool resources_checked = false;
 	size_t level = 0;
 	frames[0].slots[0] = 0;
 	if (args) {
@@ -1049,7 +1054,8 @@ static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observatio
 				break;
 			}
 			if (!ins->source) {
-				if (!host_resource(arg, view, stack, &depth)) return observation_error(view);
+				if (!resource_table(view, &resources_checked) || !host_resource(arg, view, stack, &depth))
+					return observation_error(view);
 				break;
 			}
 			if (ipm_edge_kind(ins->source)) {
