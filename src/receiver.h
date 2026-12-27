@@ -661,11 +661,11 @@ static ipm_memory_capability_t serve(
 		finish(2);
 
 	/* 初回の状態応答も、mBoot が読取り専用ページに固定した起動番号と照合する。 */
-	session->boot_epoch = clock_page.boot_epoch;
+	session->boot_epoch = boot_clock.boot_epoch;
 	if (!session->boot_epoch) finish(49);
 	config.reference_epoch = session->boot_epoch;
 #ifdef IPM_RECOVERY
-	recovery_epoch = clock_page.recovery_epoch;
+	recovery_epoch = boot_clock.recovery_epoch;
 	if (!recovery_epoch) finish(49);
 #endif
 
@@ -731,7 +731,7 @@ static ipm_memory_capability_t serve(
 #endif
 	ipm_exec_review_t exec;
 	if (!state.gate_closed || state.permanent_closed || state.published ||
-	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop, clock_page.boot_epoch, &exec))
+	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop, boot_clock.boot_epoch, &exec))
 		finish(42);
 
 	/* mBoot の Ready 応答後に限り、初期準備からの遷移を観測できる。 */

@@ -225,7 +225,7 @@ static void deadline_after_query_authorization(void) {
 	struct fixture test;
 	setup(&test);
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .sequence = 1, .epoch = 7, .guarantees = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .sequence = 1, .epoch = 7, .guarantees = 1,
 		.earliest = 10, .latest = 17, .boundary_delay = 1};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {7, 10, 20}};
 	test.query.limit = &limit;
@@ -246,7 +246,7 @@ static void expiry_keeps_unconfirmed_disclosure(void) {
 	struct fixture test;
 	setup(&test);
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .sequence = 1, .epoch = 7, .guarantees = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .sequence = 1, .epoch = 7, .guarantees = 1,
 		.earliest = 10, .latest = 17, .boundary_delay = 1};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {7, 10, 20}};
 	test.query.limit = &limit;

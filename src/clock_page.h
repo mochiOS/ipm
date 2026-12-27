@@ -34,6 +34,8 @@ _Static_assert(offsetof(ipm_clock_page_t, boot_epoch) == 64, "control boot epoch
 
 typedef struct ipm_clock {
 	const volatile ipm_clock_page_t *page;
+	uint64_t boot_epoch;
+	uint64_t recovery_epoch;
 	uint64_t epoch;
 	uint64_t sequence;
 	uint64_t sampled;
@@ -47,17 +49,26 @@ static inline bool ipm_clock_read(ipm_clock_t *clock, ipm_delegation_time_t *tim
 	if (!clock || clock->failed || !clock->page) return false;
 	const volatile ipm_clock_page_t *page = clock->page;
 	const uint64_t sequence = page->sequence;
+	const uint64_t boot_epoch = page->boot_epoch;
+	const uint64_t recovery_epoch = page->recovery_epoch;
 	const uint64_t epoch = page->epoch;
 	const uint64_t guarantees = page->guarantees;
 	const ipm_delegation_time_t sample = {
 		epoch, page->earliest, page->latest, page->boundary_delay};
 
-	if (page->version != IpmClockVersion || !epoch || !sequence ||
-	    (clock->epoch && epoch != clock->epoch) || sequence < clock->sequence) {
+	const uint64_t version = page->version;
+	if (page->sequence != sequence) return false;
+
+	/* 起動・復旧・時計の世代を同じ標本から固定し、途中での差し替えを認めない。 */
+	const bool changed = clock->epoch && (epoch != clock->epoch || boot_epoch != clock->boot_epoch ||
+					      recovery_epoch != clock->recovery_epoch);
+	if (version != IpmClockVersion || !boot_epoch || !epoch || !sequence ||
+	    changed || sequence < clock->sequence) {
 		clock->failed = true;
 		return false;
 	}
-	if (page->sequence != sequence) return false;
+	clock->boot_epoch = boot_epoch;
+	clock->recovery_epoch = recovery_epoch;
 	clock->epoch = epoch;
 	clock->sequence = sequence;
 

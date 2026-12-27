@@ -73,7 +73,7 @@ static bool ipm_bind_delegation(struct delegated_document *doc, const ipm_boot_r
 				 const ipm_certificates_t *registry, const volatile ipm_clock_page_t *clock,
 				 uint64_t boot_epoch, ipm_cbor_span_t operation, uint64_t targets,
 				 const struct delegated_reply *reply) {
-	if (!doc || doc->boot_epoch || !clock || !boot_epoch || clock->boot_epoch != boot_epoch) return false;
+	if (!doc || doc->boot_epoch || !clock || !boot_epoch) return false;
 
 	/* 照会の停止対象は委任元の権限と同じ世代に限定する。 */
 	if (reply && (!reply->query || reply->controls.count != 1 || !reply->controls.records ||
@@ -87,8 +87,9 @@ static bool ipm_bind_delegation(struct delegated_document *doc, const ipm_boot_r
 		.targets = targets, .query = reply ? reply->query : NULL};
 	if (!ipm_boot_delegation_valid(&binding)) return false;
 
-	doc->clock.page = clock;
-	if (!ipm_clock_read(&doc->clock, NULL)) return false;
+	ipm_clock_t observed = {.page = clock};
+	if (!ipm_clock_read(&observed, NULL) || observed.boot_epoch != boot_epoch) return false;
+	doc->clock = observed;
 
 	doc->boot_epoch = boot_epoch;
 	doc->store.current = program->initial;

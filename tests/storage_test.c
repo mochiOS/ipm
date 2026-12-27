@@ -435,7 +435,7 @@ static void deadline_before_publication(void) {
 	struct fixture test;
 	setup(&test);
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .epoch = 2, .sequence = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
 		.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
 	ipm_storage_t *storage = &test.storage;

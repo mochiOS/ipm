@@ -143,7 +143,7 @@ static void full_ledger_and_expiry_preserve_stop(void) {
 	setup(&test);
 	uint8_t reply[IpmEa01ReplyCapacity];
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .epoch = 3, .sequence = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .epoch = 3, .sequence = 1,
 		.guarantees = 1, .earliest = 17, .latest = 19, .boundary_delay = 1};
 	ipm_time_limit_t send_limit = {.clock = {.page = &page}, .deadline = {3, 12, 20}};
 	ipm_time_limit_t close_limit = send_limit;

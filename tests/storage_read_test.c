@@ -156,7 +156,7 @@ static void recheck_before_disclosure(void) {
 		struct reader test;
 		setup(&test);
 		test.change = changes[i];
-		test.clock = (ipm_clock_page_t){.version = IpmClockVersion, .epoch = 2, .sequence = 1,
+		test.clock = (ipm_clock_page_t){.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
 			.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
 		ipm_time_limit_t limit = {.clock = {.page = &test.clock}, .deadline = {2, 12, 20}};
 		if (test.change == Expire || test.change == RemoveLimit) test.file.storage.limit = &limit;

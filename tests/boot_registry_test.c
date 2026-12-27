@@ -520,7 +520,7 @@ static void deadline_after_effect_authorization(void) {
 
 	for (unsigned i = 0; i < 5; i++) {
 		ipm_clock_page_t page = {
-			.version = IpmClockVersion, .sequence = 1, .epoch = 7, .guarantees = 1,
+			.version = IpmClockVersion, .boot_epoch = 11, .sequence = 1, .epoch = 7, .guarantees = 1,
 			.earliest = 10, .latest = 17, .boundary_delay = 2};
 		ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {7, 10, 20}};
 		ipm_effect_store_t store = {.current = initial, .limit = &limit};
@@ -1929,7 +1929,7 @@ static void check_saved(ipm_effect_store_t *store, const ipm_resume_candidate_t 
 
 static void check_resume_window(ipm_effect_store_t store, struct stopped_pair *pair) {
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .sequence = 1, .epoch = 7, .guarantees = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .sequence = 1, .epoch = 7, .guarantees = 1,
 		.earliest = 12, .latest = 15, .boundary_delay = 1};
 	ipm_time_limit_t read = {.clock = {.page = &page}, .deadline = {7, 5, 20}};
 	ipm_time_limit_t write = {.clock = {.page = &page}, .deadline = {7, 10, 30}};
@@ -2369,7 +2369,7 @@ static void check_resume_candidate(ipm_effect_store_t store, ipm_logical_repair_
 
 	/* 変更が無期限の場合でも照会の期限は独立して検査する。 */
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .sequence = 1, .epoch = 7, .guarantees = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .sequence = 1, .epoch = 7, .guarantees = 1,
 		.earliest = 10, .latest = 20, .boundary_delay = 2};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {7, 10, 20}};
 	pair.query.limit = &limit;
@@ -2804,7 +2804,7 @@ static void logical_repair(void) {
 	Assert(!ipm_boot_snapshot(&exhausted, &snapshot));
 
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .sequence = 1, .epoch = 7, .guarantees = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .sequence = 1, .epoch = 7, .guarantees = 1,
 		.earliest = 10, .latest = 20, .boundary_delay = 2};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {7, 10, 20}};
 	store.limit = &limit;

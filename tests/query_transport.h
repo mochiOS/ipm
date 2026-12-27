@@ -74,7 +74,7 @@ static void setup_transport(struct transfer_fixture *queue, bool repeat) {
 static void pending_deadline(bool received, uint64_t latest, bool clock_lost) {
 	struct transfer_fixture queue;
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .sequence = 1, .epoch = 7, .guarantees = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .sequence = 1, .epoch = 7, .guarantees = 1,
 		.earliest = 10, .latest = 16, .boundary_delay = 1};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {7, 10, 20}};
 	setup_transfer(&queue, false, &limit, &page);

@@ -81,7 +81,7 @@ static void reservation_cutoff(void) {
 		struct fixture test;
 		reserve_value(&test);
 		ipm_clock_page_t page = {
-			.version = IpmClockVersion, .epoch = 2, .sequence = 1, .guarantees = 1,
+			.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1, .guarantees = 1,
 			.earliest = 10, .latest = 19, .boundary_delay = 1};
 		ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {2, 10, 20}};
 		if (i == 0) test.revoked = true;

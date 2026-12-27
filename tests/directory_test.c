@@ -250,7 +250,7 @@ static void expired_unlink_keeps_the_name(void) {
 	struct fixture test;
 	prepare(&test);
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .epoch = 2, .sequence = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
 		.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
 	test.limit = &limit;
@@ -381,7 +381,7 @@ static void clock_history_is_private(void) {
 	prepare(&a);
 	prepare_neighbor(&a, &b);
 	ipm_clock_page_t page = {
-		.version = IpmClockVersion, .epoch = 2, .sequence = 1,
+		.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
 		.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
 	ipm_time_limit_t first = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
 	ipm_time_limit_t second = first;
