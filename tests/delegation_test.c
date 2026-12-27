@@ -135,6 +135,20 @@ static void setup(struct fixture *test) {
 	bind(test, &test->agent, test->grant.agent_scope);
 }
 
+/* 本人と代理人は委任を共有するが、通常の要求でその内容を上書きできない。 */
+static void separate_delegation_storage(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_ea01_scope_config_t config = test.agent.scope.config;
+	test.agent.records[0].serial = 7;
+	test.grant.storage = test.agent.envelopes;
+	Assert(!ipm_ea01_bind(&test.agent.scope, &config));
+	Assert(test.agent.records[0].serial == 7);
+
+	test.grant.storage = test.storage;
+	Assert(ipm_ea01_bind(&test.agent.scope, &config));
+}
+
 static void send(struct peer *peer, uint16_t kind, const uint8_t *payload, size_t length) {
 	uint8_t frame[IpmFrameHeaderSize + 80];
 	ipm_write_frame_header(frame, '0', kind, (uint32_t)length, ++peer->sequence);
@@ -543,6 +557,7 @@ int main(void) {
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(concurrent_creation_and_issue);
 #endif
+	RunTest(separate_delegation_storage);
 	RunTest(malformed_delegation_preserves_authority);
 	RunTest(retired_and_conflicting_creation);
 	RunTest(independent_status);

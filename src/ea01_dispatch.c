@@ -12,6 +12,7 @@
 #include "ea01_gate.h"
 #include "clock_page.h"
 #include "wire_write.h"
+#include "region.h"
 
 #include <string.h>
 
@@ -106,6 +107,61 @@ ack_reply(uint8_t *reply, const uint64_t sequence, const bool accepted) {
 	return reply_header(reply, sequence, end);
 }
 
+struct reservations {
+	ipm_region_t regions[11];
+	size_t count;
+};
+
+/* 停止記録は通常の受付・開示・委任が書き込む領域から独立させる。 */
+static bool reserved_storage(const ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config,
+			     struct reservations *out) {
+	const ipm_ea01_controls_t *controls = &config->controls;
+	const ipm_query_t *query = config->query;
+	const ipm_delegation_t *delegation = config->delegation;
+	if (!config->count || config->envelope_capacity < config->count ||
+	    config->count > SIZE_MAX / sizeof(*config->records) ||
+	    controls->count > SIZE_MAX / sizeof(*controls->records) ||
+	    (query && query->count > SIZE_MAX / sizeof(*query->grants))) return false;
+
+	ipm_region_t *regions = out->regions;
+	size_t n = 0;
+	regions[n++] = (ipm_region_t){scope, sizeof(*scope)};
+	regions[n++] = (ipm_region_t){config->records, config->count * sizeof(*config->records)};
+	regions[n++] = (ipm_region_t){config->envelopes, config->envelope_capacity};
+	if (controls->count)
+		regions[n++] = (ipm_region_t){controls->records, controls->count * sizeof(*controls->records)};
+
+	if (query) {
+		regions[n++] = (ipm_region_t){query, sizeof(*query)};
+		regions[n++] = (ipm_region_t){query->grants, query->count * sizeof(*query->grants)};
+		if (query->limit) regions[n++] = (ipm_region_t){query->limit, sizeof(*query->limit)};
+	}
+	if (config->disclosure) regions[n++] = (ipm_region_t){config->disclosure, sizeof(*config->disclosure)};
+	if (config->transport) regions[n++] = (ipm_region_t){config->transport, sizeof(*config->transport)};
+	if (delegation) {
+		regions[n++] = (ipm_region_t){delegation, sizeof(*delegation)};
+		regions[n++] = (ipm_region_t){delegation->storage, delegation->capacity};
+	}
+
+	for (size_t i = 0; i < n; i++) {
+		if (!ipm_disjoint(regions[i], regions, i)) return false;
+	}
+	out->count = n;
+	return true;
+}
+
+/* 同じ停止範囲に登録する二つの受付は、相手の制御記録にも書き込めない。 */
+bool ipm_ea01_independent(const ipm_ea01_scope_t *left, const ipm_ea01_scope_t *right) {
+	struct reservations first, second;
+	if (!left || !right || !reserved_storage(left, &left->config, &first) ||
+	    !reserved_storage(right, &right->config, &second)) return false;
+
+	for (size_t i = 0; i < first.count; i++) {
+		if (!ipm_disjoint(first.regions[i], second.regions, second.count)) return false;
+	}
+	return true;
+}
+
 static bool valid_controls(const ipm_ea01_controls_t *controls) {
 	if (controls->count == 0) return true;
 	if (controls->records == NULL || controls->close == NULL ||
@@ -128,15 +184,18 @@ static bool valid_controls(const ipm_ea01_controls_t *controls) {
 }
 
 bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config) {
+	struct reservations storage;
 	if (scope == NULL || config == NULL || !valid_ref(config->scope) ||
 	    !valid_ref(config->owner) || !valid_ref(config->recipient) ||
-	    config->records == NULL || config->count == 0 ||
-	    config->envelopes == NULL || config->envelope_capacity < config->count ||
 	    ((config->disclosure || config->transport) && !config->query) ||
+	    !reserved_storage(scope, config, &storage) ||
 	    (config->query ? !ipm_query_bound(config) : !config->issue) || !valid_controls(&config->controls) ||
 	    (config->reference_epoch && (config->delegation || config->controls.count != 1)) ||
 	    (config->delegation && !ipm_delegation_bound(config)))
 		return false;
+
+	const ipm_region_t source = {config, sizeof(*config)};
+	if (config != &scope->config && !ipm_disjoint(source, storage.regions, storage.count)) return false;
 
 	*scope = (ipm_ea01_scope_t){
 		.config = *config,

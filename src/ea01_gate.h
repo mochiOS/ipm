@@ -35,6 +35,7 @@ static inline bool ipm_ea01_begin_observation(ipm_ea01_scope_t *scope) {
 					   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 }
 
+bool ipm_ea01_independent(const ipm_ea01_scope_t *left, const ipm_ea01_scope_t *right);
 void ipm_ea01_finish_receive(ipm_ea01_scope_t *scope);
 
 #endif

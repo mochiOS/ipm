@@ -7,6 +7,7 @@
 #include "clock_page.h"
 #include "delegation_internal.h"
 #include "projection_writer.h"
+#include "ea01_gate.h"
 
 static const ipm_edge_change_t *edge_change(const ipm_boot_change_t *change, uint64_t id) {
 	for (size_t i = 0; i < change->edge_count; i++) {
@@ -367,13 +368,13 @@ static bool registered_pair(const ipm_logical_repair_t *contract) {
 	     !same_ref(contract->gates[0].control, query) || !same_ref(contract->gates[1].control, effect)))
 		return false;
 	if (!read->query || read->query->count != 1 || !read->query->grants || write->query ||
-	    read->issue || read->records == write->records || !contract->context ||
+	    read->issue || !contract->context ||
 	    read->context != contract->context || !same_ref(read->owner, system_peer) ||
 	    !same_ref(read->owner, write->owner) ||
 	    read->context != write->context)
 		return false;
 
-	return true;
+	return ipm_ea01_independent(contract->queries, contract->effects);
 }
 
 /* 照会と変更のスコープそのものを停止範囲として登録する。申請権限は付与しない。 */

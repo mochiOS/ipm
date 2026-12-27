@@ -7,6 +7,7 @@
 #include "clock_page.h"
 #include "ea01.h"
 #include "ea01_ref.h"
+#include "region.h"
 
 static bool close_directory(void *context, ipm_ea01_ref_t target) {
 	ipm_directory_t *directory = context;
@@ -42,50 +43,29 @@ bool ipm_directory_registered(const ipm_directory_t *directory) {
 	       same_ref(slot->stopper, slot->stop->stopper) && same_ref(slot->observer, slot->stop->observer);
 }
 
-struct region {
-	const void *start;
-	size_t bytes;
-};
-
-/* 末尾を含む区間で検査する。UINT64_MAX も最後のファイル番号として使用できる。 */
-static bool separate(uint64_t a, size_t length, uint64_t b, size_t other) {
-	return a < b ? length <= b - a : other <= a - b;
-}
-
 enum { RegionCount = 6 };
 
-static void regions(const ipm_directory_slot_t *slot, struct region out[RegionCount]) {
-	out[0] = (struct region){slot->directory, sizeof(*slot->directory)};
-	out[1] = (struct region){slot->entries, slot->capacity * sizeof(*slot->entries)};
-	out[2] = (struct region){slot->records, slot->count * sizeof(*slot->records)};
-	out[3] = (struct region){slot->envelopes, slot->bytes};
-	out[4] = (struct region){slot->stop, sizeof(*slot->stop)};
+static void regions(const ipm_directory_slot_t *slot, ipm_region_t out[RegionCount]) {
+	out[0] = (ipm_region_t){slot->directory, sizeof(*slot->directory)};
+	out[1] = (ipm_region_t){slot->entries, slot->capacity * sizeof(*slot->entries)};
+	out[2] = (ipm_region_t){slot->records, slot->count * sizeof(*slot->records)};
+	out[3] = (ipm_region_t){slot->envelopes, slot->bytes};
+	out[4] = (ipm_region_t){slot->stop, sizeof(*slot->stop)};
 	/* 時刻ページは共有できるが、読み取り履歴と失効状態は親ごとに分ける。 */
-	out[5] = (struct region){slot->policy.limit, slot->policy.limit ? sizeof(*slot->policy.limit) : 0};
-}
-
-static bool disjoint(struct region region, const struct region *others, size_t count) {
-	const uintptr_t start = (uintptr_t)region.start;
-	if (!region.bytes) return !start;
-	if (!start || region.bytes - 1 > UINTPTR_MAX - start) return false;
-	for (size_t i = 0; i < count; ++i) {
-		if (!others[i].bytes) continue;
-		if (!separate(start, region.bytes, (uintptr_t)others[i].start, others[i].bytes)) return false;
-	}
-	return true;
+	out[5] = (ipm_region_t){slot->policy.limit, slot->policy.limit ? sizeof(*slot->policy.limit) : 0};
 }
 
 static bool independent(const ipm_directory_slot_t *saved, const ipm_directory_slot_t *slot,
-			const struct region *incoming) {
+			const ipm_region_t *incoming) {
 	if (saved->policy.directory.id == slot->policy.directory.id || saved->scope.id == slot->scope.id ||
 	    saved->control.id == slot->control.id ||
-	    !separate(saved->policy.first_file, saved->capacity, slot->policy.first_file, slot->capacity))
+	    !ipm_separate(saved->policy.first_file, saved->capacity, slot->policy.first_file, slot->capacity))
 		return false;
 
-	struct region reserved[RegionCount];
+	ipm_region_t reserved[RegionCount];
 	regions(saved, reserved);
 	for (size_t i = 0; i < RegionCount; ++i) {
-		if (!disjoint(incoming[i], reserved, RegionCount)) return false;
+		if (!ipm_disjoint(incoming[i], reserved, RegionCount)) return false;
 	}
 	return true;
 }
@@ -93,14 +73,14 @@ static bool independent(const ipm_directory_slot_t *saved, const ipm_directory_s
 /* 受付の初期化は台帳を消去するため、領域の競合は初期化前にすべて調べる。 */
 static bool available(const ipm_directory_catalog_t *catalog, const ipm_directory_slot_t *slot) {
 	if (catalog->capacity > SIZE_MAX / sizeof(*catalog->slots)) return false;
-	const struct region table[] = {
+	const ipm_region_t table[] = {
 		{catalog, sizeof(*catalog)}, {catalog->slots, catalog->capacity * sizeof(*catalog->slots)}};
-	if (!disjoint(table[1], table, 1)) return false;
+	if (!ipm_disjoint(table[1], table, 1)) return false;
 
-	struct region incoming[RegionCount];
+	ipm_region_t incoming[RegionCount];
 	regions(slot, incoming);
 	for (size_t i = 0; i < RegionCount; ++i) {
-		if (!disjoint(incoming[i], incoming, i) || !disjoint(incoming[i], table, 2)) return false;
+		if (!ipm_disjoint(incoming[i], incoming, i) || !ipm_disjoint(incoming[i], table, 2)) return false;
 	}
 	for (size_t i = 0; i < catalog->count; ++i) {
 		if (!independent(&catalog->slots[i], slot, incoming)) return false;

@@ -411,6 +411,45 @@ static void reject_invalid(struct test_scope *test, ipm_ea01_ref_t principal, ui
 	}
 }
 
+/* 通常要求の末尾が停止用の記録に1バイトでも重なる設定は受け付けない。 */
+static void test_control_reservations(void) {
+	struct test_scope test = {0};
+	struct reserved_storage {
+		uint8_t bytes[64];
+		ipm_ea01_control_record_t control;
+	} storage = {.control = {
+		.target = {5, 2}, .id = {19, 3}, .stopper = {8, 2}, .observer = {9, 2}}};
+	ipm_ea01_scope_config_t config = {
+		.scope = {11, 2}, .owner = owner, .recipient = recipient,
+		.records = test.records, .count = 1, .envelopes = (uint8_t *)&storage,
+		.envelope_capacity = offsetof(struct reserved_storage, control), .issue = issue, .context = &test,
+		.controls = {&storage.control, 1, close_access, observe_access, &test}};
+	Assert(ipm_ea01_bind(&test.scope, &config));
+	test.records[0].serial = 7;
+	test.scope.retired_through = 6;
+	const ipm_ea01_scope_config_t original = config;
+
+	config.envelope_capacity++;
+	Assert(!ipm_ea01_bind(&test.scope, &config));
+	config = original;
+	config.envelopes = (uint8_t *)test.records;
+	Assert(!ipm_ea01_bind(&test.scope, &config));
+	config.envelopes = (uint8_t *)&test.scope;
+	Assert(!ipm_ea01_bind(&test.scope, &config));
+	config = original;
+	config.envelopes = (uint8_t *)&config;
+	Assert(!ipm_ea01_bind(&test.scope, &config));
+	config = original;
+	config.controls.count = SIZE_MAX / sizeof(storage.control) + 1;
+	Assert(!ipm_ea01_bind(&test.scope, &config));
+	config = original;
+	config.count = SIZE_MAX / sizeof(*test.records) + 1;
+	config.envelope_capacity = config.count;
+	Assert(!ipm_ea01_bind(&test.scope, &config));
+	Assert(test.records[0].serial == 7 && test.scope.retired_through == 6);
+	Assert(storage.control.id.id == 19 && !storage.control.closed);
+}
+
 static void test_stop_uses_its_reserved_record(void) {
 	struct test_scope test = {
 		.result = {IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable}};
@@ -476,6 +515,7 @@ int main(void) {
 	RunTest(test_key_retirement_under_load);
 	RunTest(test_invalid_outcomes_stay_unknown);
 	RunTest(test_control_requires_current_reply_endpoint);
+	RunTest(test_control_reservations);
 	RunTest(test_stop_uses_its_reserved_record);
 	return ipm_test_end();
 }

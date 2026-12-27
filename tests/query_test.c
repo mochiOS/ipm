@@ -147,6 +147,17 @@ static void setup(struct fixture *test) {
 	Assert(ipm_ea01_bind(&test->scope, &config));
 }
 
+static void reserve_query_grant(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_ea01_scope_config_t config = test.scope.config;
+	test.record.serial = 7;
+	config.envelopes = test.grant.value.bytes;
+	config.envelope_capacity = sizeof(test.grant.value.bytes);
+	Assert(!ipm_ea01_bind(&test.scope, &config));
+	Assert(test.record.serial == 7);
+}
+
 static size_t send(struct fixture *test, uint16_t kind, const uint8_t *payload, size_t size) {
 	uint8_t frame[IpmFrameHeaderSize + 64];
 	if (size > 64) return 0;
@@ -584,6 +595,7 @@ static void cut_off_at_every_byte(void) {
 #include "query_disclosure.h"
 
 int main(void) {
+	RunTest(reserve_query_grant);
 	RunTest(disclose_saved_version);
 	RunTest(disclosure_binding);
 	RunTest(disclose_range);

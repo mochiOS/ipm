@@ -8,6 +8,7 @@
 
 #include "boot_query.h"
 #include "query_internal.h"
+#include "ea01_gate.h"
 #include "ea01_ref.h"
 #include "platform.h"
 
@@ -222,7 +223,8 @@ static bool bind_system_queries(struct system_queries *queries, const ipm_memory
 		.envelope_capacity = sizeof(queries->request), .query = &queries->contract,
 		.context = queries, .transport = &queries->transport,
 		.controls = {&queries->control, 1, close_system_query, observe_system_query, queries}};
-	return ipm_ea01_bind(&queries->scope, &config);
+	return ipm_ea01_bind(&queries->scope, &config) &&
+	       ipm_ea01_independent(&queries->scope, &queries->effects);
 }
 
 #endif

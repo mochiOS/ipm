@@ -1393,6 +1393,7 @@ static bool permitted(const ipm_ea01_submit_t *request, uint64_t epoch) {
 struct stopped_pair {
 	ipm_ea01_control_record_t read, write;
 	ipm_ea01_record_t disclosure, change;
+	uint8_t request[64], effect_request[64];
 	ipm_query_grant_t grant;
 	ipm_query_t query;
 	ipm_ea01_scope_t queries, effects;
@@ -1414,11 +1415,13 @@ static void bind_stops(struct stopped_pair *pair, ipm_logical_repair_t *binding)
 		.scope = {BootQueryScope, 1}, .owner = system_peer, .recipient = system_peer,
 		.reference_epoch = 11,
 		.records = &pair->disclosure, .count = 1, .context = pair, .query = &pair->query,
+		.envelopes = pair->request, .envelope_capacity = sizeof(pair->request),
 		.controls = {.records = &pair->read, .count = 1, .context = pair}}};
 	pair->effects = pair->queries;
 	pair->effects.retired_through = 23;
 	pair->effects.config.scope.id = BootEffectScope;
 	pair->effects.config.records = &pair->change;
+	pair->effects.config.envelopes = pair->effect_request;
 	pair->effects.config.controls.records = &pair->write;
 	pair->effects.config.query = NULL;
 
@@ -2165,6 +2168,13 @@ static void check_resume_candidate(ipm_effect_store_t store, ipm_logical_repair_
 	pair.effects.config.reference_epoch = 10;
 	Assert(!ipm_boot_bind_scopes(&binding, &pair.queries, &pair.effects));
 	pair.effects.config.reference_epoch = binding.boot_epoch;
+
+	pair.effects.config.envelopes = (uint8_t *)&pair.read;
+	Assert(!ipm_boot_bind_scopes(&binding, &pair.queries, &pair.effects));
+	pair.effects.config.envelopes = pair.request;
+	Assert(!ipm_boot_bind_scopes(&binding, &pair.queries, &pair.effects));
+	Assert(!binding.gates && !binding.queries && !binding.effects);
+	pair.effects.config.envelopes = pair.effect_request;
 	Assert(ipm_boot_bind_scopes(&binding, &pair.queries, &pair.effects));
 	Assert(binding.gate_count == 2 && binding.gates);
 	if (!binding.gates) return;
