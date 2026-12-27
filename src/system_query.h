@@ -20,6 +20,7 @@ struct system_queries {
 	ipm_query_transport_t transport;
 	ipm_query_transfer_t pending;
 	uint64_t ticket;
+	bool withdrawing;
 	ipm_query_grant_t grant;
 	ipm_ea01_record_t record;
 	uint8_t request[MailboxLimit];
@@ -155,7 +156,7 @@ static ipm_query_delivery_t poll_system_query(void *context, uint64_t serial, ip
 		finish(107);
 #endif
 	/* 通常照会の 0 は未受信。取消時だけ、mBoot がキューから取り除いた証拠になる。 */
-	const bool cancel = queries->scope.query_closed || queries->grant.cancelled;
+	const bool cancel = queries->withdrawing || queries->scope.query_closed || queries->grant.cancelled;
 	const uint64_t operation = cancel ? CancelDelivery : TakeReceipt;
 	const uint64_t result = call3(operation, SystemQueryPort, queries->ticket, queries->pending.epoch);
 	if (result != 1 && !(cancel && result == 0)) return IpmQueryUncertain;

@@ -704,6 +704,38 @@ static void measure_status(const uint8_t *control, size_t size, const uint8_t *s
 }
 #endif
 
+#if defined(IPM_TEST_QUERY_BUSY) || defined(IPM_TEST_QUERY_CANCEL) || defined(IPM_TEST_EFFECT_PENDING)
+static void enqueue_query(size_t size) {
+	for (unsigned i = 0; i < 4096; i++) {
+		if (!call(Send, 17, size)) return;
+		call(Yield, 0, 0);
+	}
+	finish(21);
+}
+
+static void queue_request(uint8_t kind, uint64_t sequence, const uint8_t *body, size_t size) {
+	ipm_write_frame_header(mailbox, '0', kind, size, sequence);
+	memcpy(mailbox + IpmFrameHeaderSize, body, size);
+	enqueue_query(IpmFrameHeaderSize + size);
+}
+
+static void queued_reply(uint64_t sequence, const uint8_t *body, size_t size) {
+	const uint8_t *frame = mailbox + MailboxPrefix;
+	ipm_frame_header_t header;
+	uint64_t received = 0;
+	for (unsigned i = 0; i < 4096; i++) {
+		received = call(Receive, 17, 0);
+		if (received) break;
+		call(Yield, 0, 0);
+	}
+	if (!received) finish(23);
+	if (received != IpmFrameHeaderSize + size || ipm_read_le64(mailbox) != 4 ||
+	    ipm_read_le64(mailbox + 8) != 1 ||
+	    ipm_decode_frame(IpmFrameEa01Reply, frame, received, &header) != IpmFrameOk ||
+	    header.sequence != sequence || memcmp(frame + IpmFrameHeaderSize, body, size)) finish(22);
+}
+#endif
+
 #if defined(IPM_TEST_EFFECT) && IPM_MBOOT_DOMAIN == 1
 #include "mboot_effect_fixture.h"
 #elif defined(IPM_TEST_GRID_QUERY) && IPM_MBOOT_DOMAIN == 1
@@ -752,36 +784,6 @@ static void test_submit(void) {
 }
 #elif defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
 #if defined(IPM_TEST_QUERY_BUSY) || defined(IPM_TEST_QUERY_CANCEL)
-static void enqueue_query(size_t size) {
-	for (unsigned i = 0; i < 4096; i++) {
-		if (!call(Send, 17, size)) return;
-		call(Yield, 0, 0);
-	}
-	finish(21);
-}
-
-static void queue_request(uint8_t kind, uint64_t sequence, const uint8_t *body, size_t size) {
-	ipm_write_frame_header(mailbox, '0', kind, size, sequence);
-	memcpy(mailbox + IpmFrameHeaderSize, body, size);
-	enqueue_query(IpmFrameHeaderSize + size);
-}
-
-static void queued_reply(uint64_t sequence, const uint8_t *body, size_t size) {
-	const uint8_t *frame = mailbox + MailboxPrefix;
-	ipm_frame_header_t header;
-	uint64_t received = 0;
-	for (unsigned i = 0; i < 4096; i++) {
-		received = call(Receive, 17, 0);
-		if (received) break;
-		call(Yield, 0, 0);
-	}
-	if (!received) finish(23);
-	if (received != IpmFrameHeaderSize + size || ipm_read_le64(mailbox) != 4 ||
-	    ipm_read_le64(mailbox + 8) != 1 ||
-	    ipm_decode_frame(IpmFrameEa01Reply, frame, received, &header) != IpmFrameOk ||
-	    header.sequence != sequence || memcmp(frame + IpmFrameHeaderSize, body, size)) finish(22);
-}
-
 #ifdef IPM_TEST_QUERY_CANCEL
 static void test_cancel_query(const uint8_t *submit, size_t size, const uint8_t *empty, size_t length) {
 	const uint8_t stop[] = {0x81, 0x82, 19, 1};

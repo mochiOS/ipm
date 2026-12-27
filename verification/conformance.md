@@ -107,7 +107,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T01 | 封印 | transition_test、boot_registry_test、modules-seal で確認。mBoot が署名を検証した ::ipm と ::maintenance の操作を IPM 内の試験用状態（文書 32、世代 1）で逐次評価。双方で封印に成功し、両状態が不変条件を満たしても共通の資源制約が解除を拒否。版・参照・封印を保持。modules-seal-disabled では追加登録を拒否。通常起動での保守権限は付与しない |
 | T02 | 関係・型と制約 | 部分（memory_test）。固定の登録原本と照合し、削除、型・親・保有者の付替え、範囲や権限の拡大を拒否。任意の遠隔設定は未確認 |
 | T03 | 代理要求の真正性 | 部分（delegation_test、boot_registry_test、modules-delegate）。本人専用・代理専用・両用の区別を検査。署名済みの代理専用操作について System の SELF と未登録の代理要求を VM で拒否。通常の mnu からの代理発行は未接続 |
-| T04 | 版を固定した開示 | query_test、query、boot_registry_test、system-operations-test で論理対象を検査。公開版の読取りと非公開版への更新を別スレッドで競合させる。VM では旧要求の再送、新版の照会、再公開後の拒否記録を確認。外部機器由来の更新は未確認 |
+| T04 | 版を固定した開示 | query_test、query、boot_registry_test、system-operations-test で論理対象を検査。公開版の読取りと非公開版への更新を別スレッドで競合させる。VM では旧要求の再送、新版の照会、再公開後の拒否記録を確認。modules-effect-pending では旧版の未受信回答を変更確定前に取り消す。外部機器由来の更新は未確認 |
 | T05 | 未送出分の失効 | 部分（query_test、query）。3単位のうち2単位で停止し残りを取り消す。送出不明の記録は停止証拠まで保持。modules-query-busy で返信先が満杯のまま再送と停止を処理し、停止状態の照会と回収を確認。query-range でキュー登録後の遅延確認と、query_test で停止中の遅延完了を検査。modules-query で受信ページ転送の確認と重複拒否、modules-query-cancel で停止時の未受信本文の取消を検査。実機での非同期転送は未確認 |
 | T06 | 一回委任 | delegation_test で同一キーの内容変更、別キー、応答喪失、記録回収後の再送、旧世代を検査。Linux のホスト試験では委任作成中と発行直前に別スレッドからの要求を重ね、作成と発行を各1回に限定。boot_registry_test では論理変更の確定前に再送・別キー・停止を競合させ、成功時だけ一回消費。通常起動での代理発行は未接続 |
 | T07 | 消費と発行結果 | 部分（memory_test、delegation_test、modules-budget、modules-budget-resource、modules-multi-reserve）。候補の拒否時は親子とも未消費。発行後の失敗・結果不明・不正な応答では消費を保持 |
@@ -813,6 +813,13 @@ IPM、System、起動マニフェストを取り出して照合する。同じ�
 IPM が同一で、System と起動マニフェストがそれぞれ変化することも検査する。
 起動ごとのシリアルログから検査結果を標準出力に表示する。
 モジュールごとに一時鍵を生成し、署名後に秘密鍵を削除する。試験用ディスクは終了時に削除する。
+
+mboot で `bash scripts/test-ea-status.sh modules-effect-pending` を実行すると、
+System 試験ゲストが状態7の回答を受け取る前に、同じ対象を非公開の状態15へ変更する。
+IPM は変更候補の検査後、旧版の回答が受信済みか、mBoot が取り消したかを確認してから確定する。
+確認できない間は変更を拒否する。試験では取消後も開示枠を消費したまま、次の受信が変更の応答で、
+旧照会の STATUS に本文がなく、新規照会も拒否されることを確認する。
+対象は照会と変更を同じループで処理する System の経路に限る。
 
 EA-T04 では boot_effect の状態15を非公開とする。Linux の boot_registry_test は128回、
 状態7の版を固定してから、状態15への更新確定とスナップショット取得を競合させる。

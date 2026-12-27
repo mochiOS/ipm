@@ -6,6 +6,34 @@
 #ifndef IPM_SYSTEM_EFFECT_H
 #define IPM_SYSTEM_EFFECT_H
 
+/* 照会と変更は同じ受信ループで直列化される。旧版の回答を受信箱に残して次の版を公開しない。 */
+static bool settle_before_change(struct system_queries *queries) {
+	if (!queries->grant.uncertain) return true;
+	if (!queries->ticket) return false;
+
+	queries->withdrawing = true;
+	const bool settled = ipm_query_poll(&queries->scope, 0);
+	queries->withdrawing = false;
+#ifdef IPM_TEST_EFFECT_PENDING
+	const ipm_query_grant_t *grant = &queries->grant;
+	if (!settled || queries->ticket || grant->uncertain || grant->confirmed || !grant->cancelled ||
+	    grant->issued.deliveries != 1 || grant->issued.bytes != 1) finish(111);
+	static const char message[] = "IPM: unread disclosure withdrawn before commit\n";
+	call(Console, (uintptr_t)message, sizeof(message) - 1);
+#endif
+	return settled;
+}
+
+static ipm_policy_result_t apply_system_effect(struct system_queries *queries,
+					       const ipm_ea01_submit_t *request, uint64_t targets) {
+	ipm_effect_candidate_t candidate;
+	const ipm_policy_result_t result = ipm_boot_prepare_effect(queries->policy->rules, &queries->store,
+								  request, targets, &candidate);
+	if (result != IpmPolicyPass) return result;
+	if (!settle_before_change(queries)) return IpmPolicyReject;
+	return ipm_boot_commit_effect(&queries->store, &candidate);
+}
+
 static ipm_ea01_result_t issue_effect(void *context, const ipm_ea01_submit_t *request) {
 	struct system_queries *queries = context;
 	const ipm_boot_rules_t *rules = queries->policy->rules;
@@ -15,7 +43,7 @@ static ipm_ea01_result_t issue_effect(void *context, const ipm_ea01_submit_t *re
 	    ipm_issue_open(&effect_control(queries)->boundary) && current_projection(queries) &&
 	    same_ref(request->authority, effect_control(queries)->target) && same_ref(request->principal, system_peer)) {
 		const uint64_t targets = queries->targets[entry - rules->queries];
-		switch (ipm_boot_apply(rules, &queries->store, request, targets)) {
+		switch (apply_system_effect(queries, request, targets)) {
 		case IpmPolicyPass:
 			/* 変更の確定時だけ進める。同じ要求への再応答では呼ばれない。 */
 			ipm_issue_record(&effect_control(queries)->boundary);

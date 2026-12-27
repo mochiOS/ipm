@@ -140,6 +140,36 @@ static void test_submit(void) {
 		'O', 'p', 's', ':', ':', 'g', 'e', 't',
 		1, 0x82, 1, 1, 0x82, 19, 1, 0xf6, 0x82, 1, 1, 0x82, 0, 0};
 	uint8_t value[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 1, 2, 1, 0, 7};
+#ifdef IPM_TEST_EFFECT_PENDING
+	/* 公開中の回答を読まずに非公開への変更を確定させる。 */
+	uint8_t change[sizeof(submit)];
+	memcpy(change, submit, sizeof(change));
+	change[2] = 22;
+	change[4] = 3;
+	memcpy(change + 19, "set", 3);
+	change[27] = 23;
+	change[sizeof(change) - 1] = 15;
+	const uint8_t changed[] = {0x83, 0, 1, 0x86, 0x82, 22, 1, 3, 2, 1, 0, 0xf6};
+	queue_request(IpmEa01Submit, 11, submit, sizeof(submit));
+	queue_request(IpmEa01Submit, 12, change, sizeof(change));
+	mailbox[0] = 0;
+	enqueue_query(1);
+	enqueue_query(1);
+	queued_reply(12, changed, sizeof(changed));
+
+	const uint8_t status[] = {0x83, 0x82, 21, 1, 1, 0xf5};
+	const uint8_t release[] = {0x82, 0x82, 21, 1, 1};
+	const uint8_t released[] = {0x83, 0, 3, 0};
+	const uint8_t denied[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 2, 0, 2, 1, 0xf6};
+	value[11] = 0xf6;
+	request(IpmEa01Status, 13, status, sizeof(status), value, sizeof(value));
+	request(IpmEa01Ack, 14, release, sizeof(release), released, sizeof(released));
+	submit[4] = 2;
+	request(IpmEa01Submit, 15, submit, sizeof(submit), denied, sizeof(denied));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
+	report("EA01 EFFECT: private state denied pending and new disclosure\n");
+	return;
+#endif
 	request(IpmEa01Submit, 11, submit, sizeof(submit), value, sizeof(value));
 	test_effect("set", 3, 23, 0, 8, 0);
 
