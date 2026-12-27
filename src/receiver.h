@@ -955,9 +955,15 @@ static ipm_memory_capability_t serve(
 	if (!parent->time_restricted || parent->closing || parent->remaining != 1 ||
 	    parent->mask != UINT64_MAX || objects[5].version != 3) finish(53);
 #endif
-#ifdef IPM_TEST_CHANGED_STOP
+#if defined(IPM_TEST_CHANGED_STOP) || defined(IPM_TEST_MOVED_BACKING)
 	if (!recovery_notified || recovery_pending || policy.permit != &permit || retired_length ||
 	    !policy.plan_size || objects[5].value.capability.remaining != 1) finish(93);
+#endif
+#ifdef IPM_TEST_MOVED_BACKING
+	if (!policy.quarantined || !policy.gate_closed || policy.registry.rule ||
+	    !registration.changed || !registration.unknown || registration.conflict_count) finish(94);
+	static const char blocked[] = "EA recovery: backing unknown; previous plan quarantined\n";
+	call(Console, (uintptr_t)blocked, sizeof(blocked) - 1);
 #endif
 #ifdef IPM_TEST_PARENT_CUTOFF
 	cutoff_policy = NULL;
