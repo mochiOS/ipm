@@ -37,6 +37,9 @@ typedef enum ipm_storage_boundary {
 	IpmStorageWrite,
 	IpmStoragePublish,
 	IpmStorageSeal,
+	/* 初期化の各発行と最終公開で、ファイルの WRITE と媒体への LINK を両方検査する。 */
+	IpmStorageBind,
+	IpmStorageBindPublish,
 } ipm_storage_boundary_t;
 
 typedef bool (*ipm_storage_authorize_fn)(void *, ipm_storage_boundary_t, const ipm_ea01_submit_t *,
@@ -45,6 +48,7 @@ typedef bool (*ipm_storage_handoff_fn)(void *, const ipm_write_ticket_t *, const
 
 typedef struct ipm_storage_extent {
 	struct ipm_storage *storage;
+	const struct ipm_directory *directory;
 	ipm_storage_backing_t backing;
 	const ipm_ea01_scope_t *receiver;
 	ipm_ea01_ref_t scope, owner, recipient, file, medium, adapter;
@@ -67,9 +71,12 @@ typedef struct ipm_storage_registry {
  * 入力は IPM 所有の固定版。アダプターへ渡すのは保護領域に保存した写しだけ。 */
 typedef struct ipm_storage {
 	ipm_ea01_scope_t *scope;
+	/* 新規ファイルは版 0 で範囲だけを予約する。既存媒体は登録時点で版を持つ。 */
+	const struct ipm_directory *directory;
 	ipm_storage_backing_t backing;
 	ipm_ea01_ref_t file, medium, adapter, buffer;
 	uint64_t first_block, blocks, version, input_version;
+	uint64_t initialized_blocks;
 	ipm_cbor_span_t input;
 	ipm_storage_authorize_fn authorize;
 	ipm_storage_handoff_fn handoff;
@@ -99,6 +106,8 @@ ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *subm
 /* 報告元は保護された通信路から取得する。通知単独では内容の版を変更しない。 */
 bool ipm_storage_observe(ipm_storage_t *storage, ipm_ea01_ref_t sender,
 			 const ipm_write_ticket_t *ticket, uint64_t written, bool durable);
+/* 初期化の途中では、直前の永続化報告を受けて次の部分だけを発行する。 */
+bool ipm_storage_initialize_next(ipm_storage_t *storage);
 bool ipm_storage_publish(ipm_storage_t *storage);
 bool ipm_storage_visible(const ipm_storage_t *storage, ipm_ea01_ref_t file, uint64_t version);
 bool ipm_storage_close(void *context, ipm_ea01_ref_t file);

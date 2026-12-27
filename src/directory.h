@@ -14,7 +14,9 @@ typedef struct ipm_directory_entry {
 	ipm_ea01_ref_t file, owner;
 	uint8_t name[IpmEntryNameMax];
 	size_t length;
-	bool linked;
+	/* 予約中は媒体の旧内容を公開しない。名前を外しても予約を解放しない。 */
+	const struct ipm_storage *reservation;
+	bool linked, bound;
 } ipm_directory_entry_t;
 
 typedef enum ipm_directory_action {

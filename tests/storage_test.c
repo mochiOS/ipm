@@ -3,13 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-#include "../src/storage.h"
+#include "storage_fixture.h"
 #include "../src/clock_page.h"
-#include "../src/wire_write.h"
-#include "ea01.h"
-#include "framework/test.h"
-
-#include <string.h>
 
 #ifdef IPM_TEST_POSIX
 #include <stdio.h>
@@ -18,142 +13,9 @@
 #include <unistd.h>
 #endif
 
-struct fixture {
-	ipm_ea01_scope_t scope;
-	ipm_ea01_record_t records[8];
-	ipm_ea01_control_record_t control;
-	uint8_t envelopes[8 * 96];
-	uint8_t input[1024];
-	ipm_storage_t storage;
-	ipm_storage_extent_t extent;
-	ipm_storage_registry_t registry;
-	ipm_write_ticket_t ticket;
-	uint64_t sequence;
-	unsigned calls;
-	bool lost, revoked, move_on_seal, disconnect;
-};
-
-static bool authorize(void *context, ipm_storage_boundary_t boundary,
-		      const ipm_ea01_submit_t *submit, const ipm_write_ticket_t *ticket) {
-	struct fixture *test = context;
-	if (test->revoked || submit->authority.generation != 1) return false;
-	if (boundary == IpmStorageSeal) {
-		if (test->move_on_seal) test->storage.first_block++;
-		return !ticket && submit->authority.id == 9;
-	}
-	return ticket && submit->authority.id == 8 && ticket->buffer.id == 4;
-}
-
-static bool handoff(void *context, const ipm_write_ticket_t *ticket, const uint8_t *bytes, size_t size) {
-	struct fixture *test = context;
-	Assert(test->storage.phase == IpmStorageWriting);
-	Assert(ticket->first_block == test->storage.backing.base + 21);
-	Assert(ticket->blocks == 1 && ticket->input_version == 2);
-	Assert(size == 512 && bytes != test->input && !memcmp(bytes, test->input, size));
-	test->ticket = *ticket;
-	test->calls++;
-	if (test->disconnect) Assert(!ipm_storage_observe_backing(&test->registry, 0, NULL));
-	return !test->lost;
-}
-
-static void prepare(struct fixture *test, uint8_t scope, uint8_t file) {
-	*test = (struct fixture){
-		.control = {.target = {file, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}},
-		.input = {7},
-		.storage = {
-			.backing = {.space = {1, 1}, .resource = {10, 2}, .blocks = 128},
-			.scope = &test->scope, .file = {file, 1}, .medium = {6, 2}, .adapter = {2, 1},
-			.buffer = {4, 1}, .first_block = 20, .blocks = 2, .version = 1, .input_version = 2,
-			.input = {test->input, sizeof(test->input)}, .authorize = authorize,
-			.handoff = handoff, .context = test}};
-	const ipm_ea01_scope_config_t config = {
-		.scope = {scope, 1}, .owner = {1, 1}, .recipient = {17, 1},
-		.records = test->records, .count = 8, .envelopes = test->envelopes,
-		.envelope_capacity = sizeof(test->envelopes), .issue = ipm_storage_issue,
-		.context = &test->storage,
-		.controls = {&test->control, 1, ipm_storage_close, ipm_storage_stop_status, &test->storage}};
-	Assert(ipm_ea01_bind(&test->scope, &config));
-}
-
-static void register_file(struct fixture *test) {
-	test->extent.storage = &test->storage;
-	Assert(ipm_storage_register(&test->registry, &test->extent, 1));
-}
-
 static void setup(struct fixture *test) {
 	prepare(test, 11, 3);
 	register_file(test);
-}
-
-static size_t exchange(struct fixture *test, uint16_t kind, const uint8_t *payload, size_t size,
-		   uint8_t *reply) {
-	uint8_t frame[IpmFrameHeaderSize + 96];
-	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
-	ipm_write_frame_header(frame, '0', kind, (uint32_t)size, ++test->sequence);
-	memcpy(frame + IpmFrameHeaderSize, payload, size);
-	return ipm_ea01_receive(&test->scope, source, frame, IpmFrameHeaderSize + size, reply,
-				IpmEa01ReplyCapacity);
-}
-
-static void submit_request(struct fixture *test, uint64_t serial, uint8_t authority, bool seal,
-			   uint64_t offset, uint64_t size, ipm_ea01_result_t *result) {
-	const char *name = seal ? "::ea::core::file_seal" : "::ea::core::file_write";
-	uint8_t payload[96] = {0x8a, 0x82, (uint8_t)test->scope.config.scope.id,
-			       (uint8_t)test->scope.config.scope.generation};
-	const size_t width = ipm_write_cbor_uint(payload + 4, serial);
-	size_t at = 4 + width;
-	payload[at++] = 0;
-	payload[at++] = (uint8_t)(0x60 + strlen(name));
-	memcpy(payload + at, name, strlen(name));
-	at += strlen(name);
-
-	const uint8_t tail[] = {
-		1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 17, 1, seal ? 0x81 : 0x84,
-		0x82, (uint8_t)test->storage.file.id, 1};
-	memcpy(payload + at, tail, sizeof(tail));
-	at += sizeof(tail);
-	if (!seal) {
-		at += ipm_write_cbor_uint(payload + at, offset);
-		at += ipm_write_cbor_uint(payload + at, size);
-		memcpy(payload + at, (uint8_t[]){0x82, 4, 1}, 3);
-		at += 3;
-	}
-
-	uint8_t reply[IpmEa01ReplyCapacity] = {0};
-	const size_t length = exchange(test, IpmEa01Submit, payload, at, reply);
-	const uint8_t *body = reply + IpmFrameHeaderSize;
-	if (!result) {
-		const uint8_t none[] = {0x83, 1, 0, 0xf6};
-		Assert(length == IpmFrameHeaderSize + sizeof(none));
-		Assert(!memcmp(body, none, sizeof(none)));
-		return;
-	}
-
-	Assert(length == IpmFrameHeaderSize + 11 + width);
-	Assert(!memcmp(body, (uint8_t[]){0x83, 0, 1, 0x86, 0x82, payload[2], payload[3]}, 7));
-	Assert(!memcmp(body + 7, payload + 4, width));
-	const uint8_t *fields = body + 7 + width;
-	*result = (ipm_ea01_result_t){fields[0], fields[1], fields[2]};
-}
-
-static ipm_ea01_result_t submit(struct fixture *test, uint64_t serial, uint8_t authority,
-				bool seal, uint64_t offset, uint64_t size) {
-	ipm_ea01_result_t result = {0};
-	submit_request(test, serial, authority, seal, offset, size, &result);
-	return result;
-}
-
-static void acknowledge(struct fixture *test, uint64_t through, bool accepted) {
-	uint8_t ack[13] = {0x82, 0x82, 11, 1};
-	const size_t length = 4 + ipm_write_cbor_uint(ack + 4, through);
-	uint8_t reply[IpmEa01ReplyCapacity];
-	const uint8_t expected[] = {0x83, 0, 3, accepted ? 0 : 1};
-	Assert(exchange(test, IpmEa01Ack, ack, length, reply) == IpmFrameHeaderSize + sizeof(expected));
-	Assert(!memcmp(reply + IpmFrameHeaderSize, expected, sizeof(expected)));
-}
-
-static bool complete(struct fixture *test, uint64_t written, bool durable) {
-	return ipm_storage_observe(&test->storage, test->storage.adapter, &test->ticket, written, durable);
 }
 
 static void fill_records(struct fixture *test, uint64_t base) {
@@ -269,13 +131,6 @@ static void registration_must_survive_until_publication(void) {
 	Assert(file->closed && file->phase == IpmStorageQuarantined && file->version == 1);
 	test.registry.count = 1;
 	Assert(!ipm_storage_visible(file, file->file, 1) && !ipm_storage_publish(file));
-}
-
-static void partition(struct fixture *test, uint64_t base, uint64_t blocks) {
-	test->storage.medium.id++;
-	test->storage.backing.resource.id++;
-	test->storage.backing.base = base;
-	test->storage.backing.blocks = blocks;
 }
 
 static void registration_distinguishes_media_and_identities(void) {
@@ -720,13 +575,6 @@ static void check_unpublished(struct fixture *test, uint64_t serial) {
 	Assert(submit(test, 1, 8, false, 0, 1024).phase == IpmEa01IssuedUnknown);
 	Assert(test->calls == 1);
 	acknowledge(test, 1, false);
-}
-
-static void expect_stop(struct fixture *test, ipm_ea01_control_phase_t phase) {
-	const uint8_t stop[] = {0x81, 0x82, 3, 1};
-	uint8_t reply[IpmEa01ReplyCapacity];
-	Assert(exchange(test, IpmEa01ControlStop, stop, sizeof(stop), reply));
-	Assert(test->control.closed && test->control.phase == phase);
 }
 
 static void after_sync(struct transfer *run) {

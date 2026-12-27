@@ -4,6 +4,7 @@
  */
 
 #include "directory_internal.h"
+#include "storage.h"
 #include "clock_page.h"
 #include "ea01_pending.h"
 #include "ea01_ref.h"
@@ -35,6 +36,19 @@ static bool current(const ipm_directory_t *directory, ipm_ea01_ref_t parent, uin
 	const ipm_ea01_control_record_t *control = directory->scope.config.controls.records;
 	return ipm_directory_registered(directory) && !directory->closed && !control->closed &&
 	       same_ref(control->target, parent) && version == directory->version && version != UINT64_MAX;
+}
+
+/* 番号から予約済みの行を引き、現在の名前と所有者に対応する世代だけを返す。 */
+ipm_directory_entry_t *ipm_directory_file(const ipm_directory_t *directory, ipm_ea01_ref_t file,
+					 ipm_ea01_ref_t owner) {
+	if (!directory || !ipm_directory_registered(directory) || directory->closed ||
+	    directory->slot->stop->closed || file.id < directory->slot->policy.first_file)
+		return NULL;
+
+	const uint64_t index = file.id - directory->slot->policy.first_file;
+	if (index >= directory->count) return NULL;
+	ipm_directory_entry_t *entry = &directory->slot->entries[index];
+	return entry->linked && same_ref(entry->file, file) && same_ref(entry->owner, owner) ? entry : NULL;
 }
 
 static bool allowed(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
@@ -71,14 +85,19 @@ static ipm_ea01_result_t create(ipm_directory_t *directory, const ipm_ea01_submi
 	return success;
 }
 
+static bool idle(const ipm_directory_entry_t *entry) {
+	return !entry->reservation || entry->reservation->phase == IpmStorageReady;
+}
+
 static ipm_ea01_result_t unlink_entry(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
 				      ipm_cbor_span_t name) {
 	ipm_directory_entry_t *entry = lookup(directory, name);
-	if (!entry) return denied;
+	if (!entry || !idle(entry)) return denied;
 
 	/* 認可した世代と依存確認後の対象が同じ場合だけ、名前を外す。 */
 	const ipm_directory_entry_t target = *entry;
 	if (!allowed(directory, submit, IpmFileUnlink, &target) || !entry->linked ||
+	    entry->reservation != target.reservation || !idle(entry) ||
 	    !same_ref(entry->file, target.file) || !same_ref(entry->owner, target.owner) ||
 	    entry->length != target.length || memcmp(entry->name, target.name, target.length))
 		return denied;

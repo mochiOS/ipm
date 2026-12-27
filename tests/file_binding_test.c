@@ -1,0 +1,314 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "storage_fixture.h"
+#include "../src/directory.h"
+
+#ifdef IPM_TEST_POSIX
+#include <stdio.h>
+#include <unistd.h>
+#endif
+
+struct named_file {
+	struct fixture file;
+	ipm_directory_t parent;
+	ipm_directory_slot_t slot;
+	ipm_directory_catalog_t catalog;
+	ipm_directory_entry_t entries[2];
+	ipm_ea01_control_record_t control;
+	ipm_ea01_record_t records[8];
+	uint8_t envelopes[8 * 96];
+	uint8_t media[11 * IpmStorageBlock];
+	bool write, link;
+#ifdef IPM_TEST_POSIX
+	int fd;
+#endif
+};
+
+static bool name_permission(void *context, const ipm_ea01_submit_t *submit, ipm_directory_action_t action,
+			    ipm_ea01_ref_t parent, const ipm_directory_entry_t *entry) {
+	(void)context;
+	return parent.id == 5 && entry->owner.id == 1 && submit->authority.generation == 1 &&
+	       submit->authority.id == (action == IpmFileCreate ? 6u : 7u);
+}
+
+static bool no_dependents(void *context, ipm_ea01_ref_t file) {
+	(void)context;
+	return file.id == 3 && file.generation == 1;
+}
+
+static bool change_name(struct named_file *test, uint8_t serial, bool create) {
+	const char *operation = create ? "::ea::core::file_create" : "::ea::core::file_unlink";
+	uint8_t frame[IpmFrameHeaderSize + 96], reply[IpmEa01ReplyCapacity];
+	uint8_t *payload = frame + IpmFrameHeaderSize;
+	const uint8_t head[] = {0x8a, 0x82, 13, 1, serial, 0, (uint8_t)(0x60 + strlen(operation))};
+	const uint8_t tail[] = {1, 0x82, 1, 1, 0x82, create ? 6 : 7, 1, 0xf6, 0x82, 17, 1,
+				create ? 0x83 : 0x82, 0x82, 5, 1, 0x61, 'x', 0x82, 1, 1};
+	memcpy(payload, head, sizeof(head));
+	memcpy(payload + sizeof(head), operation, strlen(operation));
+	size_t at = sizeof(head) + strlen(operation);
+	memcpy(payload + at, tail, sizeof(tail));
+	at += sizeof(tail) - (create ? 0u : 3u);
+	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)at, ++test->file.sequence);
+	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
+	const size_t size = ipm_directory_receive(&test->catalog, source, frame, IpmFrameHeaderSize + at,
+						 reply, sizeof(reply));
+	Assert(size == IpmFrameHeaderSize + 12);
+	return size == IpmFrameHeaderSize + 12 && reply[IpmFrameHeaderSize + 9] == IpmEa01OutcomeSuccess;
+}
+
+static bool extent_permission(void *context, ipm_storage_boundary_t action,
+			      const ipm_ea01_submit_t *submit, const ipm_write_ticket_t *ticket) {
+	const struct named_file *test = context;
+	if (action != IpmStorageBind && action != IpmStorageBindPublish)
+		return authorize(context, action, submit, ticket);
+	return test->write && test->link && ticket && !ticket->version &&
+	       submit->authority.id == 10 && submit->authority.generation == 1;
+}
+
+static bool media_write(void *context, const ipm_write_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+	struct named_file *test = context;
+	if (ticket->first_block < 20 || ticket->first_block >= 29 || size > IpmStorageLimit ||
+	    size != ticket->blocks * IpmStorageBlock || ticket->blocks > 29 - ticket->first_block)
+		return false;
+	memcpy(test->media + (ticket->first_block - 19) * IpmStorageBlock, bytes, size);
+	test->file.ticket = *ticket;
+	test->file.calls++;
+	return !test->file.lost;
+}
+
+static void prepare_named(struct named_file *test) {
+	*test = (struct named_file){.write = true, .link = true, .control = {
+		.target = {5, 1}, .id = {14, 1}, .stopper = {1, 1}, .observer = {1, 1}}};
+	memset(test->media, 0x5a, sizeof(test->media));
+	prepare(&test->file, 11, 3);
+	test->catalog = (ipm_directory_catalog_t){.slots = &test->slot, .capacity = 1};
+	const ipm_directory_policy_t policy = {.directory = {5, 1}, .first_file = 3,
+		.authorize = name_permission, .can_unlink = no_dependents};
+	const ipm_ea01_scope_config_t config = {
+		.scope = {13, 1}, .owner = {1, 1}, .recipient = {17, 1},
+		.records = test->records, .count = 8, .envelopes = test->envelopes,
+		.envelope_capacity = sizeof(test->envelopes), .controls = {.records = &test->control, .count = 1}};
+	Assert(ipm_directory_bind(&test->catalog, &test->parent, &policy, test->entries, 2, &config));
+	Assert(change_name(test, 1, true));
+	ipm_storage_t *file = &test->file.storage;
+	file->directory = &test->parent;
+	file->version = 0;
+	file->blocks = 9;
+	file->authorize = extent_permission;
+	file->handoff = media_write;
+	file->context = test;
+}
+
+static ipm_ea01_result_t bind_request(struct fixture *test, uint8_t serial, uint8_t generation,
+				      uint8_t start, uint8_t blocks) {
+	const char operation[] = "::ea::core::file_bind_extent";
+	uint8_t payload[96] = {0x8a, 0x82, 11, 1, serial, 0, 0x78, sizeof(operation) - 1};
+	const uint8_t tail[] = {1, 0x82, 1, 1, 0x82, 10, 1, 0xf6, 0x82, 17, 1,
+				0x84, 0x82, 3, 1, 0x82, 10, generation, start, blocks};
+	memcpy(payload + 8, operation, sizeof(operation) - 1);
+	const size_t at = 8 + sizeof(operation) - 1;
+	memcpy(payload + at, tail, sizeof(tail));
+	uint8_t reply[IpmEa01ReplyCapacity] = {0};
+	const size_t size = exchange(test, IpmEa01Submit, payload, at + sizeof(tail), reply);
+	Assert(size == IpmFrameHeaderSize + 12);
+	const uint8_t *result = reply + IpmFrameHeaderSize + 8;
+	return (ipm_ea01_result_t){result[0], result[1], result[2]};
+}
+
+static void initialize_before_publication(void) {
+	struct named_file test;
+	prepare_named(&test);
+	struct fixture *request = &test.file;
+	ipm_storage_t *file = &request->storage;
+	register_file(request);
+	Assert(!ipm_storage_visible(file, file->file, 0));
+	Assert(submit(request, 1, 8, false, 512, 512).phase == IpmEa01NotIssued);
+	Assert(submit(request, 2, 9, true, 0, 0).phase == IpmEa01NotIssued);
+	Assert(bind_request(request, 3, 2, 20, 9).phase == IpmEa01InProgress);
+	const ipm_write_ticket_t first = request->ticket;
+	Assert(first.first_block == 20 && first.blocks == 8 && request->calls == 1);
+	Assert(!change_name(&test, 2, false));
+	Assert(!ipm_storage_initialize_next(file) && !ipm_storage_publish(file));
+	Assert(complete(request, 4096, true));
+	Assert(!ipm_storage_publish(file) && !test.entries[0].bound && !file->version);
+	Assert(test.media[9 * IpmStorageBlock] == 0x5a);
+	Assert(ipm_storage_initialize_next(file));
+	Assert(request->ticket.first_block == 28 && request->ticket.blocks == 1);
+	Assert(!ipm_storage_observe(file, file->adapter, &first, 4096, true));
+	Assert(bind_request(request, 3, 2, 20, 9).phase == IpmEa01InProgress && request->calls == 2);
+	Assert(complete(request, 512, true));
+	Assert(!ipm_storage_initialize_next(file) && !ipm_storage_visible(file, file->file, 1));
+	Assert(ipm_storage_publish(file) && test.entries[0].bound && ipm_storage_visible(file, file->file, 1));
+	Assert(bind_request(request, 3, 2, 20, 9).outcome == IpmEa01OutcomeSuccess);
+	Assert(bind_request(request, 4, 2, 20, 9).phase == IpmEa01NotIssued && request->calls == 2);
+
+	uint8_t expected[sizeof(test.media)] = {0};
+	memset(expected, 0x5a, IpmStorageBlock);
+	memset(expected + 10 * IpmStorageBlock, 0x5a, IpmStorageBlock);
+	Assert(!memcmp(test.media, expected, sizeof(expected)));
+	Assert(submit(request, 5, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(complete(request, 512, true) && ipm_storage_publish(file) && file->version == 2);
+	Assert(submit(request, 6, 9, true, 0, 0).outcome == IpmEa01OutcomeSuccess);
+	Assert(change_name(&test, 3, false) && change_name(&test, 4, true));
+	Assert(!ipm_storage_visible(file, file->file, 2) && file->sealed);
+	Assert(test.entries[0].reservation == file && !test.entries[1].reservation);
+	Assert(test.entries[1].file.id != file->file.id && test.media[2 * IpmStorageBlock] == 7);
+}
+
+static void reservation_needs_owner_and_exclusivity(void) {
+	struct named_file test;
+	prepare_named(&test);
+	struct fixture *request = &test.file;
+	ipm_storage_t *file = &request->storage;
+	ipm_storage_extent_t rows[] = {{.storage = file}, {0}};
+	request->scope.config.owner.generation++;
+	Assert(!ipm_storage_register(&request->registry, rows, 1));
+	request->scope.config.owner.generation--;
+	test.entries[0].file.generation++;
+	Assert(!ipm_storage_register(&request->registry, rows, 1));
+	test.entries[0].file.generation--;
+	file->version = 1;
+	Assert(!ipm_storage_register(&request->registry, rows, 1));
+	file->version = 0;
+
+	struct fixture alias;
+	prepare(&alias, 15, 7);
+	partition(&alias, 8, 64);
+	rows[1].storage = &alias.storage;
+	Assert(!ipm_storage_register(&request->registry, rows, 2));
+	Assert(!test.entries[0].reservation && !file->registry && !alias.storage.registry);
+	alias.storage.first_block++;
+	Assert(ipm_storage_register(&request->registry, rows, 2));
+	Assert(test.entries[0].reservation == file && !test.entries[0].bound);
+}
+
+static void binding_requires_both_rights_and_exact_range(void) {
+	struct named_file test;
+	prepare_named(&test);
+	struct fixture *file = &test.file;
+	register_file(file);
+	Assert(bind_request(file, 1, 1, 20, 9).phase == IpmEa01NotIssued);
+	Assert(bind_request(file, 2, 2, 21, 9).phase == IpmEa01NotIssued);
+	Assert(bind_request(file, 3, 2, 20, 8).phase == IpmEa01NotIssued);
+	test.link = false;
+	Assert(bind_request(file, 4, 2, 20, 9).phase == IpmEa01NotIssued);
+	test.link = true;
+	test.write = false;
+	Assert(bind_request(file, 5, 2, 20, 9).phase == IpmEa01NotIssued);
+	Assert(!file->calls && !test.entries[0].bound && !file->storage.version);
+}
+
+static void stop_during_initialization(void) {
+	struct named_file test;
+	for (unsigned stage = 0; stage < 3; ++stage) {
+		prepare_named(&test);
+		struct fixture *file = &test.file;
+		ipm_storage_t *storage = &file->storage;
+		register_file(file);
+		Assert(bind_request(file, 1, 2, 20, 9).phase == IpmEa01InProgress);
+		if (!stage) {
+			expect_stop(file, IpmEa01ControlDraining);
+			acknowledge(file, 1, false);
+			Assert(!complete(file, 4096, true));
+		} else {
+			Assert(complete(file, 4096, true));
+		}
+		if (stage == 2) {
+			Assert(ipm_storage_initialize_next(storage));
+			Assert(complete(file, 512, true));
+		}
+		expect_stop(file, IpmEa01ControlQuarantined);
+		Assert(!ipm_storage_initialize_next(storage) && !ipm_storage_publish(storage));
+		Assert(!test.entries[0].bound && !storage->version);
+		Assert(bind_request(file, 1, 2, 20, 9).outcome == IpmEa01OutcomeFailure);
+		Assert(file->calls == (stage == 2 ? 2u : 1u));
+	}
+}
+
+static void incomplete_initialization_stays_private(void) {
+	struct named_file test;
+	for (unsigned scenario = 0; scenario < 5; ++scenario) {
+		prepare_named(&test);
+		struct fixture *file = &test.file;
+		register_file(file);
+		Assert(bind_request(file, 1, 2, 20, 9).phase == IpmEa01InProgress);
+		Assert(complete(file, 4096, true));
+		ipm_storage_t *storage = &file->storage;
+		if (scenario == 0) {
+			test.link = false;
+			Assert(!ipm_storage_initialize_next(storage) && file->calls == 1);
+		} else if (scenario == 1) {
+			storage->initialized_blocks++;
+			Assert(!ipm_storage_publish(storage));
+		} else {
+			file->lost = true;
+			Assert(ipm_storage_initialize_next(storage));
+			Assert(bind_request(file, 1, 2, 20, 9).phase == IpmEa01IssuedUnknown);
+			acknowledge(file, 1, false);
+			Assert(complete(file, scenario == 2 ? 128 : 512, scenario != 3) == (scenario == 4));
+			test.write = false;
+			Assert(!ipm_storage_publish(storage));
+		}
+		Assert(storage->phase == IpmStorageQuarantined && !storage->version);
+		Assert(!test.entries[0].bound && !ipm_storage_visible(storage, storage->file, 1));
+		Assert(bind_request(file, 1, 2, 20, 9).outcome == IpmEa01OutcomeFailure);
+		Assert(!change_name(&test, 2, false) && test.entries[0].reservation == storage);
+	}
+}
+
+#ifdef IPM_TEST_POSIX
+static bool sync_extent(void *context, const ipm_write_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+	struct named_file *test = context;
+	test->file.ticket = *ticket;
+	const off_t offset = (off_t)(ticket->first_block * IpmStorageBlock);
+	return pwrite(test->fd, bytes, size, offset) == (ssize_t)size && fsync(test->fd) == 0;
+}
+
+static void verify_old_blocks(struct named_file *test, size_t cleared) {
+	uint8_t actual[sizeof(test->media)];
+	const off_t start = 19 * IpmStorageBlock;
+	Assert(pread(test->fd, actual, sizeof(actual), start) == (ssize_t)sizeof(actual));
+	memset(test->media + IpmStorageBlock, 0, cleared * IpmStorageBlock);
+	Assert(!memcmp(actual, test->media, sizeof(actual)));
+}
+
+static void initialize_temporary_file(void) {
+	struct named_file test;
+	prepare_named(&test);
+	FILE *disk = tmpfile();
+	Assert(disk != NULL);
+	if (!disk) return;
+	test.fd = fileno(disk);
+	const size_t size = sizeof(test.media);
+	Assert(pwrite(test.fd, test.media, size, 19 * IpmStorageBlock) == (ssize_t)size);
+	Assert(fsync(test.fd) == 0);
+
+	ipm_storage_t *storage = &test.file.storage;
+	storage->handoff = sync_extent;
+	register_file(&test.file);
+	Assert(bind_request(&test.file, 1, 2, 20, 9).phase == IpmEa01InProgress);
+	Assert(complete(&test.file, 4096, true));
+	verify_old_blocks(&test, 8);
+	Assert(!ipm_storage_publish(storage));
+	Assert(ipm_storage_initialize_next(storage));
+	Assert(complete(&test.file, 512, true));
+	verify_old_blocks(&test, 9);
+	Assert(ipm_storage_publish(storage) && test.entries[0].bound);
+	Assert(fclose(disk) == 0);
+}
+#endif
+
+int main(void) {
+#ifdef IPM_TEST_POSIX
+	RunTest(initialize_temporary_file);
+#endif
+	RunTest(reservation_needs_owner_and_exclusivity);
+	RunTest(binding_requires_both_rights_and_exact_range);
+	RunTest(stop_during_initialization);
+	RunTest(incomplete_initialization_stays_private);
+	RunTest(initialize_before_publication);
+	return ipm_test_end();
+}
