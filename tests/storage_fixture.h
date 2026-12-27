@@ -89,7 +89,9 @@ static bool handoff(void *context, const ipm_storage_ticket_t *ticket, const uin
 	return !test->lost;
 }
 
-static void prepare(struct fixture *test, uint8_t scope, uint8_t file) {
+enum { StorageBootEpoch = 1 };
+
+static void prepare_epoch(struct fixture *test, uint8_t scope, uint8_t file, uint64_t epoch) {
 	*test = (struct fixture){
 		.control = {.target = {file, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}},
 		.input = {7},
@@ -100,12 +102,16 @@ static void prepare(struct fixture *test, uint8_t scope, uint8_t file) {
 			.input = {test->input, sizeof(test->input)}, .authorize = authorize,
 			.handoff = handoff, .context = test}};
 	const ipm_ea01_scope_config_t config = {
-		.scope = {scope, 1}, .owner = {1, 1}, .recipient = {17, 1},
+		.scope = {scope, epoch}, .owner = {1, 1}, .recipient = {17, 1},
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
 		.envelope_capacity = sizeof(test->envelopes), .issue = ipm_storage_issue,
 		.context = &test->storage,
 		.controls = {&test->control, 1, ipm_storage_close, ipm_storage_stop_status, &test->storage}};
 	Assert(ipm_ea01_bind(&test->scope, &config));
+}
+
+static void prepare(struct fixture *test, uint8_t scope, uint8_t file) {
+	prepare_epoch(test, scope, file, StorageBootEpoch);
 }
 
 static void register_file(struct fixture *test) {

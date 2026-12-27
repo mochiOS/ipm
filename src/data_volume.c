@@ -95,7 +95,7 @@ static bool valid_files(const ipm_data_policy_t *policy) {
 		const ipm_storage_extent_t *entry = &files->entries[i];
 		const ipm_storage_t *file = entry->storage;
 		if (!file || file->phase != IpmStorageReady || file->registry != files || file->slot != i ||
-		    !ipm_storage_registered(file) ||
+		    !ipm_storage_boot_scope(file, policy->boot_epoch) ||
 		    !same(entry->backing.space, policy->space) || entry->adapter.id != policy->adapter.id ||
 		    entry->adapter.generation != policy->adapter.generation ||
 		    entry->backing.base >= IpmDataSectors ||

@@ -20,6 +20,7 @@ typedef enum ipm_data_fetch { IpmFetchDenied, IpmFetchFailed, IpmFetchComplete }
 ipm_data_fetch_t ipm_data_read_file(ipm_storage_t *file, const ipm_storage_ticket_t *ticket);
 bool ipm_data_begin_write(ipm_storage_t *storage, const ipm_storage_ticket_t *ticket);
 bool ipm_storage_registered(const ipm_storage_t *storage);
+bool ipm_storage_boot_scope(const ipm_storage_t *storage, uint64_t epoch);
 bool ipm_storage_open(const ipm_storage_t *storage);
 bool ipm_storage_current(const ipm_storage_t *storage, const ipm_storage_ticket_t *ticket);
 ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit_t *submit,

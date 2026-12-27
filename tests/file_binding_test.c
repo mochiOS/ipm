@@ -107,19 +107,23 @@ static bool media_write(void *context, const ipm_storage_ticket_t *ticket, const
 	return !test->file.lost;
 }
 
-static void prepare_parent(struct named_file *test) {
+static void prepare_parent_at(struct named_file *test, uint64_t parent_epoch, uint64_t file_epoch) {
 	*test = (struct named_file){.write = true, .link = true, .control = {
 		.target = {5, 1}, .id = {14, 1}, .stopper = {1, 1}, .observer = {1, 1}}};
 	memset(test->media, 0x5a, sizeof(test->media));
-	prepare(&test->file, 11, 3);
+	prepare_epoch(&test->file, 11, 3, file_epoch);
 	test->catalog = (ipm_directory_catalog_t){.slots = &test->slot, .capacity = 1};
 	const ipm_directory_policy_t policy = {.directory = {5, 1}, .first_file = 3,
 		.authorize = name_permission, .can_unlink = no_dependents, .context = test};
 	const ipm_ea01_scope_config_t config = {
-		.scope = {13, 1}, .owner = {1, 1}, .recipient = {17, 1},
+		.scope = {13, parent_epoch}, .owner = {1, 1}, .recipient = {17, 1},
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
 		.envelope_capacity = sizeof(test->envelopes), .controls = {.records = &test->control, .count = 1}};
 	Assert(ipm_directory_bind(&test->catalog, &test->parent, &policy, test->entries, 2, &config));
+}
+
+static void prepare_parent(struct named_file *test) {
+	prepare_parent_at(test, StorageBootEpoch, StorageBootEpoch);
 }
 
 static void prepare_named(struct named_file *test) {
@@ -167,6 +171,70 @@ static ipm_storage_delivery_t receive_zeroes(void *context, const ipm_storage_ti
 	Assert(!memcmp(bytes.data, zero, sizeof(zero)));
 	test->deliveries++;
 	return IpmStorageDelivered;
+}
+
+/* 下位 32 ビットが一致しても、旧起動の受付を新しい媒体に接続しない。 */
+static void initial_scope_epoch(void) {
+	const uint64_t epoch = (UINT64_C(1) << 32) | StorageBootEpoch;
+	for (unsigned old = 0; old < 4; ++old) {
+		struct named_file test;
+		prepare_parent_at(&test, old & 1 ? StorageBootEpoch : epoch, old & 2 ? StorageBootEpoch : epoch);
+		ipm_storage_t *file = &test.file.storage;
+		file->directory = &test.parent;
+		file->sealed = 1;
+		file->reader = (ipm_storage_reader_t){.measure = measure_block, .deliver = receive_zeroes,
+			.digests = test.digests, .count = 2};
+		test.entries[0] = (ipm_directory_entry_t){
+			.file = file->file, .owner = {1, 1}, .name = {'x'}, .length = 1};
+		test.file.extent.storage = file;
+		Assert(ipm_storage_register_initial(&test.file.registry, &test.file.extent, 1, &test.parent));
+
+		ipm_device_table_t table = {0};
+		ipm_data_volume_t disk = {0};
+		ipm_data_policy_t policy = raw_policy(&test.file.registry);
+		policy.boot_epoch = epoch;
+		const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+		Assert(ipm_data_open(&disk, &policy, &table, lease, 0) == !old);
+		Assert(table.data_owner == (old ? NULL : &disk));
+		Assert(test.file.registry.volume == (old ? NULL : &disk));
+		Assert(!disk.issued && !disk.exchange && file->sealed && file->unverified_blocks == 2);
+		Assert(!ipm_storage_visible(file, file->file, file->version));
+	}
+}
+
+/* 同じファイルと通番を使う次の起動に、旧要求・完了通知を持ち込めない。 */
+static void previous_boot_write(void) {
+	struct fixture old;
+	prepare(&old, 11, 3);
+	register_file(&old);
+	Assert(submit(&old, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(old.records[0].size && old.calls == 1);
+	Assert(complete(&old, 512, true) && ipm_storage_publish(&old.storage));
+
+	struct fixture current;
+	prepare_epoch(&current, 11, 3, StorageBootEpoch + 1);
+	register_file(&current);
+	ipm_device_table_t table = {0};
+	ipm_data_volume_t disk = {0};
+	ipm_data_policy_t policy = raw_policy(&current.registry);
+	policy.boot_epoch = current.scope.config.scope.generation;
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
+
+	uint8_t reply[IpmEa01ReplyCapacity];
+	const uint8_t none[] = {0x83, 1, 0, 0xf6};
+	Assert(exchange(&current, IpmEa01Submit, old.envelopes, old.records[0].size, reply) ==
+	       IpmFrameHeaderSize + sizeof(none));
+	Assert(!memcmp(reply + IpmFrameHeaderSize, none, sizeof(none)));
+	Assert(!current.calls && !current.records[0].serial && !disk.issued);
+
+	Assert(submit(&current, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(current.ticket.serial == old.ticket.serial && current.ticket.version == old.ticket.version);
+	finish_data_write(&disk, &current, -1);
+	Assert(!ipm_storage_observe(&current.storage, current.storage.adapter, &old.ticket, 512, true));
+	Assert(!ipm_storage_publish(&current.storage));
+	Assert(complete(&current, 512, true) && ipm_storage_publish(&current.storage));
+	Assert(current.calls == 1 && current.storage.version == 2);
 }
 
 static void initial_directory(void) {
@@ -552,6 +620,8 @@ int main(void) {
 	RunTest(changed_reservation_keeps_name);
 	RunTest(stop_during_initialization);
 	RunTest(incomplete_initialization_stays_private);
+	RunTest(initial_scope_epoch);
+	RunTest(previous_boot_write);
 	RunTest(initial_directory);
 	RunTest(changed_directory_entry);
 	RunTest(read_published_extent);

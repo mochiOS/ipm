@@ -188,6 +188,15 @@ bool ipm_storage_registered(const ipm_storage_t *file) {
 	       entry->reader.count == file->reader.count && entry->context == file->context;
 }
 
+/* 媒体の版や封印とは別に、両方の受付が今回の起動で発行されたことを確認する。 */
+bool ipm_storage_boot_scope(const ipm_storage_t *storage, uint64_t epoch) {
+	if (!epoch || !ipm_storage_registered(storage) || storage->scope->config.scope.generation != epoch)
+		return false;
+
+	const ipm_directory_t *parent = storage->directory;
+	return !parent || (ipm_directory_registered(parent) && parent->scope.config.scope.generation == epoch);
+}
+
 bool ipm_storage_open(const ipm_storage_t *storage) {
 	if (!bound(storage) || !ipm_storage_registered(storage) || storage->closed ||
 	    storage->scope->config.controls.records[0].closed) return false;

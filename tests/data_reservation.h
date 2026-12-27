@@ -15,7 +15,7 @@ static const ipm_device_contract_t data_contract = {
 
 static ipm_data_policy_t raw_policy(ipm_storage_registry_t *files) {
 	return (ipm_data_policy_t){
-		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1}, .boot_epoch = 42,
+		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1}, .boot_epoch = StorageBootEpoch,
 		.sectors = IpmDataSectors, .rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
 		.space = {1, 1}, .files = files,
 	};
@@ -45,7 +45,7 @@ static void reserved_frames(void) {
 	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
 
 	uint8_t frame[IpmDataFrameSize] = {
-		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 19, [32] = 2, [36] = 2, [40] = 42, [48] = 1,
+		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 19, [32] = 2, [36] = 2, [40] = StorageBootEpoch, [48] = 1,
 	};
 	Assert(!ipm_data_dispatch(&disk, frame, sizeof(frame)));
 	Assert(disk.exchange == 1 && !disk.issued && !disk.unflushed.groups);
@@ -72,7 +72,7 @@ static struct {
 
 static uint64_t measure_metadata(uint64_t number, uint64_t span, uint64_t epoch, uint64_t exchange) {
 	if (number == DataDefer) {
-		Assert(span == 3 && epoch == 42 && exchange == 1);
+		Assert(span == 3 && epoch == StorageBootEpoch && exchange == 1);
 		return 0;
 	}
 	if (number == DataMetadataRead) {
@@ -83,11 +83,11 @@ static uint64_t measure_metadata(uint64_t number, uint64_t span, uint64_t epoch,
 		Assert((uint32_t)epoch == (uint32_t)lba * 512 + (span == 2 ? 256 : 0));
 		const uint8_t report[IpmDataFrameSize] = {
 			2, 2, 1, [4] = 2, [8] = 1, [16] = (uint8_t)span, [24] = lba, [32] = sectors,
-			[36] = IpmDataRead, [40] = 42, [48] = (uint8_t)(span + 1)};
+			[36] = IpmDataRead, [40] = StorageBootEpoch, [48] = (uint8_t)(span + 1)};
 		memcpy(metadata.page, report, sizeof(report));
 		return DataSubmit;
 	}
-	Assert(epoch == 42);
+	Assert(epoch == StorageBootEpoch);
 	if (number == DataDecide) {
 		Assert(span == 1 && exchange >= 2 && exchange <= 4);
 		if (exchange == 3 && metadata.interrupted) return UINT64_MAX;
@@ -150,7 +150,7 @@ static void startup_metadata(bool stale, bool interrupted, bool files) {
 	if (files) Assert(!ipm_storage_visible(&file.storage, file.storage.file, 1));
 	Assert(!ipm_data_issue(&disk, policy.client, (ipm_data_request_t){1, 65, 1, IpmDataRead}, 0));
 	const uint8_t early[IpmDataFrameSize] = {
-		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 65, [32] = 1, [36] = 1, [40] = 42, [48] = 1};
+		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 65, [32] = 1, [36] = 1, [40] = StorageBootEpoch, [48] = 1};
 	Assert(!ipm_data_dispatch(&disk, early, sizeof(early)) && !disk.exchange && !disk.issued);
 	Assert(ipm_data_verify_metadata(&disk) == (!stale && !interrupted));
 	Assert(!ipm_data_verify_metadata(&disk));
@@ -165,7 +165,7 @@ static void startup_metadata(bool stale, bool interrupted, bool files) {
 
 	/* 末尾しか含まない場合は照合を要求しない。二つ目の不一致でも発行しない。 */
 	uint8_t frame[IpmDataFrameSize] = {
-		2, 1, [4] = 1, [8] = 1, [16] = 4, [24] = 87, [32] = 2, [36] = 2, [40] = 42, [48] = 5};
+		2, 1, [4] = 1, [8] = 1, [16] = 4, [24] = 87, [32] = 2, [36] = 2, [40] = StorageBootEpoch, [48] = 5};
 	metadata.calls = 0;
 	Assert(!ipm_data_dispatch(&disk, frame, sizeof(frame)) && !metadata.calls);
 	frame[24] = 63;
@@ -289,7 +289,7 @@ static uint64_t transfer_call(uint64_t number, uint64_t a, uint64_t b, uint64_t 
 		Assert(control_page[0] == 7 && control_page[511] == 0);
 		if (transfer_fault == 1) return 0;
 	} else {
-		Assert(number == DataDecide && b == 42 && step <= 2);
+		Assert(number == DataDecide && b == StorageBootEpoch && step <= 2);
 		if (step == 2) {
 			Assert(a == (transfer_fault == 0) && c == (transfer_fault == 4 ? 1 : 2));
 			return 0;
@@ -299,7 +299,7 @@ static uint64_t transfer_call(uint64_t number, uint64_t a, uint64_t b, uint64_t 
 	}
 
 	uint8_t frame[IpmDataFrameSize] = {
-		2, 2, 1, [4] = 2, [8] = 1, [16] = 1, [24] = 21, [32] = 1, [36] = 2, [40] = 42, [48] = 1,
+		2, 2, 1, [4] = 2, [8] = 1, [16] = 1, [24] = 21, [32] = 1, [36] = 2, [40] = StorageBootEpoch, [48] = 1,
 	};
 	if (step) {
 		frame[16] = transfer_fault == 3 ? 1 : 2;
@@ -402,7 +402,7 @@ static void final_file_reports(void) {
 	disk.issued = UINT64_MAX - 2;
 	Assert(submit(&file, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
 	uint8_t frame[IpmDataFrameSize] = {
-		2, 1, [4] = 1, [8] = 1, [24] = 21, [32] = 1, [36] = 2, [40] = 42,
+		2, 1, [4] = 1, [8] = 1, [24] = 21, [32] = 1, [36] = 2, [40] = StorageBootEpoch,
 	};
 	memset(frame + 16, 0xff, 8);
 	memset(frame + 48, 0xff, 8);

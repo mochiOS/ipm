@@ -330,7 +330,7 @@ static struct {
 
 static uint64_t read_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
 	if (number == DataFileRejected) {
-		Assert(adapter.fault == 2 && adapter.step == 4 && a == 2 && b == 42 && c == 2);
+		Assert(adapter.fault == 2 && adapter.step == 4 && a == 2 && b == StorageBootEpoch && c == 2);
 		adapter.step++;
 		return 1;
 	}
@@ -346,14 +346,14 @@ static uint64_t read_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
 		Assert(b == ((uint64_t)sectors << 32 | lba));
 		const uint8_t report[IpmDataFrameSize] = {
 			2, 2, 1, [4] = 2, [8] = 1, [16] = (uint8_t)a, [24] = lba, [32] = sectors,
-			[36] = IpmDataRead, [40] = 42, [48] = (uint8_t)a,
+			[36] = IpmDataRead, [40] = StorageBootEpoch, [48] = (uint8_t)a,
 		};
 		memcpy(adapter.page, report, sizeof(report));
 		if (part && adapter.fault == 1) adapter.page[24]--;
 		return DataSubmit;
 	}
 
-	Assert(number == DataDecide && b == 42 && c == part + 1);
+	Assert(number == DataDecide && b == StorageBootEpoch && c == part + 1);
 	Assert(a == !(part && adapter.fault == 1));
 	memcpy(adapter.page, adapter.media + (lba - 148) * IpmStorageBlock, sectors * IpmStorageBlock);
 	if (part && adapter.fault == 2) adapter.page[511] ^= 1;
@@ -391,7 +391,7 @@ static void attached_read(unsigned fault) {
 	const ipm_device_lease_t *lease = ipm_device_issue(&devices, &contract, &contract, 0);
 	ipm_data_volume_t volume = {0};
 	const ipm_data_policy_t policy = {
-		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1}, .boot_epoch = 42,
+		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1}, .boot_epoch = StorageBootEpoch,
 		.space = {1, 1}, .files = &test.file.registry, .first = 148, .sectors = fault == 3 ? 8 : fault == 9 ? 10 : 9,
 		.rights = fault == 4 ? IpmDataFlush : IpmDataRead,
 		.page = adapter.page, .call = fault == 5 ? NULL : read_call,
