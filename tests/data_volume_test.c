@@ -319,6 +319,35 @@ static void unflushed_ranges(void) {
 		Assert(ipm_data_unflushed_word(&disk, i) == UINT64_MAX);
 }
 
+/* mBoot が旧起動の報告を破棄した場合、IPM には隔離だけが通知される。 */
+static void quarantine_without_completion(ipm_data_request_t request) {
+	setup();
+	write_range(&volume, 8, 1);
+	Assert(ipm_data_issue(&volume, policy.client, request, 3));
+	const uint64_t affected = request.operation == IpmDataWrite ? UINT64_C(0xff000100) : UINT64_C(0x100);
+	Assert(ipm_data_unflushed_word(&volume, 0) == affected);
+
+	ipm_data_stop(&volume);
+	Assert(ipm_device_stop(&table, policy.group, volume.original.sequence));
+	Assert(ipm_device_quarantine(&table, policy.group, volume.original.sequence));
+
+	/* 失敗も成功も確認していない。停止後の通知では確定位置を動かさない。 */
+	Assert(!ipm_data_complete(&volume, policy.adapter, request, false, 4));
+	Assert(!ipm_data_complete(&volume, policy.adapter, request, true, 5));
+	Assert(!ipm_data_issue(&volume, policy.client, request, 6));
+	Assert(volume.stopped && !volume.reported_failure);
+	Assert(volume.pending.serial == request.serial && volume.pending.operation == request.operation);
+	Assert(volume.pending.lba == request.lba && volume.pending.sectors == request.sectors);
+	Assert(volume.last_write == 1 && !volume.flushed_write);
+	Assert(ipm_data_unflushed_word(&volume, 0) == affected);
+}
+
+static void quarantine_preserves_unconfirmed_io(void) {
+	quarantine_without_completion((ipm_data_request_t){2, 24, 8, IpmDataRead});
+	quarantine_without_completion((ipm_data_request_t){2, 24, 8, IpmDataWrite});
+	quarantine_without_completion((ipm_data_request_t){2, 0, 0, IpmDataFlush});
+}
+
 static void uncertain_write_retains_entire_range(void) {
 	setup();
 	const ipm_data_request_t denied = {1, 7, 2, IpmDataWrite};
@@ -465,6 +494,7 @@ int main(void) {
 	RunTest(uncertain_result);
 	RunTest(flush_covers_only_confirmed_writes);
 	RunTest(unflushed_ranges);
+	RunTest(quarantine_preserves_unconfirmed_io);
 	RunTest(uncertain_write_retains_entire_range);
 	RunTest(changed_assignment_stays_closed);
 	RunTest(changed_conditions_stop_delivery);
