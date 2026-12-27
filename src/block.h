@@ -268,18 +268,31 @@ static uint64_t review_windows(ipm_device_review_t *last) {
 	return call3(WindowDecision, serial, valid ? 1 : 0, last->boot_epoch);
 }
 
-static uint64_t confirm_quarantine(const ipm_device_lease_t *lease, uint64_t epoch) {
+/* 通知の連番だけでは停止対象を特定できない。記録前に mBoot の回収順と照合する。 */
+static bool record_revocation(const ipm_device_lease_t *lease, uint64_t epoch,
+			      uint64_t sequence, uint64_t *ticket) {
 	const ipm_resource_ref_t group = lease->contract.group;
-	if (!epoch || group.generation > UINT32_MAX || lease->sequence > UINT32_MAX)
-		return InvalidArgument;
+	if (!epoch || sequence != lease->sequence || !sequence || sequence > UINT32_MAX ||
+	    !group.generation || group.generation > UINT32_MAX)
+		return false;
 
-	/* 起動ごとに一度だけ割り当てる。世代と連番をまとめ、起動番号は全幅で渡す。 */
-	const uint64_t ticket = (group.generation << 32) | lease->sequence;
+	*ticket = (group.generation << 32) | sequence;
 #ifdef IPM_TEST_QUARANTINE_EPOCH
 	const uint64_t other = epoch == 1 ? 2 : 1;
-	if (call3(DeviceQuarantined, group.id, ticket, other) != InvalidArgument) finish(103);
+	if (call3(CheckRevocation, group.id, *ticket, other) != InvalidArgument) finish(104);
+	if (call3(DeviceQuarantined, group.id, *ticket, epoch) != InvalidArgument) finish(105);
 #endif
-	return call3(DeviceQuarantined, group.id, ticket, epoch);
+	if (call3(CheckRevocation, group.id, *ticket, epoch) != 0) return false;
+	return quarantine_device(lease);
+}
+
+static uint64_t confirm_quarantine(const ipm_device_lease_t *lease, uint64_t epoch, uint64_t ticket) {
+	const uint64_t group = lease->contract.group.id;
+#ifdef IPM_TEST_QUARANTINE_EPOCH
+	const uint64_t other = epoch == 1 ? 2 : 1;
+	if (call3(DeviceQuarantined, group, ticket, other) != InvalidArgument) finish(103);
+#endif
+	return call3(DeviceQuarantined, group, ticket, epoch);
 }
 
 static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *frames,
@@ -310,16 +323,18 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	const ipm_device_lease_t *desktop[] = {display_lease, input_lease};
 	for (size_t i = 0; i < 2 && desktop[i]; i++) {
 		const ipm_device_lease_t *lease = desktop[i];
-		if (result != lease->sequence || !quarantine_device(lease)) return false;
+		uint64_t ticket;
+		if (!record_revocation(lease, boot_epoch, result, &ticket)) return false;
 
-		result = confirm_quarantine(lease, boot_epoch);
+		result = confirm_quarantine(lease, boot_epoch, ticket);
 	}
 	/* 未確定の I/O は再発行しない。直接割り当ての後に Data の隔離も確認する。 */
 	if (data_volume.lease) {
 		const ipm_device_lease_t *lease = data_volume.lease;
 		ipm_data_stop(&data_volume);
-		if (result != lease->sequence || !quarantine_device(lease)) return false;
-		confirm_quarantine(lease, boot_epoch);
+		uint64_t ticket;
+		if (!record_revocation(lease, boot_epoch, result, &ticket)) return false;
+		confirm_quarantine(lease, boot_epoch, ticket);
 		return false;
 	}
 	if (display_lease) return false;
@@ -330,13 +345,14 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 
 	for (size_t i = 0; i < isolated.count; ++i) {
 		const ipm_device_lease_t *lease = isolated.leases[i];
-		if (result != lease->sequence || !quarantine_device(lease)) return false;
+		uint64_t ticket;
+		if (!record_revocation(lease, boot_epoch, result, &ticket)) return false;
 
 #ifdef IPM_TEST_NVME_STALL
 		/* 隔離の記録後に応答だけを止め、mBoot の確認期限を検査する。 */
 		for (;;) __asm__ volatile("pause");
 #endif
-		result = confirm_quarantine(lease, boot_epoch);
+		result = confirm_quarantine(lease, boot_epoch, ticket);
 	}
 	return false; /* The single-use domain must never be resumed again. */
 }

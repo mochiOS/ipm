@@ -17,6 +17,7 @@ enum {
 	SendWait = 0x4541010a,
 	DeviceInventory = 0x4541010b,
 	DeviceQuarantined = 0x4541010c,
+	CheckRevocation = 0x45410131,
 	CodeSubmit = 0x45410113,
 	CodeFetch = 0x45410114,
 	CodeDecide = 0x45410115,
