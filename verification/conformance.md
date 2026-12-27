@@ -2705,11 +2705,23 @@ modules-import-file-key、modules-replaced、modules-invalid-signature で確認
 診断とは別の起動エラーである。ファームウェアやライブラリ内部を含む全割り当ての
 失敗処理、および全起動経路での第28.6節の分類は未確認。
 
+第26.2節と第28.2節の入口名は、各操作の完全修飾名と役割から IPM が照合する。
+名前の区切りを変換しながら署名済みの関数名と比較し、認可・遷移・照会・制約・
+不変条件の入口として同じ関数を二重に登録することを拒否する。関数間の呼び出しは
+この登録数に含めない。型と命令の検証に使う読取り範囲は各関数の末尾までとする。
+
+boot_registry_test は型の等しい別の認可関数や制約関数を指定した場合、5種類の
+役割名を変更した場合、within::capacity と within_capacity が同じ関数を指す場合に
+IpmBootRole と登録の破棄を確認する。名前の変更と重複は認証後のホスト試験で扱う。
+KVM では modules-query、modules-effect-pending、modules-import、modules-seal で
+既存の署名済みモジュールを登録し、modules-initial-limit で初期評価の停止を確認する。
+モジュールをまたぐ C 識別子全体の衝突検査はこの試験の対象外。
+
 第27.4節の未到達関数の検査では、呼び出しの循環を拒否し、読み書きと候補参照を
 呼び出し元へ集約する。宣言された入口でも他の関数の呼び出し先でもない関数に
 これらの操作が残る場合、モジュールの登録を拒否する。純粋な未使用関数は許容する。
-boot_registry_test の malformed_constraints は認証後に同じ型の別の制約関数を指定し、
-宣言から外れた読み取りを検出する。boot_policy_test の test_read_cost_and_view は
+boot_registry_test の malformed_constraints は制約の宣言だけを除き、入口から到達しない
+関数の読み取りを検出する。boot_policy_test の test_read_cost_and_view は
 呼び出し先の読み取りが入口の検査対象に含まれることを確認する。
 
 独自の列挙型は1型64項目まで扱う。名前と32ビット符号なし整数値の重複を拒否し、

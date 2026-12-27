@@ -184,6 +184,28 @@ static bool named(ipm_cbor_span_t value, const char *expected) {
 	return value.len == length && !memcmp(value.data, expected, length);
 }
 
+/* 第26.2節。完全修飾名の :: を _ と照合し、起動時の文字列複製を避ける。 */
+static bool bind_role(ipm_boot_function_t *function, ipm_cbor_span_t operation, const char *suffix) {
+	const ipm_cbor_span_t name = function->name;
+	if (name.len < 3 || memcmp(name.data, "ea_", 3)) return false;
+
+	size_t position = 2;
+	for (size_t i = 0; i < operation.len; i++) {
+		uint8_t c = operation.data[i];
+		if (c == ':') {
+			if (++i == operation.len || operation.data[i] != ':') return false;
+			c = '_';
+		}
+		if (position == name.len || name.data[position++] != c) return false;
+	}
+	if (!named((ipm_cbor_span_t){name.data + position, name.len - position}, suffix)) return false;
+
+	/* 同じ生成名になる別の入口に再登録させない。関数間の呼び出しは維持する。 */
+	function->name.len = 0;
+	function->referenced = true;
+	return true;
+}
+
 static uint8_t member_id(const ipm_boot_types_t *types, ipm_cbor_span_t name) {
 	static const char *const scalars[CoreTypes] = {
 		[Bool] = "::ea::Bool", [U8] = "::ea::U8", [U16] = "::ea::U16",
@@ -631,8 +653,9 @@ static ipm_boot_result_t query_entry(ipm_cbor_reader_t *reader, const ipm_boot_t
 
 	entry->constraint_count = 0;
 	entry->first_constraint = 0;
-	functions[auth].referenced = true;
-	functions[action].referenced = true;
+	if (!bind_role(&functions[auth], entry->name, "_authorize") ||
+	    !bind_role(&functions[action], entry->name, entry->effect ? "_transition" : "_query"))
+		return IpmBootRole;
 	entry->authorize = check->entry;
 	entry->evaluate = read->entry;
 	entry->request = (uint8_t)request;
@@ -767,8 +790,8 @@ static ipm_boot_result_t constraint_table(ipm_boot_module_t *module, struct regi
 		if (!bind_constraint(registry, types, &functions[index], kind, target, &targets[i])) return IpmBootRole;
 		if (!declared_reads(reader, types, functions[index].reads, NULL)) return IpmBootAccess;
 
+		if (!bind_role(&functions[index], name, "_constraint")) return IpmBootRole;
 		previous = name;
-		functions[index].referenced = true;
 		indices[i] = (uint16_t)index;
 	}
 
@@ -800,6 +823,7 @@ static ipm_boot_result_t stage_module(ipm_boot_module_t *module, struct registry
 		    !ordered(previous, name) || !identifier(name)) return IpmBootFormat;
 		const ipm_boot_result_t status = ipm_boot_read_declaration(reader, &functions[i], types->order);
 		if (status != IpmBootOk) return status;
+		functions[i].name = name;
 		previous = name;
 	}
 	ipm_boot_result_t result = ipm_boot_check_functions(functions, (size_t)count, &registry->program->code, types);
@@ -823,8 +847,8 @@ static ipm_boot_result_t stage_module(ipm_boot_module_t *module, struct registry
 		    ipm_cbor_read_uint(reader, &index) != IpmCborOk || index >= count ||
 		    functions[index].writes || !ipm_boot_is_invariant(&functions[index])) return IpmBootRole;
 		if (!declared_reads(reader, types, functions[index].reads, NULL)) return IpmBootAccess;
+		if (!bind_role(&functions[index], name, "_invariant")) return IpmBootRole;
 		previous = name;
-		functions[index].referenced = true;
 		registry->names[registry->rules] = name;
 		const uint64_t reads = functions[index].reads;
 		uint32_t dependencies = (uint32_t)reads;

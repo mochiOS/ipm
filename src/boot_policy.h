@@ -216,7 +216,9 @@ enum { BootLedgerDependency = 1 };
 
 /* 署名確認済みの領域を検証完了まで参照する。呼び出し先は同一モジュール内に限る。 */
 typedef struct ipm_boot_function {
-	ipm_cbor_reader_t body;
+	ipm_cbor_span_t name;
+	/* 引数の直後から命令列の末尾まで。他の関数を含めない。 */
+	size_t body_size;
 	const uint8_t *params;
 	ipm_instruction_t *entry;
 	uint64_t reads;

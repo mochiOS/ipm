@@ -144,14 +144,17 @@ ipm_boot_result_t ipm_boot_read_declaration(ipm_cbor_reader_t *reader, ipm_boot_
 						  (type >= CoreTypes && type < MaxBootTypes))) return IpmBootType;
 	}
 
+	const size_t body = reader->offset;
 	*function = (ipm_boot_function_t){
-		.order = order, .params = reader->buf + start, .arity = (uint16_t)arity, .body = *reader,
+		.order = order, .params = reader->buf + start, .arity = (uint16_t)arity,
 	};
 	if (ipm_cbor_skip_value(reader) != IpmCborOk) return IpmBootBytecode;
 	if (!read_type(reader, order, &function->result) ||
 	    !(scalar(function->result) || (function->result >= CoreTypes && function->result < MaxBootTypes)))
 		return IpmBootType;
-	return ipm_cbor_skip_value(reader) == IpmCborOk ? IpmBootOk : IpmBootBytecode;
+	if (ipm_cbor_skip_value(reader) != IpmCborOk) return IpmBootBytecode;
+	function->body_size = reader->offset - body;
+	return IpmBootOk;
 }
 
 bool ipm_boot_is_invariant(const ipm_boot_function_t *function) {
@@ -1328,7 +1331,6 @@ ipm_boot_result_t ipm_boot_check_functions(ipm_boot_function_t *functions, size_
 			.code = code->instructions + next,
 			.arity = function->arity, .result = function->result,
 		};
-		ipm_cbor_reader_t body = function->body;
 		if (function->arity > MaxSlots) return IpmBootLimit;
 		if (!scalar(function->result) && !enum_type(types, function->result) &&
 		    !record_type(types, function->result)) return IpmBootType;
@@ -1342,8 +1344,10 @@ ipm_boot_result_t ipm_boot_check_functions(ipm_boot_function_t *functions, size_
 			if (!scalar(type) && type != View && !enum_type(types, type) && !record_type(types, type)) return IpmBootType;
 		}
 		memcpy(program.words, widths, sizeof(widths));
+		ipm_cbor_reader_t body = {.buf = params, .len = function->body_size};
 		result = decode(&body, &program, MaxBootCode - next);
 		if (result != IpmBootOk) return result;
+		if (ipm_cbor_finish(&body) != IpmCborOk) return IpmBootBytecode;
 		result = verify(&program);
 		if (result != IpmBootOk) return result;
 

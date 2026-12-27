@@ -115,6 +115,17 @@ static void effect_candidate(void) {
 	check_premature_candidate("ea_ipm_Ops_set_transition");
 }
 
+/* 関数の型と命令列を保ったまま、生成された役割名だけを変える。 */
+static void check_role_name(const char *name) {
+	const size_t length = strlen(name);
+	for (size_t offset = 0; offset + length <= size; offset++) {
+		if (memcmp(image + offset, name, length)) continue;
+		check_change(image + offset + length - 1, 'z', IpmBootRole);
+		return;
+	}
+	Assert(false);
+}
+
 static void registration(void) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 	if (rules.query_count != 3 || rules.count != 1) {
@@ -134,6 +145,11 @@ static void registration(void) {
 	check_change(fields + 4, 0, IpmBootRole);
 	check_change(fields + 4, 4, IpmBootRole);
 	check_change(fields + 5, 1, IpmBootRole);
+	/* limit の認可関数は count と同じ引数型・戻り値型を持つ。 */
+	check_change(fields + 5, 2, IpmBootRole);
+	check_role_name("ea_ipm_Queries_count_authorize");
+	check_role_name("ea_ipm_Queries_count_query");
+	check_role_name("ea_ipm_Queries_valid_invariant");
 	check_change(fields + 6, 3, IpmBootType);
 	check_change(fields + 12, 0, IpmBootLimit);
 	check_change(fields + 13, 0, IpmBootLimit);
@@ -148,6 +164,68 @@ static void registration(void) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 }
 
+static void check_constraint_table(uint8_t *copy, size_t length, ipm_boot_result_t expected) {
+	const size_t header = sizeof(catalog) + 32 + 34;
+	const uint64_t payload = length - header - 128 - 64;
+	for (unsigned i = 0; i < 8; i++)
+		copy[header + 16 + i] = (uint8_t)(payload >> (8 * i));
+
+	Assert(ipm_check_boot_modules(copy, length, &initial, &rules) == expected);
+	if (expected != IpmBootOk)
+		Assert(!rules.count && !rules.query_count && !rules.code.count);
+}
+
+/* 最初の制約だけを表から除く。読み取りを行う関数本体は残す。 */
+static void check_unbound_constraint(size_t table, size_t second) {
+	uint8_t copy[sizeof(image)];
+	memcpy(copy, image, table);
+	copy[table] = 0x83;
+	memcpy(copy + table + 1, image + second, size - second);
+	check_constraint_table(copy, table + 1 + (size - second), IpmBootAccess);
+}
+
+/* within::capacity と within_capacity は同じ C 関数名に変換される。 */
+static void check_constraint_collision(size_t table, size_t second, size_t third) {
+	static const char original[] = "::ipm::Queries::within_capacity";
+	static const char alternate[] = "::ipm::Queries::within::capacity";
+	const size_t fields = second + 3 + sizeof(original) - 1;
+	const size_t extra = third - second + 1;
+	uint8_t copy[sizeof(image)];
+	if (fields > third || extra > sizeof(copy) - size ||
+	    memcmp(image + second + 3, original, sizeof(original) - 1)) {
+		Assert(false);
+		return;
+	}
+
+	memcpy(copy, image, second + 3);
+	copy[second + 2] = sizeof(alternate) - 1;
+	memcpy(copy + second + 3, alternate, sizeof(alternate) - 1);
+	memcpy(copy + fields + 1, image + fields, size - fields);
+	check_constraint_table(copy, size + 1, IpmBootOk);
+
+	/* どちらも単独では有効。同じ関数を再度指定したときだけ拒否する。 */
+	copy[table] = 0x85;
+	memcpy(copy + second + extra, image + second, size - second);
+	check_constraint_table(copy, size + extra, IpmBootRole);
+}
+
+static void check_constraint_entries(size_t table) {
+	ipm_cbor_reader_t reader = {.buf = image, .len = size, .offset = table};
+	uint64_t count;
+	if (ipm_cbor_read_array(&reader, &count) != IpmCborOk || count != 4 ||
+	    ipm_cbor_skip_value(&reader) != IpmCborOk) {
+		Assert(false);
+		return;
+	}
+	const size_t second = reader.offset;
+	if (ipm_cbor_skip_value(&reader) != IpmCborOk) {
+		Assert(false);
+		return;
+	}
+	check_unbound_constraint(table, second);
+	check_constraint_collision(table, second, reader.offset);
+}
+
 static void malformed_constraints(void) {
 	/* 署名検証後も、対象名・種別・引数型・読取り宣言を独立に検査する。 */
 	static const char name[] = "::ipm::Queries::within";
@@ -157,7 +235,8 @@ static void malformed_constraints(void) {
 		return;
 	}
 	const ipm_cbor_span_t last = rules.queries[2].name;
-	uint8_t *start = image + (last.data - image) + last.len + 14 + 3;
+	const size_t table = (last.data - image) + last.len + 14;
+	uint8_t *start = image + table + 3;
 	if (memcmp(start, name, sizeof(name) - 1)) {
 		Assert(false);
 		return;
@@ -171,9 +250,11 @@ static void malformed_constraints(void) {
 	check_change(kind + 23, 7, IpmBootRole);
 	check_change(kind + 23, 11, IpmBootRole);
 
-	/* 同じ型の zone に付け替えて、読み取りを行う within だけを宣言から外す。 */
-	check_change(kind + 23, 10, IpmBootAccess);
+	/* 同じ型の zone に付け替えた場合と、宣言自体を外した場合を区別する。 */
+	check_change(kind + 23, 10, IpmBootRole);
+	check_constraint_entries(table);
 	check_change(kind + 25, U64, IpmBootAccess);
+	check_role_name("ea_ipm_Queries_within_constraint");
 
 	uint8_t *resource = kind + 26 + 3 + sizeof("::ipm::Queries::within_capacity") - 1;
 	Assert(resource[0] == 0 && resource[1] == 0x71 && resource[19] == 7);
@@ -558,6 +639,7 @@ static void malformed_effects(void) {
 	check_change(fields + 5, 4, IpmBootRole);
 	check_change(fields + 6, 1, IpmBootRole);
 	check_change(fields + 7, 0, IpmBootRole);
+	check_role_name("ea_ipm_Ops_add_transition");
 	check_change(fields + 11, 25, IpmBootAccess);
 	check_change(fields + 11, 28, IpmBootAccess);
 	check_change(fields + 14, 1, IpmBootFormat);
