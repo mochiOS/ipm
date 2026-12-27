@@ -54,11 +54,15 @@ static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size
 	uint64_t received = ipc_exchange(client_frame(IpmEa01Submit, sequence, body, pos));
 	if (payload) {
 		if (received != 3 || memcmp(mailbox + MailboxPrefix, "abc", 3)) finish(134);
+#ifdef IPM_TEST_IPC_ASYNC
+		return;
+#else
 		for (unsigned i = 0; i < 4096; i++) {
 			received = call(Receive, IpcPort, 0);
 			if (received) break;
 			call(Yield, 0, 0);
 		}
+#endif
 	}
 
 	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, scope, 1, serial,

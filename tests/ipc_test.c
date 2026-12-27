@@ -23,6 +23,9 @@ struct fixture {
 	uint8_t input[5], output[4];
 	uint64_t sequence;
 	unsigned copies;
+	ipm_ipc_transfer_t receipt;
+	ipm_ipc_receipt_t result;
+	bool cancelled;
 	uint32_t denied, stop_at;
 };
 
@@ -73,17 +76,36 @@ static ipm_ea01_scope_config_t side_config(struct side *side, uint64_t index) {
 		.controls = {.records = &side->control, .count = 1}};
 }
 
-static void setup(struct fixture *test, uint64_t messages, uint64_t bytes) {
+static void handoff(void *context, const ipm_ipc_transfer_t *unit, const uint8_t *data) {
+	struct fixture *test = context;
+	Assert(test->ipc.awaiting && !ipm_ipc_poll(&test->ipc));
+	test->receipt = *unit;
+	deliver(context, &unit->message, data);
+}
+
+static ipm_ipc_receipt_t poll_transfer(void *context, bool cancel, ipm_ipc_transfer_t *receipt) {
+	struct fixture *test = context;
+	test->cancelled = cancel;
+	*receipt = test->receipt;
+	return test->result;
+}
+
+static void configure(struct fixture *test, uint64_t messages, uint64_t bytes, bool async) {
 	*test = (struct fixture){.input = "_abc_"};
 	const ipm_ipc_policy_t policy = {
 		.channel = {3, 1}, .buffer = {4, 1}, .max_length = 4, .messages = messages, .bytes = bytes,
-		.check = check, .deliver = deliver, .context = test};
+		.check = check, .deliver = async ? NULL : deliver, .context = test,
+		.handoff = async ? handoff : NULL, .poll = async ? poll_transfer : NULL};
 	const ipm_ea01_scope_config_t source = side_config(&test->sides[0], 0);
 	const ipm_ea01_scope_config_t target = side_config(&test->sides[1], 1);
 	Assert(ipm_ipc_bind(&test->ipc, &policy, &source, &target));
 	Assert(!ipm_ipc_bind(&test->ipc, &policy, &source, &target));
 	test->ipc.input = (ipm_cbor_span_t){test->input, sizeof(test->input)};
 	test->ipc.version = 2;
+}
+
+static void setup(struct fixture *test, uint64_t messages, uint64_t bytes) {
+	configure(test, messages, bytes, false);
 }
 
 static bool submit(struct fixture *test, bool receiver, uint8_t serial, const char *name,
@@ -230,7 +252,84 @@ static void expiry_before_receive(void) {
 	Assert(test.ipc.sent == 1 && test.ipc.bytes == 3);
 }
 
+static void outstanding(struct fixture *test) {
+	configure(test, 2, 6, true);
+	Assert(connect_channel(test) && enqueue(test, 2));
+	Assert(!receive(test, 1) && test->ipc.awaiting);
+	Assert(test->sides[1].records[0].result.phase == IpmEa01IssuedUnknown);
+	Assert(!receive(test, 1) && test->copies == 1 && !test->ipc.received);
+	const uint8_t ack[] = {0x82, 0x82, 12, 7, 1};
+	uint8_t reply[IpmEa01ReplyCapacity];
+	Assert(dispatch(test, true, IpmEa01Ack, ack, sizeof(ack), reply) == 28 && reply[27] == 1);
+	Assert(test->sides[1].records[0].serial == 1);
+}
+
+static void delayed_receipts(void) {
+	struct fixture test;
+	outstanding(&test);
+	const ipm_ipc_transfer_t first = test.receipt;
+	memcpy(test.input + 1, "xyz", 3);
+	Assert(enqueue(&test, 3) && !receive(&test, 2));
+	Assert(!memcmp(test.output, "abc", 3) && test.copies == 1);
+
+	test.result = IpmIpcDelivered;
+	ipm_ipc_message_t *m = &test.receipt.message;
+	uint64_t *fields[] = {&test.receipt.epoch, &test.receipt.receive_serial,
+		&test.receipt.recipient_authority.id, &test.receipt.recipient_authority.generation,
+		&m->channel.id, &m->channel.generation, &m->source.id, &m->source.generation,
+		&m->target.id, &m->target.generation, &m->authority.id, &m->authority.generation,
+		&m->buffer.id, &m->buffer.generation, &m->serial, &m->version, &m->offset, &m->length};
+	for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		(*fields[i])++;
+		Assert(!ipm_ipc_poll(&test.ipc) && test.ipc.awaiting && !test.ipc.received);
+		(*fields[i])--;
+	}
+
+	Assert(ipm_ipc_poll(&test.ipc) && !ipm_ipc_poll(&test.ipc));
+	Assert(receive(&test, 1) && test.copies == 1);
+	Assert(!receive(&test, 3) && test.copies == 2 && !memcmp(test.output, "xyz", 3));
+	const ipm_ipc_transfer_t second = test.receipt;
+	test.receipt = first;
+	Assert(!ipm_ipc_poll(&test.ipc) && test.ipc.received == 1);
+	test.receipt = second;
+	Assert(ipm_ipc_poll(&test.ipc) && test.ipc.received == 2 && test.ipc.bytes == 6);
+}
+
+static void stop_awaits_evidence(void) {
+	for (unsigned i = 0; i < 2; i++) {
+		struct fixture test;
+		outstanding(&test);
+		Assert(enqueue(&test, 3));
+		stop(&test, i);
+		Assert(test.cancelled && test.ipc.closed && !test.ipc.pending.serial);
+		Assert(test.sides[i].control.phase == IpmEa01ControlDraining);
+		Assert(!ipm_ipc_poll(&test.ipc) && test.ipc.awaiting);
+		test.result = i ? IpmIpcDelivered : IpmIpcWithdrawn;
+		Assert(ipm_ipc_poll(&test.ipc) && test.ipc.received == i);
+		stop(&test, i);
+		Assert(test.sides[i].control.phase == IpmEa01ControlStopped);
+		Assert(test.ipc.sent == 2 && test.ipc.bytes == 6 && test.copies == 1);
+		Assert(receive(&test, 1) == (i != 0));
+	}
+}
+
+static void withdrawal_survives_reauthorization(void) {
+	struct fixture test;
+	outstanding(&test);
+	test.denied = IpmIpcReceive;
+	Assert(!ipm_ipc_poll(&test.ipc) && test.cancelled);
+	test.denied = 0;
+	test.cancelled = false;
+	test.result = IpmIpcWithdrawn;
+	Assert(ipm_ipc_poll(&test.ipc) && test.cancelled && !test.ipc.received);
+	Assert(!receive(&test, 1) && !receive(&test, 2) && test.copies == 1);
+	Assert(test.ipc.sent == 1 && test.ipc.bytes == 3);
+}
+
 int main(void) {
+	RunTest(delayed_receipts);
+	RunTest(stop_awaits_evidence);
+	RunTest(withdrawal_survives_reauthorization);
 	RunTest(generations_and_ranges);
 	RunTest(stop_with_full_ledgers);
 	RunTest(expiry_before_receive);

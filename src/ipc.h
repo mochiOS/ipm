@@ -23,6 +23,18 @@ typedef struct ipm_ipc_message {
 	uint64_t serial, version, offset, length;
 } ipm_ipc_message_t;
 
+typedef struct ipm_ipc_transfer {
+	ipm_ipc_message_t message;
+	ipm_ea01_ref_t recipient_authority;
+	uint64_t epoch, receive_serial;
+} ipm_ipc_transfer_t;
+
+typedef enum ipm_ipc_receipt {
+	IpmIpcUnknown,
+	IpmIpcDelivered,
+	IpmIpcWithdrawn,
+} ipm_ipc_receipt_t;
+
 /* 一方向の通信路。登録時に両端の主体と受信先を固定し、閉鎖後は再利用しない。
  * check は対象世代と範囲を含む現在の権限を検査する。deliver は予約済みの端点へ
  * 戻る前に一度だけ複製する。いずれも保護領域の処理であり、受付へ再入しない。 */
@@ -33,6 +45,10 @@ typedef struct ipm_ipc_policy {
 	bool (*check)(void *, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority, uint32_t right,
 		      ipm_ea01_ref_t object, uint64_t offset, uint64_t length);
 	void (*deliver)(void *, const ipm_ipc_message_t *, const uint8_t *);
+	/* 非同期の場合は deliver の代わりに両方を登録する。handoff は戻る前に
+	 * 本文と識別情報を複製し、poll は取消中も受信済みの証拠を返す。 */
+	void (*handoff)(void *, const ipm_ipc_transfer_t *, const uint8_t *);
+	ipm_ipc_receipt_t (*poll)(void *, bool cancel, ipm_ipc_transfer_t *);
 	void *context;
 } ipm_ipc_policy_t;
 
@@ -46,9 +62,15 @@ typedef struct ipm_ipc {
 	bool bound, connected, closed;
 	uint64_t sent, bytes, received;
 	ipm_ipc_message_t pending, last_delivery;
+	/* 受付記録と同じ寿命。結果不明の間は再送・回収・停止完了を認めない。 */
+	bool awaiting, cancelling;
+	ipm_ipc_receipt_t receipt;
+	ipm_ipc_transfer_t transfer;
+	ipm_ea01_submit_t request;
 	uint8_t snapshot[IpmIpcMaxBytes];
 } ipm_ipc_t;
 
+bool ipm_ipc_poll(ipm_ipc_t *ipc);
 bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 		  const ipm_ea01_scope_config_t *source, const ipm_ea01_scope_config_t *target);
 

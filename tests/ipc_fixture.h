@@ -40,8 +40,7 @@ static bool ipc_right(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t autho
 }
 
 /* 試験中は一件だけを転送し、受信ページへの複製を mBoot の受領票で確認する。 */
-static void copy_to_system(void *context, const ipm_ipc_message_t *message, const uint8_t *data) {
-	(void)context;
+static uint64_t queue_system(const ipm_ipc_message_t *message, const uint8_t *data) {
 	if (message->serial != 2 || message->version != 1 || message->length != 3 ||
 	    message->target.id != 1 || memcmp(buffer, "_xyz_", 5)) finish(121);
 
@@ -49,6 +48,35 @@ static void copy_to_system(void *context, const ipm_ipc_message_t *message, cons
 	memcpy(mailbox, data, message->length);
 	const uint64_t ticket = call3(TrackedSend, SystemPort, message->length, epoch);
 	if (ticket != 1) finish(122);
+	return ticket;
+}
+
+#ifdef IPM_TEST_IPC_ASYNC
+static ipm_ipc_transfer_t queued;
+static uint64_t pending_ticket;
+
+static void handoff_system(void *context, const ipm_ipc_transfer_t *transfer, const uint8_t *data) {
+	(void)context;
+	if (pending_ticket) finish(123);
+	queued = *transfer;
+	pending_ticket = queue_system(&transfer->message, data);
+}
+
+static ipm_ipc_receipt_t poll_system(void *context, bool cancel, ipm_ipc_transfer_t *receipt) {
+	(void)context;
+	if (!pending_ticket) return IpmIpcUnknown;
+	const uint64_t command = cancel ? CancelDelivery : TakeReceipt;
+	const uint64_t result = call3(command, SystemPort, pending_ticket, queued.epoch);
+	if (result != 1 && !(cancel && result == 0)) return IpmIpcUnknown;
+	*receipt = queued;
+	pending_ticket = 0;
+	return result == 1 ? IpmIpcDelivered : IpmIpcWithdrawn;
+}
+#else
+static void copy_to_system(void *context, const ipm_ipc_message_t *message, const uint8_t *data) {
+	(void)context;
+	const uint64_t epoch = channel.target.config.reference_epoch;
+	const uint64_t ticket = queue_system(message, data);
 	for (unsigned i = 0; i < 4096; i++) {
 		const uint64_t receipt = call3(TakeReceipt, SystemPort, ticket, epoch);
 		if (receipt == 1) return;
@@ -57,6 +85,7 @@ static void copy_to_system(void *context, const ipm_ipc_message_t *message, cons
 	}
 	finish(124);
 }
+#endif
 
 static size_t ipc_input(unsigned port) {
 	const uint64_t bit = UINT64_C(1) << port;
@@ -81,9 +110,24 @@ static void ipc_request(unsigned port) {
 	const ipm_ea01_ref_t peer = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
 	const ipm_ea01_source_t source = {peer, peer};
 	ipm_ea01_scope_t *scope = port == AppPort ? &channel.source : &channel.target;
+#ifdef IPM_TEST_IPC_ASYNC
+	if (port == SystemPort && channel.awaiting) {
+		if (channel.pending.serial != 3 || channel.received || !ipm_ipc_poll(&channel) ||
+		    channel.received != 1 || pending_ticket || ipm_ipc_poll(&channel)) finish(137);
+		static const char message[] = "IPM: second send accepted before first receipt settled\n";
+		call(Console, (uintptr_t)message, sizeof(message) - 1);
+	}
+#endif
 	uint8_t reply[IpmEa01ReplyCapacity];
 	const size_t length = ipm_ea01_receive(scope, source, mailbox + MailboxPrefix, size, reply, sizeof(reply));
 	if (!length) finish(129);
+#ifdef IPM_TEST_IPC_ASYNC
+	/* 本文が返信枠を使う。再照会で確定済みの結果だけを返す。 */
+	if (port == SystemPort && channel.awaiting) {
+		if (!pending_ticket || system_side.records[0].result.phase != IpmEa01IssuedUnknown) finish(138);
+		return;
+	}
+#endif
 	memcpy(mailbox, reply, length);
 	if (call(Send, port, length)) finish(130);
 }
@@ -93,7 +137,13 @@ static void exercise_ipc(uint64_t epoch) {
 	const ipm_ea01_scope_config_t system = endpoint(&system_side, 1, epoch);
 	const ipm_ipc_policy_t policy = {
 		.channel = {5, 1}, .buffer = {6, 1}, .max_length = 3, .messages = 2, .bytes = 6,
-		.check = ipc_right, .deliver = copy_to_system};
+		.check = ipc_right,
+#ifdef IPM_TEST_IPC_ASYNC
+		.handoff = handoff_system, .poll = poll_system,
+#else
+		.deliver = copy_to_system,
+#endif
+	};
 	if (!ipm_ipc_bind(&channel, &policy, &app, &system)) finish(120);
 	channel.input = (ipm_cbor_span_t){buffer, sizeof(buffer)};
 
@@ -103,10 +153,15 @@ static void exercise_ipc(uint64_t epoch) {
 	replace_buffer();
 	ipc_request(AppPort);
 	ipc_request(SystemPort);
+#ifdef IPM_TEST_IPC_ASYNC
+	ipc_request(AppPort);
 	ipc_request(SystemPort);
+#else
+	ipc_request(SystemPort);
+	ipc_request(AppPort);
+#endif
 
 	/* 二件目は受信前に切断する。消費は戻さず、先の受領記録も保持する。 */
-	ipc_request(AppPort);
 	ipc_request(AppPort);
 	ipc_request(SystemPort);
 	if (!channel.closed || channel.pending.serial || channel.sent != 2 || channel.bytes != 6 ||
