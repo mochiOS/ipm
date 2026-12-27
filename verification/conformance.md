@@ -1829,8 +1829,16 @@ mBoot は発行済みの要求を Data 通信路で一元管理する。読み�
 System と専用 VM が停止し、転送ページを再検査してコピーが終わるまで要求を保持する。
 承認後の転送準備や受け渡しに失敗した場合は System を再開せず、機器の停止と隔離に進む。
 ホストの failed_delivery_retains_the_range_until_quarantine は受け渡しが失敗した場合に
-再発行を拒否し、停止を繰り返しても対象範囲が残ることを検査する。VM でのページ再検査失敗の
-注入は未実施。専用 VM の停止と媒体の書き込み失敗は system-peer-failure-test で検査する。
+再発行を拒否し、停止を繰り返しても対象範囲が残ることを検査する。
+専用 VM の停止と媒体の書き込み失敗は system-peer-failure-test で検査する。
+
+`make system-data-readonly-test` は署名した入力 VM 構成での追加の統合試験。
+最初の読み取りを IPM が承認した後、両 VM の停止中に System の転送先を同じ物理ページの
+読み取り専用に変更し、変換表を照合する。通常の再検査が引き渡しを拒否すること、
+転送先 4096 バイトの SHA-256 と試験媒体の内容が不変であることを検査する。
+入力・表示の共有解除、3 機器の DMA 遮断、発行番号 1 の読み取りの保留、IPM の隔離記録と
+確認応答を順に調べる。試験用のページ変更はこの構成だけで有効。別主体のアクセスや
+実機の遅延 DMA、停止原因の重複を直接検査する試験には数えない。
 
 1 回の転送は 512 バイトのセクター 1〜8 個で、同時に発行するのは 1 件。
 完了報告は同じ要求に照合し、結果が不確かな場合は停止する。DMA は
@@ -2457,6 +2465,7 @@ done
 ```sh
 EA_EVIDENCE_DIR=output/evidence make system-window-replay-test
 EA_EVIDENCE_DIR=output/evidence make system-data-replay-test
+EA_EVIDENCE_DIR=output/evidence make system-data-readonly-test
 EA_EVIDENCE_DIR=output/evidence make system-peer-failure-test
 EA_EVIDENCE_DIR=output/evidence make system-window-event-test
 EA_EVIDENCE_DIR=output/evidence make system-window-idle-test
