@@ -352,8 +352,14 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 		if (!mutation) program->reads |= 1u << ins->source;
 		return true;
 	}
-	if (mutation && ipm_projected_kind(ins->source)) return ins->operand.value == 2;
-	if (mutation) return ins->source == IpmLogical && ins->operand.value == 1;
+	if (mutation) {
+		/* 発行枠、型、世代、権限と二重変更の照合を変更前に課金する。
+		 * 参照属性のある型では新旧の端点照合も含める。 */
+		const bool projected = ipm_projected_kind(ins->source);
+		ins->extra = projected ? 64 : 32;
+		if (projected) return ins->operand.value == 2;
+		return ins->source == IpmLogical && ins->operand.value == 1;
+	}
 	program->reads |= 1u << ins->source;
 	return true;
 }
@@ -966,7 +972,10 @@ static bool host_read(const ipm_instruction_t *ins, ipm_observation_t *view,
 		const ipm_fact_t *source = ipm_boot_source(view, input);
 		if (!source || source->kind != ins->source) return false;
 		fact = ipm_observe(&selected, source->ref);
-		if (fact && fact->kind != ins->source) return false;
+		if (fact && fact->kind != ins->source) {
+			ipm_observation_fail(&selected, IpmLookupInvalid);
+			break;
+		}
 		output = ins->arg == Read && fact ? fact->state : (uint64_t)(fact != NULL);
 		break;
 	}
@@ -974,13 +983,12 @@ static bool host_read(const ipm_instruction_t *ins, ipm_observation_t *view,
 	}
 
 	uint64_t second = 0;
-	if (ins->arg == Read && fact && ipm_projected_kind(ins->source)) {
+	if (!selected.fault && ins->arg == Read && fact && ipm_projected_kind(ins->source)) {
 		const ipm_fact_t *target = ipm_observe(&selected, fact->links[0]);
-		if (!target || target->kind != IpmLogical) {
-			view->fault = selected.fault;
-			return false;
-		}
-		second = (uint64_t)(target - registry->facts) + 1 + selection * IpmInvariantCapacity;
+		if (!target || target->kind != IpmLogical)
+			ipm_observation_fail(&selected, IpmLookupInvalid);
+		else
+			second = (uint64_t)(target - registry->facts) + 1 + selection * IpmInvariantCapacity;
 	} else if (fact) second = fact->exhausted;
 
 	/* 実在確認だけは正常な不在を許す。探索の失敗は不在に変換しない。 */

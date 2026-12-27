@@ -680,7 +680,113 @@ static void test_distinct_enums(void) {
 	Assert(!pool.count);
 }
 
+/* 変更命令までの燃料を1単位だけ不足させ、発行枠も変更案も残さない。 */
+static void check_change_cost(const uint8_t *bytes, size_t size, uint8_t action, bool projected) {
+	ipm_boot_types_t types = exposed_types;
+	types.kind[15] = IpmLogical;
+	types.kind[17] = IpmProjection;
+	types.logical_ref = 16;
+	ipm_cbor_reader_t reader = {bytes, size, 0};
+	ipm_boot_function_t function;
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	if (!ipm_boot_declare(&reader, &function) ||
+	    !ipm_boot_verify_typed(&function, 1, &pool, &types)) {
+		Assert(false);
+		return;
+	}
+
+	const bool create = action == BootCreate;
+	const ipm_certificates_t state = {.count = 1, .facts = {{.ref = {32, 1}, .kind = IpmLogical}}};
+	const ipm_boot_value_t args = {.count = 1, .words = {7}};
+	ipm_boot_change_t change = {.allowed = 3, .available = 2};
+	const uint32_t scan = create && !projected ? 0 : 4;
+	const uint32_t fuel = function.length + (projected ? 64 : 32) + scan;
+	const uint32_t tail = create ? 4 : 3;
+	ipm_observation_t view = {.change = &change, .candidate = &state, .remaining = fuel - tail - 1};
+	Assert(ipm_boot_call(function.entry, &view, &args, NULL) == IpmPolicyLimit);
+	Assert(view.fault == IpmLookupLimitExceeded && !view.remaining);
+	Assert(!change.touched && !change.created && !change.removed && change.available == 2);
+
+	view = (ipm_observation_t){.change = &change, .candidate = &state, .remaining = fuel};
+	Assert(ipm_boot_call(function.entry, &view, &args, NULL) == IpmPolicyPass);
+	Assert(!view.fault && !view.remaining && change.touched == (create ? 2u : 1u));
+	Assert(change.created == (create ? 2u : 0u) && change.removed == (action == BootDestroy));
+	Assert(change.state[create] == (action == BootDestroy ? 0u : 7u));
+	Assert(change.target[create] == (projected ? LogicalFirst : 0));
+}
+
+static void test_change_cost(void) {
+	const uint8_t create[] = {
+		0x83, Context, U64, Transition, 0x80, PolicyResult, 0x88,
+		Load(2), Load(1), 0x82, 0x0b, 15, HostRead(BootCreate, 15),
+		DropValue, DropValue, Pass, Return,
+	};
+	const uint8_t update[] = {
+		0x83, Context, U64, Transition, 0x81, 16, PolicyResult, 0x8e,
+		Load(0), 0x83, 0x18, 0x34, 3, 0x80, Const(12, 0), HostRead(11, 15), Store(3), DropValue,
+		Load(2), Load(3), Load(1), 0x82, 0x0b, 15, HostRead(BootUpdate, 15), DropValue, Pass, Return,
+	};
+	const uint8_t destroy[] = {
+		0x83, Context, U64, Transition, 0x81, 16, PolicyResult, 0x8c,
+		Load(0), 0x83, 0x18, 0x34, 3, 0x80, Const(12, 0), HostRead(11, 15), Store(3), DropValue,
+		Load(2), Load(3), HostRead(BootDestroy, 15), DropValue, Pass, Return,
+	};
+	const uint8_t projected[] = {
+		0x83, Context, U64, Transition, 0x81, 16, PolicyResult, 0x8f,
+		Load(0), 0x83, 0x18, 0x34, 3, 0x80, Const(12, 0), HostRead(11, 15), Store(3), DropValue,
+		Load(2), Load(1), Load(3), 0x82, 0x0b, 17, HostRead(BootCreate, 17),
+		DropValue, DropValue, Pass, Return,
+	};
+
+	check_change_cost(create, sizeof(create), BootCreate, false);
+	check_change_cost(update, sizeof(update), BootUpdate, false);
+	check_change_cost(destroy, sizeof(destroy), BootDestroy, false);
+	check_change_cost(projected, sizeof(projected), BootCreate, true);
+}
+
+static void test_projection_read_cost(void) {
+	const uint8_t bytes[] = {
+		ViewArg, 0x81, 18, PolicyResult, 0x8c,
+		Load(0), Const(12, 0), HostRead(11, 17), Store(1), DropValue,
+		Load(0), Load(1), HostRead(13, 17), DropValue, DropValue, Pass, Return,
+	};
+	ipm_boot_types_t types = exposed_types;
+	types.kind[15] = IpmLogical;
+	types.kind[17] = IpmProjection;
+	types.logical_ref = 16;
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_function_t function;
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	if (!ipm_boot_declare(&reader, &function) ||
+	    !ipm_boot_verify_typed(&function, 1, &pool, &types)) {
+		Assert(false);
+		return;
+	}
+
+	ipm_certificates_t state = {.count = 2, .facts = {
+		{.ref = {32, 1}, .kind = IpmLogical},
+		{.ref = {33, 1}, .kind = IpmProjection, .links = {{32, 1}}}}};
+	/* 列挙、本体、参照先の各走査は7単位。失敗しても済んだ走査を取り消さない。 */
+	const uint32_t cost = 8 + 3 * 7;
+	ipm_observation_t view = {.candidate = &state, .remaining = cost - 1};
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyLimit);
+	Assert(view.fault == IpmLookupLimitExceeded && view.reads == 2 && view.remaining == 6);
+
+	view = (ipm_observation_t){.candidate = &state, .remaining = cost + 4};
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyPass);
+	Assert(!view.fault && view.reads == 3 && !view.remaining);
+
+	state.facts[1].links[0].generation++;
+	view = (ipm_observation_t){.candidate = &state, .remaining = cost};
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault == IpmLookupInvalid && view.reads == 2 && !view.remaining);
+}
+
 int main(void) {
+	RunTest(test_change_cost);
+	RunTest(test_projection_read_cost);
 	RunTest(test_target_authority);
 	RunTest(test_subject_context);
 	RunTest(test_reference_conversion);
