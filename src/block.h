@@ -32,13 +32,34 @@ static const ipm_device_lease_t *input_lease;
 
 enum { DisplayWidth = 1024, DisplayHeight = 768, DisplayBytes = DisplayWidth * DisplayHeight * 4 };
 
+/* 同期の応答が隔離通知に変わった場合も、mBoot が返した通番を受付側へ渡す。 */
+static uint64_t file_event;
+
+static inline uint64_t file_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
+	const uint64_t result = call3(number, a, b, c);
+	file_event = result == DataSubmit ? 0 : result;
+	return result;
+}
+
+static inline bool transfer_data_file(struct ipm_storage *file) {
+	file_event = 0;
+	return ipm_data_transfer_file(file, page, file_call);
+}
+
+#ifdef IPM_TEST_FILE_SECTOR
+#include "../tests/data_file_fixture.h"
+#endif
+
 static bool bind_data(size_t size, uint64_t boot_epoch) {
 	const ipm_device_lease_t *lease = ipm_device_bind_data(&devices, page, size);
-	const ipm_data_policy_t policy = {
+	ipm_data_policy_t policy = {
 		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1},
 		.boot_epoch = boot_epoch, .first = 0, .sectors = IpmDataSectors,
 		.rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
 	};
+#ifdef IPM_TEST_FILE_SECTOR
+	if (!register_data_file(&policy)) return false;
+#endif
 	return ipm_data_open(&data_volume, &policy, lease, 0);
 }
 
@@ -168,9 +189,6 @@ static uint64_t decide_code(uint64_t epoch) {
 	return call3(CodeDecide, valid ? 1 : 0, 0, epoch);
 }
 
-static inline bool transfer_data_file(struct ipm_storage *file) {
-	return ipm_data_transfer_file(file, page, call3);
-}
 enum { ExecSubmit = 0x45410119, ExecRead = 0x4541011a, ExecDecide = 0x4541011b };
 
 static uint64_t read_exec_batch(void *context, uint64_t cursor, uint64_t epoch, uint64_t serial) {
@@ -326,6 +344,15 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 		} else if (result == DataSubmit && data_volume.lease) {
 			const bool allowed = ipm_data_dispatch(&data_volume, page, IpmDataFrameSize);
 			result = call3(DataDecide, allowed ? 1 : 0, boot_epoch, data_volume.exchange);
+#ifdef IPM_TEST_FILE_SECTOR
+			if (result == DataTestFile) {
+				if (!write_data_file()) {
+					result = file_event;
+					break;
+				}
+				result = call3(DataTestFile, data_volume.issued, boot_epoch, data_volume.exchange);
+			}
+#endif
 		} else
 			break;
 	}

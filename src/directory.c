@@ -21,7 +21,10 @@ static bool read_name(ipm_cbor_reader_t *reader, ipm_cbor_span_t *name) {
 		return false;
 	if ((name->len == 1 && name->data[0] == '.') || (name->len == 2 && !memcmp(name->data, "..", 2)))
 		return false;
-	return !memchr(name->data, 0, name->len) && !memchr(name->data, '/', name->len);
+	for (size_t i = 0; i < name->len; ++i) {
+		if (!name->data[i] || name->data[i] == '/') return false;
+	}
+	return true;
 }
 
 static ipm_directory_entry_t *lookup(ipm_directory_t *directory, ipm_cbor_span_t name) {
@@ -78,7 +81,8 @@ static ipm_ea01_result_t create(ipm_directory_t *directory, const ipm_ea01_submi
 	ipm_directory_entry_t entry = {
 		.file = {directory->slot->policy.first_file + slot, directory->version + 1},
 		.owner = owner, .length = name.len, .linked = true};
-	memcpy(entry.name, name.data, name.len);
+	if (name.len > sizeof(entry.name)) return denied;
+	for (size_t i = 0; i < name.len; ++i) entry.name[i] = name.data[i];
 	if (!allowed(directory, submit, IpmFileCreate, &entry) || directory->count != slot ||
 	    !ipm_ea01_begin_handoff(&directory->scope))
 		return denied;
