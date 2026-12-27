@@ -1508,6 +1508,16 @@ DMA 変換を再検査し、稼働中は割り込み表の未使用部分も含�
 模擬レジスタと変換表の不一致を検査する。KVM の期限試験は正常な構成での更新と停止を扱う。
 機器内部のキャッシュの実測や実機での停止時間の保証は含まない。
 
+AMD-Vi の機器割り当てと解除では、機器表、DMA ページ、割り込み表の無効化と完了待ちを
+機器ごとにこの順で並べ、全命令が入る空きを確認してから書き込む。メモリフェンス後に
+末尾を一度だけ更新し、完了値を確認するまで次の機器に進まない。割り込み経路だけの更新は
+従来どおり DMA ページを変更せず、残りの三命令を発行する。
+`amd_command_space_keeps_one_slot_free_across_wrap` は各開始位置からの空き枠と
+不正な読み書き位置の拒否を検査する。`amd_invalidation_publishes_only_complete_batches` は
+空き不足時に命令を一つも書かないことと、末尾をまたいでも順序が保たれることを確認する。
+`amd_interrupt_update_requires_a_fresh_completion` は割り込み更新の三命令を照合し、
+発行前から存在した値を完了と認めないことを確認する。
+
 `external_shared_pages_keep_permissions_across_leaf_sizes` では NPT と EPT の両方で
 2 MiB と 4 KiB の混在領域の変更を拒否し、CPU による参照・変更ビットの更新を許す。
 `shared_review_requires_the_original_table_links` では上位表の参照先・権限・ページ種別と
