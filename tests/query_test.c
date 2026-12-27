@@ -578,6 +578,7 @@ static void cut_off_at_every_byte(void) {
 #include "query_stop.h"
 #endif
 
+#include "query_transport.h"
 #include "query_reservation.h"
 
 #include "query_disclosure.h"
@@ -595,6 +596,7 @@ int main(void) {
 	RunTest(reservation_mismatch);
 	RunTest(reservation_cutoff);
 #ifdef IPM_TEST_CONCURRENCY
+	RunTest(parallel_unit_cutoff);
 	RunTest(parallel_query_stop);
 	RunTest(parallel_materialization);
 	RunTest(parallel_disclosure);
@@ -618,6 +620,9 @@ int main(void) {
 	RunTest(revoke_between_units);
 	RunTest(stop_between_units);
 	RunTest(uncertain_middle_unit_stays_reserved);
+	RunTest(delayed_unit_identity);
+	RunTest(delayed_repeat_identity);
+	RunTest(delayed_unit_cutoff);
 	RunTest(validate_tail_before_first_delivery);
 	RunTest(cut_off_at_every_byte);
 	return ipm_test_end();

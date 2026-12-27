@@ -131,7 +131,7 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 	    !valid_ref(config->owner) || !valid_ref(config->recipient) ||
 	    config->records == NULL || config->count == 0 ||
 	    config->envelopes == NULL || config->envelope_capacity < config->count ||
-	    (config->disclosure && !config->query) ||
+	    ((config->disclosure || config->transport) && !config->query) ||
 	    (config->query ? !ipm_query_bound(config) : !config->issue) || !valid_controls(&config->controls) ||
 	    (config->delegation && !ipm_delegation_bound(config)))
 		return false;
@@ -181,6 +181,18 @@ static void finish_query(ipm_ea01_scope_t *scope) {
 		record->closed = controls->close(controls->context, record->target);
 	}
 	__atomic_store_n(&scope->receiving, 0, __ATOMIC_RELEASE);
+}
+
+/* 遅延した完了も受付枠で直列化する。遮断後でも発行済みの事実を記録する。 */
+bool ipm_query_poll(ipm_ea01_scope_t *scope, size_t index) {
+	if (!scope || !scope->config.transport || index >= scope->config.count) return false;
+	uint8_t idle = 0;
+	if (!__atomic_compare_exchange_n(&scope->receiving, &idle, IpmQueryActive, false,
+					 __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return false;
+
+	const bool settled = ipm_query_settle(&scope->config, index);
+	finish_query(scope);
+	return settled;
 }
 
 static bool apply_control(ipm_ea01_scope_t *scope, ipm_ea01_control_record_t *record, bool stop) {
@@ -242,7 +254,7 @@ static bool acknowledge(ipm_ea01_scope_t *scope, const uint64_t through) {
 		if (!record->serial || record->serial > through) continue;
 		if (!terminal(record->result.phase)) return false;
 
-		/* 送出結果が不明な範囲は、停止証拠が得られるまで回収しない。 */
+		/* 送出結果が不明な範囲は、完了または停止の証拠が得られるまで回収しない。 */
 		if (scope->config.query && scope->config.query->grants[i].uncertain &&
 		    scope->config.controls.records[0].phase != IpmEa01ControlStopped)
 			return false;

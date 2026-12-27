@@ -18,6 +18,9 @@
 bool ipm_query_bound(const ipm_ea01_scope_config_t *config) {
 	const ipm_query_t *query = config->query;
 	const ipm_delegation_t *delegation = config->delegation;
+	const ipm_query_transport_t *transport = config->transport;
+	if (transport && (delegation || query->deliver || !transport->epoch ||
+			  !transport->handoff || !transport->poll)) return false;
 	if (config->disclosure && !disclosure_bound(config)) return false;
 	if (delegation) {
 		const ipm_logical_delegation_t *binding = delegation->logical;
@@ -32,7 +35,7 @@ bool ipm_query_bound(const ipm_ea01_scope_config_t *config) {
 	       query->count == config->count && query->byte_limit &&
 	       query->byte_limit <= IpmQueryMaxBytes &&
 	       query->chunk_limit && query->chunk_limit <= query->byte_limit &&
-	       query->authorize && query->deliver;
+	       query->authorize && (query->deliver || transport);
 }
 
 void ipm_query_cancel(ipm_query_grant_t *grant) {
@@ -196,6 +199,48 @@ static bool can_repeat(const ipm_query_grant_t *grant) {
 	       grant->issued.bytes <= limit.bytes && grant->value.size <= limit.bytes - grant->issued.bytes;
 }
 
+static ipm_query_transfer_t transfer(const ipm_query_transport_t *transport,
+				     const ipm_query_grant_t *grant) {
+	return (ipm_query_transfer_t){
+		.epoch = transport->epoch, .scope = grant->scope, .source = grant->source,
+		.serial = grant->request.serial, .target = grant->value.target,
+		.version = grant->value.version, .ordinal = grant->issued.deliveries,
+		.first = grant->value.budget.deliveries ? 0 : grant->confirmed, .end = grant->end};
+}
+
+static bool same_transfer(const ipm_query_transfer_t *a, const ipm_query_transfer_t *b) {
+	return a->epoch == b->epoch && same_ref(a->scope, b->scope) && a->serial == b->serial &&
+	       same_ref(a->source.principal, b->source.principal) &&
+	       same_ref(a->source.reply_endpoint, b->source.reply_endpoint) &&
+	       same_ref(a->target, b->target) && a->version == b->version &&
+	       a->ordinal == b->ordinal && a->first == b->first && a->end == b->end;
+}
+
+static void record_delivery(ipm_query_grant_t *grant, ipm_query_delivery_t delivery) {
+	if (delivery == IpmQueryDelivered) confirm_unit(grant);
+	if (delivery == IpmQueryNotDelivered) {
+		/* 消費済みの枠と確認位置は維持し、未送出の残りを取り消す。 */
+		grant->uncertain = false;
+		ipm_query_cancel(grant);
+	}
+}
+
+bool ipm_query_settle(const ipm_ea01_scope_config_t *config, size_t index) {
+	const ipm_query_transport_t *transport = config->transport;
+	ipm_query_grant_t *grant = &config->query->grants[index];
+	if (!config->records[index].serial || !grant->uncertain ||
+	    config->records[index].serial != grant->request.serial) return false;
+
+	const ipm_query_transfer_t expected = transfer(transport, grant);
+	ipm_query_transfer_t receipt = {0};
+	const ipm_query_delivery_t result = transport->poll(config->context, expected.serial, &receipt);
+	if (result != IpmQueryDelivered && result != IpmQueryNotDelivered) return false;
+	if (!same_transfer(&expected, &receipt)) return false;
+
+	record_delivery(grant, result);
+	return true;
+}
+
 bool ipm_query_send(ipm_ea01_scope_t *scope, ipm_query_grant_t *grant,
 		    const uint8_t *reply, size_t length) {
 	const ipm_ea01_scope_config_t *config = &scope->config;
@@ -240,13 +285,13 @@ bool ipm_query_send(ipm_ea01_scope_t *scope, ipm_query_grant_t *grant,
 	grant->spent = repeat ? !can_repeat(grant) : grant->end == grant->value.size;
 	grant->uncertain = true;
 	const ipm_cbor_span_t bytes = {frame, end};
-	const ipm_query_delivery_t delivery = query->deliver(config->context, grant->source, bytes);
-	if (delivery == IpmQueryDelivered) confirm_unit(grant);
-	if (delivery == IpmQueryNotDelivered) {
-		/* 消費済みの枠と確認位置は維持し、未送出の残りを取り消す。 */
-		grant->uncertain = false;
-		ipm_query_cancel(grant);
-		return false;
+	ipm_query_delivery_t delivery;
+	if (config->transport) {
+		const ipm_query_transfer_t unit = transfer(config->transport, grant);
+		delivery = config->transport->handoff(config->context, &unit, bytes);
+	} else {
+		delivery = query->deliver(config->context, grant->source, bytes);
 	}
-	return true;
+	record_delivery(grant, delivery);
+	return delivery != IpmQueryNotDelivered;
 }

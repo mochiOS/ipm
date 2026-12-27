@@ -77,6 +77,28 @@ typedef struct ipm_query_disclosure {
 	bool consumed;
 } ipm_query_disclosure_t;
 
+/* 起動・宛先・版と送出済みの一単位を固定する。再送では同じ範囲でも回数が異なる。 */
+typedef struct ipm_query_transfer {
+	uint64_t epoch;
+	ipm_ea01_ref_t scope;
+	ipm_ea01_source_t source;
+	uint64_t serial;
+	ipm_ea01_ref_t target;
+	uint64_t version;
+	uint64_t ordinal;
+	size_t first;
+	size_t end;
+} ipm_query_transfer_t;
+
+/* IPM 内の転送担当だけが登録する。epoch と登録内容はスコープの寿命中固定する。
+ * handoff は戻る前に識別情報と本文を複製する。未確定なら IpmQueryUncertain を返す。
+ * poll は待機せず、転送担当が記録した識別情報と結果を返す。受信者の ACK は使わない。 */
+typedef struct ipm_query_transport {
+	uint64_t epoch;
+	ipm_query_delivery_t (*handoff)(void *, const ipm_query_transfer_t *, ipm_cbor_span_t);
+	ipm_query_delivery_t (*poll)(void *, uint64_t serial, ipm_query_transfer_t *);
+} ipm_query_transport_t;
+
 /* 単一の受信処理が更新・失効・送出を直列化する。各関数から再入しない。
  * snapshot は型と引数を検査し、保護された同一版から応答を構築する。
  * authorize は各境界で現在の権限・制約・期限を確認する。
@@ -96,6 +118,8 @@ typedef struct ipm_query {
 	ipm_query_resolution_t (*resolve)(void *, const ipm_query_grant_t *, ipm_query_value_t *);
 } ipm_query_t;
 
+/* 未確定の一単位だけを照合する。処理中・未到着・不一致なら記録を保持する。 */
+bool ipm_query_poll(ipm_ea01_scope_t *scope, size_t index);
 void ipm_query_cancel(ipm_query_grant_t *grant);
 
 #endif

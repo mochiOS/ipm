@@ -622,7 +622,7 @@ static ipm_memory_capability_t serve(
 #endif
 
 #ifdef IPM_TEST_QUERY
-	configure_sample(&config);
+	configure_sample(&config, session->boot_epoch);
 #endif
 	if (!ipm_ea01_bind(&scope, &config)) finish(2);
 
@@ -801,6 +801,9 @@ static ipm_memory_capability_t serve(
 				require_memory_stop(&policy);
 				continue;
 			}
+#ifdef IPM_TEST_QUERY_RANGE
+			if (port == 11) settle_sample(&scope);
+#endif
 			ipm_ea01_scope_t *selected = &scope;
 #ifdef IPM_TEST_DELEGATE
 			/* 振り分け後に送信元と要求全体を各スコープで検査する。 */

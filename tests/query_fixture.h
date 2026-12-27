@@ -64,6 +64,40 @@ static ipm_query_delivery_t send_sample(void *context, ipm_ea01_source_t source,
 	return call(Send, 11, frame.len) == 0 ? IpmQueryDelivered : IpmQueryUncertain;
 }
 
+#ifdef IPM_TEST_QUERY_RANGE
+/* 実際のキュー登録が成功した場合だけ、完了の反映を次の受信まで遅らせる。 */
+static ipm_query_transfer_t pending_unit;
+
+static ipm_query_delivery_t queue_sample(void *context, const ipm_query_transfer_t *unit,
+					 ipm_cbor_span_t frame) {
+	const ipm_query_delivery_t result = send_sample(context, unit->source, frame);
+	if (unit->serial != 5 || result != IpmQueryDelivered) return result;
+	if (pending_unit.serial) finish(54);
+	pending_unit = *unit;
+	return IpmQueryUncertain;
+}
+
+static ipm_query_delivery_t poll_sample(void *context, uint64_t serial, ipm_query_transfer_t *receipt) {
+	(void)context;
+	if (serial != 5 || !pending_unit.serial) return IpmQueryUncertain;
+	*receipt = pending_unit;
+	pending_unit = (ipm_query_transfer_t){0};
+	return IpmQueryDelivered;
+}
+
+static void settle_sample(ipm_ea01_scope_t *scope) {
+	if (!pending_unit.serial) return;
+	const size_t end = pending_unit.end;
+	if (!grants[0].uncertain || grants[0].confirmed != pending_unit.first ||
+	    !ipm_query_poll(scope, 0) || grants[0].confirmed != end || ipm_query_poll(scope, 0))
+		finish(54);
+	if (end == 9) {
+		static const char message[] = "IPM: three delayed stream units confirmed once\n";
+		call(Console, (uintptr_t)message, sizeof(message) - 1);
+	}
+}
+#endif
+
 static bool close_sample(void *context, ipm_ea01_ref_t target) {
 	(void)context;
 	if (target.id != 8 || target.generation != 1) return false;
@@ -91,7 +125,7 @@ static bool allow_return(void *context, const ipm_query_grant_t *grant, ipm_quer
 	       grant->request.authority.generation == 1 && grant->value.version == 1;
 }
 
-static void configure_sample(ipm_ea01_scope_config_t *config) {
+static void configure_sample(ipm_ea01_scope_config_t *config, uint64_t epoch) {
 	static ipm_ea01_record_t records[2];
 	static uint8_t envelopes[2 * MailboxLimit];
 	static ipm_query_disclosure_t rule = {
@@ -102,7 +136,15 @@ static void configure_sample(ipm_ea01_scope_config_t *config) {
 		.target = {5, 1}, .budget = {1, 1}
 #endif
 	};
-	static const ipm_query_t query = {grants, 2, 9, 3, read_sample, allow_sample, send_sample, NULL, resolve_sample};
+	static ipm_query_t query = {grants, 2, 9, 3, read_sample, allow_sample, send_sample, NULL, resolve_sample};
+#ifdef IPM_TEST_QUERY_RANGE
+	static ipm_query_transport_t transport;
+	transport = (ipm_query_transport_t){epoch, queue_sample, poll_sample};
+	config->transport = &transport;
+	query.deliver = NULL;
+#else
+	(void)epoch;
+#endif
 
 	config->records = records;
 	config->count = 2;

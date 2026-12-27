@@ -15,6 +15,7 @@
 
 struct ipm_delegation;
 struct ipm_query;
+struct ipm_query_transport;
 
 typedef struct ipm_ea01_ref {
 	uint64_t id;
@@ -134,6 +135,7 @@ typedef struct ipm_ea01_scope_config {
 	struct ipm_delegation *delegation;
 	const struct ipm_query *query;
 	struct ipm_query_disclosure *disclosure;
+	const struct ipm_query_transport *transport;
 } ipm_ea01_scope_config_t;
 
 typedef struct ipm_ea01_scope {
