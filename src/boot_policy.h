@@ -21,7 +21,9 @@ typedef enum {
 
 enum { MaxBootCode = 16384, MaxBootFunctions = 4096, MaxBootDepth = 32 };
 
-enum { CoreTypes = 15, MaxBootTypes = 40, MaxBootFields = 64 };
+enum { CoreTypes = 15, MaxModuleTypes = 40, MaxBootFields = 64 };
+/* 追加の Core 型は既存のモジュール型番号の外に置く。 */
+enum { BootObjectRef = MaxModuleTypes, BootRequestKey, BootResourceRef, MaxBootTypes };
 
 /* Core 型番号は起動時に宣言順と内容を照合する。 */
 enum {
@@ -37,11 +39,20 @@ typedef struct ipm_boot_record {
 /* 署名対象は名前順。内部では Core 型を先頭に揃える。 */
 typedef struct ipm_boot_order {
 	uint8_t core, count;
+	bool extended;
 } ipm_boot_order_t;
 
 static inline uint8_t ipm_boot_type(ipm_boot_order_t order, uint64_t index) {
 	if (index >= order.count) return UINT8_MAX;
 	if (index < order.core) return (uint8_t)(index + CoreTypes);
+	const uint64_t offset = index - order.core;
+	if (order.extended) {
+		/* 汎用参照と要求キーを含む型表でも従来の内部番号を保つ。 */
+		if (offset == 7) return BootObjectRef;
+		if (offset == 9) return BootRequestKey;
+		if (offset == 11) return BootResourceRef;
+		index -= (offset > 7) + (offset > 9) + (offset > 11);
+	}
 	if (index - order.core < CoreTypes) return (uint8_t)(index - order.core);
 	return (uint8_t)index;
 }
@@ -174,7 +185,8 @@ bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t 
 
 ipm_policy_result_t ipm_boot_check_request(const ipm_boot_rules_t *rules,
 					   const ipm_certificates_t *before,
-					   const ipm_certificates_t *candidate, bool delegated);
+					   const ipm_certificates_t *candidate,
+					   const ipm_ea01_submit_t *request);
 ipm_policy_result_t ipm_boot_check_candidate(const ipm_boot_rules_t *rules,
 					     const ipm_certificates_t *before,
 					     const ipm_certificates_t *candidate);
@@ -223,7 +235,7 @@ bool ipm_boot_read_scalar(ipm_cbor_reader_t *reader, uint8_t type, uint64_t *val
 bool ipm_boot_declare_in(ipm_cbor_reader_t *reader, ipm_boot_function_t *function, ipm_boot_order_t order);
 
 static inline bool ipm_boot_declare(ipm_cbor_reader_t *reader, ipm_boot_function_t *function) {
-	return ipm_boot_declare_in(reader, function, (ipm_boot_order_t){0, MaxBootTypes});
+	return ipm_boot_declare_in(reader, function, (ipm_boot_order_t){.count = MaxModuleTypes});
 }
 
 bool ipm_boot_verify_typed(ipm_boot_function_t *functions, size_t count, ipm_boot_code_t *code,

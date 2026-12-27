@@ -930,7 +930,7 @@ static void relation_limit(void) {
 	ipm_effect_store_t store = {.current = initial};
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 	Assert(rules.relations == 0xffc0 && rules.reads[0] == 0x8000);
-	Assert(rules.queries[1].output == MaxBootTypes - 1);
+	Assert(rules.queries[1].output == MaxModuleTypes - 1);
 	Assert(change(&store, "::ipm::Ops::add", 95, 0, 7) == IpmPolicyPass);
 	Assert(change(&store, "::ipm::Ops::tie", 95, 0, 0) == IpmPolicyPass);
 	Assert(change(&store, "::ipm::Ops::tie", 95, 0, 0) == IpmPolicyReject);
@@ -953,6 +953,7 @@ static void relation_limit(void) {
 	Assert(tie[13] == 33 && limit[3] == 33);
 	check_change(tie + 13, 31);
 	check_change(limit + 3, 31);
+	check_change(tie + 3, MaxModuleTypes);
 	check_change(tie + 3, MaxBootTypes);
 }
 
@@ -986,8 +987,16 @@ static void nested_array_query(void) {
 		.operation = {name, sizeof(name) - 1}, .arguments = {args, sizeof(args)}, .version = 1};
 	ipm_query_value_t out = {0};
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	request.serial = 7;
+	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonEvaluationError);
+	Assert(!out.size);
+	request.scope = (ipm_ea01_ref_t){21, 1};
 	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonNone);
 	Assert(out.size == sizeof(expected) && !memcmp(out.bytes, expected, sizeof(expected)));
+	request.serial = 8;
+	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonDenied);
+	Assert(!out.size);
+	request.serial = 7;
 
 	/* 内側の要素数と列挙値も照合する。 */
 	args[2] = 0x81;

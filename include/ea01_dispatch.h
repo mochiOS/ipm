@@ -28,6 +28,8 @@ typedef struct ipm_ea01_source {
 
 typedef struct ipm_ea01_submit {
 	uint64_t serial;
+	/* 受信した端点に結び付くスコープ。引数の値からは決めない。 */
+	ipm_ea01_ref_t scope;
 	ipm_ea01_ref_t principal;
 	ipm_ea01_ref_t authority;
 	uint32_t version;

@@ -405,9 +405,28 @@ static void test_typed_host_failures(void) {
 	Assert(ipm_boot_evaluate(pool.instructions, 20, &view) == IpmPolicyError);
 }
 
+static void test_request_core_types(void) {
+	const uint8_t core[] = {
+		ApiStatus, Bool, Context, I16, I32, I64, I8, BootObjectRef, PolicyResult,
+		BootRequestKey, RequestMode, BootResourceRef, Transition, U16, U32, U64, U8, View,
+	};
+	/* 名前順で Core の前後に独自型が並んでも全番号が一対一に対応する。 */
+	for (uint8_t start = 0; start <= MaxBootTypes - sizeof(core); start++) {
+		const ipm_boot_order_t order = {start, MaxBootTypes, true};
+		uint8_t next = CoreTypes;
+		for (unsigned index = 0; index < order.count; index++) {
+			const unsigned offset = index - start;
+			const uint8_t expected = offset < sizeof(core) ? core[offset] : next++;
+			Assert(ipm_boot_type(order, index) == expected);
+		}
+		Assert(next == MaxModuleTypes);
+		Assert(ipm_boot_type(order, order.count) == UINT8_MAX);
+	}
+}
+
 static void test_shifted_core_types(void) {
 	/* 先頭に独自型が10個あると View は24になり、CBOR では2バイトになる。 */
-	const ipm_boot_order_t order = {10, 25};
+	const ipm_boot_order_t order = {.core = 10, .count = 25};
 	uint8_t bytes[] = {
 		0x81, 0x18, 24, 0x81, 17, 17, 0x84,
 		Const(17, 0), Store(1), Load(1), Return,
@@ -461,6 +480,7 @@ static void test_distinct_enums(void) {
 }
 
 int main(void) {
+	RunTest(test_request_core_types);
 	RunTest(test_shifted_core_types);
 	RunTest(test_distinct_enums);
 	RunTest(test_local_references);

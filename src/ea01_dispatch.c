@@ -266,7 +266,7 @@ static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 					    ipm_cbor_reader_t *reader,
 					    const ipm_ea01_source_t source,
 					    const uint64_t serial, bool create) {
-	ipm_ea01_submit_t submit = {.serial = serial};
+	ipm_ea01_submit_t submit = {.serial = serial, .scope = scope->config.scope};
 	ipm_delegation_t *grant = scope->config.delegation;
 	const bool agent = grant && same_ref(scope->config.scope, grant->agent_scope);
 	if (create && (!grant || agent)) return NULL;

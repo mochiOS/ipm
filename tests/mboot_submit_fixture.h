@@ -740,8 +740,17 @@ static void test_submit(void) {
 	invalid[7]++;
 	submit[sizeof(submit) - 7] = 0x81;
 	request(IpmEa01Submit, 6, submit, sizeof(submit) - 3, invalid, sizeof(invalid));
+	ack[4]++;
+	request(IpmEa01Ack, 7, ack, sizeof(ack), retired, sizeof(retired));
+
+	/* 最初と同じ引数でも、署名済みの認可関数が通番 10 を拒否する。 */
+	const uint8_t denied[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 10, 0, 2, 1, 0xf6};
+	submit[4]++;
+	submit[sizeof(submit) - 7] = 0x82;
+	submit[sizeof(submit) - 2] = 2;
+	request(IpmEa01Submit, 8, submit, sizeof(submit), denied, sizeof(denied));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
-	report("EA01 QUERY: signed grid reversed once; invalid cell and short row denied\n");
+	report("EA01 QUERY: signed grid reversed once; invalid cell, short row and new serial denied\n");
 }
 #elif defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
 #ifdef IPM_TEST_QUERY_BUSY

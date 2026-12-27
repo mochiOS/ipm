@@ -7,6 +7,7 @@
 #define IPM_OBSERVATION_H
 
 #include "invariant.h"
+#include "ea01_dispatch.h"
 
 /* 検査中の状態と残りの燃料は IPM 内だけで共有する。 */
 struct ipm_observation {
@@ -17,7 +18,7 @@ struct ipm_observation {
 	uint32_t remaining;
 	/* 最初の失敗だけを残す。別のビューでの判定でも取り消さない。 */
 	ipm_lookup_status_t fault;
-	bool delegated;
+	const ipm_ea01_submit_t *request;
 };
 
 static inline ipm_lookup_status_t ipm_observation_fail(ipm_observation_t *view, ipm_lookup_status_t reason) {

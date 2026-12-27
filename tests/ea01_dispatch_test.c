@@ -50,6 +50,7 @@ static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *submit) {
 	Assert(submit->operation.data == test->envelopes + 6 + width);
 	Assert(submit->operation.len == 7 && submit->arguments.len == 1);
 	Assert(submit->version == 1 && submit->authority.id == 8);
+	Assert(submit->scope.id == 11 && submit->scope.generation == 2);
 	return test->result;
 }
 

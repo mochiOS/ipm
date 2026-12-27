@@ -28,6 +28,9 @@ ea_policy_result_t ea_ipm_Options_select_query(
 ea_policy_result_t ea_ipm_Options_reverse_authorize(
 	const ea_context_t *ctx, const ea_ipm_Report_t *request)
 {
+	const ea_request_key_t key = ea_context_request_key(ctx);
+	if (key.serial != 7u)
+		return Reject;
 	return Pass;
 }
 

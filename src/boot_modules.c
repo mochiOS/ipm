@@ -61,7 +61,14 @@ static bool opaque(ipm_cbor_reader_t *reader, const char *name, unsigned kind) {
 }
 
 /* Fixed Core declarations in canonical name order. No module-defined authority. */
-static bool core_types(ipm_cbor_reader_t *reader) {
+static bool request_key_type(ipm_cbor_reader_t *reader) {
+	return array(reader, 2) && text(reader, "::ea::RequestKey") &&
+	       array(reader, 2) && number(reader, 3) && array(reader, 2) &&
+	       array(reader, 2) && text(reader, "scope") && text(reader, "::ea::ObjectRef") &&
+	       array(reader, 2) && text(reader, "serial") && text(reader, "::ea::U64");
+}
+
+static bool core_types(ipm_cbor_reader_t *reader, bool *extended) {
 	static const char *const status[] = {
 		"API_OK", "API_NOT_FOUND", "API_INVALID", "API_OUT_OF_RANGE",
 		"API_ERROR", "API_LIMIT_EXCEEDED", "API_UNRESOLVED_RESOURCE"};
@@ -69,11 +76,21 @@ static bool core_types(ipm_cbor_reader_t *reader) {
 		"POLICY_PASS", "POLICY_REJECT", "POLICY_ERROR", "POLICY_LIMIT_EXCEEDED"};
 	static const char *const modes[] = {"SELF", "DELEGATED"};
 
-	return array(reader, 2) && text(reader, "::ea::ApiStatus") && enumeration(reader, status, 7) &&
-	       array(reader, 2) && text(reader, "::ea::Bool") && array(reader, 1) && number(reader, Boolean) &&
-	       opaque(reader, "::ea::Context", 0) && integer_types(reader, true) &&
-	       array(reader, 2) && text(reader, "::ea::PolicyResult") && enumeration(reader, policy, 4) &&
+	if (!array(reader, 2) || !text(reader, "::ea::ApiStatus") || !enumeration(reader, status, 7) ||
+	    !array(reader, 2) || !text(reader, "::ea::Bool") || !array(reader, 1) || !number(reader, Boolean) ||
+	    !opaque(reader, "::ea::Context", 0) || !integer_types(reader, true)) return false;
+
+	ipm_cbor_reader_t probe = *reader;
+	*extended = array(&probe, 2) && text(&probe, "::ea::ObjectRef");
+	if (*extended) {
+		*reader = probe;
+		if (!array(reader, 1) || !number(reader, 11)) return false;
+	}
+	return array(reader, 2) && text(reader, "::ea::PolicyResult") && enumeration(reader, policy, 4) &&
+	       (!*extended || request_key_type(reader)) &&
 	       array(reader, 2) && text(reader, "::ea::RequestMode") && enumeration(reader, modes, 2) &&
+	       (!*extended || (array(reader, 2) && text(reader, "::ea::ResourceRef") &&
+	                       array(reader, 1) && number(reader, 12))) &&
 	       opaque(reader, "::ea::Transition", 2) && integer_types(reader, false) &&
 	       opaque(reader, "::ea::View", 1);
 }
@@ -404,15 +421,17 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 		if (!array(&entry, 2) || ipm_cbor_read_text(&entry, &name) != IpmCborOk ||
 		    !ordered(previous, name)) return IpmBootPolicy;
 		if (named(name, "::ea::ApiStatus")) {
-			if (types->order.count || count - pos < CoreTypes || !core_types(reader))
-				return IpmBootPolicy;
-			types->order = (ipm_boot_order_t){(uint8_t)pos, (uint8_t)count};
+			bool extended;
+			if (types->order.count || !core_types(reader, &extended)) return IpmBootPolicy;
+			const size_t core_count = CoreTypes + (extended ? 3 : 0);
+			if (count - pos < core_count) return IpmBootPolicy;
+			types->order = (ipm_boot_order_t){(uint8_t)pos, (uint8_t)count, extended};
 			previous = (ipm_cbor_span_t){(const uint8_t *)"::ea::View", 10};
-			pos += CoreTypes - 1;
+			pos += core_count - 1;
 			continue;
 		}
 
-		if (next >= count || !qualified_suffix(name, 0)) return IpmBootPolicy;
+		if (next >= MaxModuleTypes || !qualified_suffix(name, 0)) return IpmBootPolicy;
 		const size_t i = next++;
 		previous = types->names[i] = name;
 		*reader = entry;
@@ -426,14 +445,14 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 		system_type[i] = (owner == module || selected) && named(owner->name, "::ipm");
 	}
 
-	if (!types->order.count || next != count) return IpmBootPolicy;
-	for (size_t i = CoreTypes; i < count; i++) {
+	if (!types->order.count || next + (types->order.extended ? 3 : 0) != count) return IpmBootPolicy;
+	for (size_t i = CoreTypes; i < next; i++) {
 		const bool valid = system_type[i]
 			? module_type(&bodies[i], types, i)
 			: value_type(&bodies[i], types, i);
 		if (!valid || ipm_cbor_finish(&bodies[i]) != IpmCborOk) return IpmBootPolicy;
 	}
-	for (size_t i = CoreTypes; i < count; i++) {
+	for (size_t i = CoreTypes; i < next; i++) {
 		if (types->kind[i] >= IpmEdge && (!types->logical_ref || !types->reference[i])) return IpmBootPolicy;
 	}
 	if (types->logical_ref) types->endpoint_ref[types->logical_ref] = true;
@@ -879,7 +898,8 @@ static bool compatible_instances(const ipm_certificates_t *before, const ipm_cer
 
 static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 					    const ipm_certificates_t *before,
-					    const ipm_certificates_t *candidate, bool delegated) {
+					    const ipm_certificates_t *candidate,
+					   const ipm_ea01_submit_t *request) {
 	if (!rules || !ipm_projection_ordered(before) || !candidate || !candidate->rule ||
 	    candidate->count > IpmInvariantCapacity ||
 	    rules->resource_count > MaxBootRules) return IpmPolicyInvalid;
@@ -889,7 +909,7 @@ static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 	if ((rules->relations || rules->automatic) && !ipm_boot_graph(candidate, rules)) return IpmPolicyReject;
 
 	ipm_observation_t view = {
-		.before = before, .candidate = candidate, .remaining = InitialFuel, .delegated = delegated};
+		.before = before, .candidate = candidate, .remaining = InitialFuel, .request = request};
 	for (size_t i = 0; i < rules->resource_count; i++) {
 		if (!rules->constraints[i]) return IpmPolicyInvalid;
 		const ipm_policy_result_t result = ipm_boot_call(rules->constraints[i], &view, NULL, NULL);
@@ -901,13 +921,14 @@ static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 ipm_policy_result_t ipm_boot_check_candidate(const ipm_boot_rules_t *rules,
 					     const ipm_certificates_t *before,
 					     const ipm_certificates_t *candidate) {
-	return ipm_boot_check_request(rules, before, candidate, false);
+	return ipm_boot_check_request(rules, before, candidate, NULL);
 }
 
 ipm_policy_result_t ipm_boot_check_request(const ipm_boot_rules_t *rules,
 					   const ipm_certificates_t *before,
-					   const ipm_certificates_t *candidate, bool delegated) {
-	const ipm_policy_result_t result = check_transition(rules, before, candidate, delegated);
+					   const ipm_certificates_t *candidate,
+					   const ipm_ea01_submit_t *request) {
+	const ipm_policy_result_t result = check_transition(rules, before, candidate, request);
 	return result == IpmPolicyPass ? recheck_ordered(rules, candidate) : result;
 }
 
@@ -916,7 +937,7 @@ ipm_policy_result_t ipm_boot_check_repair(const ipm_boot_rules_t *rules,
 					  const ipm_certificates_t *before,
 					  const ipm_certificates_t *candidate) {
 	if (!rules || !rules->count || rules->count > MaxBootRules) return IpmPolicyInvalid;
-	const ipm_policy_result_t base = check_transition(rules, before, candidate, false);
+	const ipm_policy_result_t base = check_transition(rules, before, candidate, NULL);
 	if (base != IpmPolicyPass) return base;
 
 	for (size_t i = 0; i < rules->count; i++) {
@@ -950,7 +971,7 @@ ipm_policy_result_t ipm_boot_rebuild_repaired(const ipm_boot_rules_t *rules,
 
 	ipm_policy_result_t result = IpmPolicyReject;
 	if (ipm_boot_graph(out, rules)) result = evaluate_all(rules, out);
-	if (result == IpmPolicyPass) result = check_transition(rules, out, out, false);
+	if (result == IpmPolicyPass) result = check_transition(rules, out, out, NULL);
 	if (result != IpmPolicyPass) ipm_invalidate(out);
 	return result;
 }
@@ -972,7 +993,7 @@ ipm_policy_result_t ipm_boot_check_resume(const ipm_boot_rules_t *rules,
 
 	ipm_policy_result_t result = evaluate_all(rules, before);
 	if (result != IpmPolicyPass) return result;
-	result = check_transition(rules, before, candidate, false);
+	result = check_transition(rules, before, candidate, NULL);
 	if (result != IpmPolicyPass || before == candidate) return result;
 	return evaluate_all(rules, candidate);
 }
