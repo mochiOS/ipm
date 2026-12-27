@@ -93,7 +93,7 @@ static ipm_ea01_result_t disclose(ipm_storage_t *storage, ipm_time_limit_t *limi
 ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit_t *submit,
 				    ipm_cbor_reader_t *reader, ipm_storage_ticket_t ticket) {
 	const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
-	if (!ticket.version || !storage->reader.fetch || !storage->reader.deliver ||
+	if (!ticket.version || !storage->reader.deliver ||
 	    !read_range(reader, &ticket) || !same_ref(ticket.recipient, storage->scope->config.recipient))
 		return denied;
 
@@ -109,11 +109,18 @@ ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit
 
 	const size_t size = (size_t)ticket.blocks * IpmStorageBlock;
 	memset(storage->snapshot, 0, size);
-	const size_t received = storage->reader.fetch(storage->context, &ticket, storage->snapshot, size);
+	ipm_data_fetch_t fetched = IpmFetchDenied;
+	if (storage->registry->volume) {
+		fetched = ipm_data_read_file(storage, &ticket);
+	} else if (storage->reader.fetch) {
+		const size_t received = storage->reader.fetch(storage->context, &ticket, storage->snapshot, size);
+		fetched = received == size ? IpmFetchComplete : IpmFetchFailed;
+	}
 	ipm_ea01_end_handoff(scope);
 
 	ipm_ea01_result_t result = {IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
-	if (received == size && storage->scope == scope) result = disclose(storage, limit, submit, &ticket);
+	if (fetched == IpmFetchDenied) result = denied;
+	if (fetched == IpmFetchComplete && storage->scope == scope) result = disclose(storage, limit, submit, &ticket);
 
 	clear_snapshot(storage, size);
 	if (storage->phase == IpmStorageReading || storage->phase == IpmStorageDelivering)

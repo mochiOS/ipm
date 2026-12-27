@@ -4,6 +4,7 @@
  */
 
 #include "data_volume.h"
+#include "clock_page.h"
 #include "ipm_endian.h"
 #include "storage_internal.h"
 
@@ -298,12 +299,77 @@ static bool dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t siz
 	return complete(volume, sender, request, frame[2] == 1, 0);
 }
 
+/* 停止通知を受けた受付枠から追加の転送を発行しない。 */
+static bool can_transfer(const ipm_storage_t *file, const ipm_storage_ticket_t *ticket) {
+	return ipm_storage_open(file) && ipm_storage_current(file, ticket) && ipm_time_permits(file->limit) &&
+	       __atomic_load_n(&file->scope->receiving, __ATOMIC_ACQUIRE) == (IpmReceiveActive | IpmReceiveSending);
+}
+
+/* 先頭に端数があると 4 KiB の読み取りでも最大 9 セクターになる。
+ * 全範囲の予約と権限を確認してから、制御ページに収まる単位で発行する。 */
+static bool read_plan(ipm_data_volume_t *volume, const ipm_storage_t *file,
+		      const ipm_storage_ticket_t *ticket, ipm_data_request_t plan[2]) {
+	const uint64_t count = ticket->blocks > 8 ? 2 : 1;
+	if (!volume->policy.page || !volume->policy.call || volume->policy.files != file->registry ||
+	    volume->original.contract.expires != UINT64_MAX || volume->pending.serial ||
+	    !active(volume, volume->last_time) || volume->issued > UINT64_MAX - count ||
+	    volume->exchange > UINT64_MAX - count || file->phase != IpmStorageReading ||
+	    !can_transfer(file, ticket) || !ticket->blocks || ticket->blocks > sizeof(file->snapshot) / IpmStorageBlock ||
+	    ticket->first_block < ticket->extent_start || ticket->extent_blocks < ticket->blocks ||
+	    ticket->first_block - ticket->extent_start > ticket->extent_blocks - ticket->blocks)
+		return false;
+
+	for (uint64_t i = 0; i < count; ++i) {
+		const uint64_t left = ticket->blocks - i * 8;
+		plan[i] = (ipm_data_request_t){
+			.serial = volume->issued + i + 1, .lba = ticket->first_block + i * 8,
+			.sectors = left < 8 ? (uint32_t)left : 8, .operation = IpmDataRead,
+		};
+		if (!permitted(&volume->policy, plan[i]) || !accept_transfer(volume, plan[i], true)) return false;
+	}
+	return true;
+}
+
+static bool read_part(ipm_data_volume_t *volume, ipm_data_request_t request, uint8_t *destination) {
+	uint8_t *page = volume->policy.page;
+	ipm_data_call_t call = volume->policy.call;
+	if (!issue(volume, request, volume->last_time, true)) return false;
+
+	const uint64_t extent = (uint64_t)request.sectors << 32 | request.lba;
+	if (call(DataFileRead, request.serial, extent, volume->exchange) != DataSubmit) return false;
+	const bool allowed = page[1] == 2 && dispatch(volume, page, IpmDataFrameSize);
+	if (call(DataDecide, allowed, volume->policy.boot_epoch, volume->exchange) ||
+	    !allowed || volume->pending.serial || !active(volume, volume->last_time)) return false;
+
+	memcpy(destination, page, request.sectors * IpmStorageBlock);
+	return true;
+}
+
+ipm_data_fetch_t ipm_data_read_file(ipm_storage_t *file, const ipm_storage_ticket_t *ticket) {
+	ipm_data_volume_t *volume = file->registry->volume;
+	if (!enter(volume)) return IpmFetchDenied;
+	ipm_data_request_t plan[2] = {0};
+	if (!read_plan(volume, file, ticket, plan)) {
+		leave(volume);
+		return IpmFetchDenied;
+	}
+
+	ipm_time_limit_t *const limit = file->limit;
+	bool ok = read_part(volume, plan[0], file->snapshot);
+	const bool interrupted = ok && plan[1].serial && (file->limit != limit || !can_transfer(file, ticket));
+	if (ok && plan[1].serial && !interrupted)
+		ok = read_part(volume, plan[1], file->snapshot + IpmStorageLimit);
+	memset(volume->policy.page, 0, IpmStorageLimit);
+	if (!ok) ipm_data_stop(volume);
+	leave(volume);
+	return ok && !interrupted ? IpmFetchComplete : IpmFetchFailed;
+}
+
 /* 通常要求と同じ検査を通す。書き込みと同期の間は受付枠を解放しない。 */
 static bool transfer_file(ipm_data_volume_t *volume, ipm_storage_t *file, uint8_t *page,
 			  ipm_data_call_t call) {
 	const ipm_data_request_t write = volume->pending;
-	if (file->phase != IpmStorageWriting || !ipm_storage_registered(file) ||
-	    !ipm_storage_current(file, &file->ticket) || !active(volume, volume->last_time) ||
+	if (file->phase != IpmStorageWriting || !active(volume, volume->last_time) ||
 	    write.operation != IpmDataWrite || write.serial != file->data_serial ||
 	    write.lba != file->ticket.first_block || write.sectors != file->ticket.blocks ||
 	    !write.sectors || write.sectors > IpmStorageLimit / IpmStorageBlock)
@@ -311,6 +377,7 @@ static bool transfer_file(ipm_data_volume_t *volume, ipm_storage_t *file, uint8_
 
 	const size_t bytes = (size_t)write.sectors * IpmStorageBlock;
 	memcpy(page, file->snapshot, bytes);
+	if (!can_transfer(file, &file->ticket)) return false;
 	const uint64_t extent = (uint64_t)write.sectors << 32 | write.lba;
 	uint64_t result = call(DataFileWrite, write.serial, extent, volume->exchange);
 	for (unsigned report = 0; report < 2; ++report) {
@@ -323,8 +390,8 @@ static bool transfer_file(ipm_data_volume_t *volume, ipm_storage_t *file, uint8_
 	       volume->flushed_write == write.serial && active(volume, volume->last_time);
 }
 
-bool ipm_data_transfer_file(ipm_storage_t *file, uint8_t page[4096], ipm_data_call_t call) {
-	if (!file || !file->registry || !page || !call) return false;
+bool ipm_data_transfer_file(ipm_storage_t *file) {
+	if (!file || !file->registry) return false;
 	ipm_data_volume_t *volume = file->registry->volume;
 	if (!enter(volume)) return false;
 	if (volume->writer != file) {
@@ -332,8 +399,9 @@ bool ipm_data_transfer_file(ipm_storage_t *file, uint8_t page[4096], ipm_data_ca
 		return false;
 	}
 
-	const bool accepted = transfer_file(volume, file, page, call);
-	memset(page, 0, IpmStorageLimit);
+	uint8_t *page = volume->policy.page;
+	const bool accepted = page && volume->policy.call && transfer_file(volume, file, page, volume->policy.call);
+	if (page) memset(page, 0, IpmStorageLimit);
 	if (!accepted) ipm_data_stop(volume);
 	leave(volume);
 	return accepted;

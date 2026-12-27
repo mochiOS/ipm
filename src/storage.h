@@ -66,7 +66,8 @@ typedef struct ipm_storage_digest {
 
 /* 読み取り可能な領域には、登録元が保護したブロック順の SHA-256 表を必須とする。
  * 既存版の初期値は信頼済みの記録から与える。読み出した媒体を初期値にはしない。
- * fetch は要求を含む全ブロック、deliver は要求バイトだけを同期的に転送する。
+ * Data 接続時は専用 VM だけを使い、単独の媒体でのみ fetch から全ブロックを取得する。
+ * deliver は照合済みの要求バイトだけを同期的に渡す。
  * 戻った後はバッファを保持しない。未送出は一切渡らなかった場合に限る。 */
 typedef struct ipm_storage_reader {
 	size_t (*fetch)(void *, const ipm_storage_ticket_t *, uint8_t *, size_t);

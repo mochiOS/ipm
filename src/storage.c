@@ -74,10 +74,10 @@ static ipm_directory_entry_t *directory_entry(const ipm_storage_t *file) {
 
 static bool valid_reader(const ipm_storage_t *file) {
 	const ipm_storage_reader_t *reader = &file->reader;
-	if (!reader->fetch)
-		return !reader->deliver && !reader->measure && !reader->digests && !reader->count;
+	if (!reader->deliver)
+		return !reader->fetch && !reader->measure && !reader->digests && !reader->count;
 
-	return reader->deliver && reader->measure && reader->digests && reader->count == file->blocks &&
+	return reader->measure && reader->digests && reader->count == file->blocks &&
 	       reader->count <= (UINTPTR_MAX - (uintptr_t)reader->digests) / sizeof(*reader->digests);
 }
 
@@ -442,7 +442,7 @@ bool ipm_storage_observe_mapping(ipm_storage_registry_t *registry, size_t slot,
 /* 公開を止めている間だけ表を更新する。失敗した領域は再公開せず隔離する。 */
 static bool record_contents(const ipm_storage_t *storage, const ipm_storage_ticket_t *ticket) {
 	const ipm_storage_reader_t *reader = &storage->reader;
-	if (!reader->fetch) return true;
+	if (!reader->deliver) return true;
 
 	const uint64_t start = ticket->first_block - ticket->extent_start;
 	if (start >= reader->count || ticket->blocks > reader->count - start ||

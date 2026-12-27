@@ -4,6 +4,7 @@
  */
 
 #include "storage_fixture.h"
+#include "../src/data_volume.h"
 #include "../src/clock_page.h"
 
 #ifdef IPM_TEST_POSIX
@@ -319,7 +320,93 @@ static void temporary_medium(void) {
 }
 #endif
 
+/* 4096 バイトをブロック境界の直前から読む。最後の 1 セクターも照合対象。 */
+static struct {
+	struct fixture *file;
+	const uint8_t *media;
+	uint8_t page[IpmStorageLimit];
+	unsigned step, fault;
+} adapter;
+
+static uint64_t read_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
+	const unsigned step = adapter.step++;
+	const unsigned part = step / 2;
+	const uint8_t sectors = part ? 1 : 8;
+	const uint8_t lba = part ? 156 : 148;
+	Assert(step < 4);
+	if (!(step % 2)) {
+		Assert(number == DataFileRead && a == part + 1 && c == part);
+		Assert(b == ((uint64_t)sectors << 32 | lba));
+		const uint8_t report[IpmDataFrameSize] = {
+			2, 2, 1, [4] = 2, [8] = 1, [16] = (uint8_t)a, [24] = lba, [32] = sectors,
+			[36] = IpmDataRead, [40] = 42, [48] = (uint8_t)a,
+		};
+		memcpy(adapter.page, report, sizeof(report));
+		if (part && adapter.fault == 1) adapter.page[24]--;
+		return DataSubmit;
+	}
+
+	Assert(number == DataDecide && b == 42 && c == part + 1);
+	Assert(a == !(part && adapter.fault == 1));
+	memcpy(adapter.page, adapter.media + part * IpmStorageLimit, sectors * IpmStorageBlock);
+	if (part && adapter.fault == 2) adapter.page[511] ^= 1;
+	if (!part && adapter.fault == 8) request_pending_stop(adapter.file);
+	return 0;
+}
+
+static void attached_read(unsigned fault) {
+	struct reader test;
+	setup(&test);
+	adapter.step = 0;
+	adapter.fault = fault;
+	adapter.media = test.media;
+	adapter.file = &test.file;
+	ipm_device_table_t devices = {0};
+	const ipm_device_contract_t contract = {
+		.group = {1, 1}, .driver = {2, 1}, .profile = {IpmDataProfile, 1},
+		.members = {{1}}, .expires = UINT64_MAX,
+	};
+	const ipm_device_lease_t *lease = ipm_device_issue(&devices, &contract, &contract, 0);
+	ipm_data_volume_t volume = {0};
+	const ipm_data_policy_t policy = {
+		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1}, .boot_epoch = 42,
+		.space = {1, 1}, .files = &test.file.registry, .first = 148, .sectors = fault == 3 ? 8 : 9,
+		.rights = fault == 4 ? IpmDataFlush : IpmDataRead,
+		.page = adapter.page, .call = fault == 5 ? NULL : read_call,
+	};
+	Assert(ipm_data_open(&volume, &policy, lease, 0));
+	if (fault == 6) volume.exchange = UINT64_MAX - 1;
+	if (fault == 7) volume.issued = UINT64_MAX - 1;
+
+	const ipm_ea01_result_t result = read_request(&test.file, 1, 7, 511, IpmStorageLimit, 1);
+	Assert(!test.reads && !memcmp(adapter.page, (uint8_t[IpmStorageLimit]){0}, IpmStorageLimit));
+	Assert(!memcmp(test.file.storage.snapshot, (uint8_t[4608]){0}, sizeof(test.file.storage.snapshot)));
+	if (fault == 8) {
+		Assert(adapter.step == 2 && volume.issued == 1 && !volume.pending.serial && !volume.stopped);
+		Assert(!test.deliveries && result.outcome == IpmEa01OutcomeFailure);
+		Assert(test.file.storage.closed);
+		return;
+	}
+	if (fault >= 3) {
+		Assert(result.phase == IpmEa01NotIssued && !adapter.step && !test.deliveries);
+		return;
+	}
+
+	Assert(adapter.step == 4 && volume.stopped == (fault == 1));
+	if (fault) {
+		Assert(!test.deliveries && result.outcome == IpmEa01OutcomeFailure);
+		return;
+	}
+	Assert(test.deliveries == 1 && result.outcome == IpmEa01OutcomeSuccess);
+	Assert(test.size == IpmStorageLimit && !memcmp(test.received, test.media + 511, test.size));
+}
+
+static void attached_reads_use_only_data(void) {
+	for (unsigned fault = 0; fault < 9; ++fault) attached_read(fault);
+}
+
 int main(void) {
+	RunTest(attached_reads_use_only_data);
 	RunTest(sealed_contents_and_replay);
 	RunTest(ranges_and_authority);
 	RunTest(recheck_before_disclosure);

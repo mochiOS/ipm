@@ -171,23 +171,27 @@ static bool transfer_snapshot(void *context, const ipm_storage_ticket_t *ticket,
 	struct fixture *file = context;
 	Assert(handoff(context, ticket, bytes, size));
 	file->input[0] = 9;
-	return ipm_data_transfer_file(&file->storage, control_page, transfer_call);
+	if (transfer_fault == 6) Assert(!ipm_storage_observe_mapping(&file->registry, 0, NULL));
+	return ipm_data_transfer_file(&file->storage);
 }
 
 static void paired_file_transfer(void) {
-	for (transfer_fault = 0; transfer_fault < 6; ++transfer_fault) {
+	for (transfer_fault = 0; transfer_fault < 7; ++transfer_fault) {
 		struct fixture file;
 		prepare(&file, 11, 3);
 		file.storage.handoff = transfer_snapshot;
 		register_file(&file);
 		ipm_device_table_t table = {0};
 		ipm_data_volume_t disk = {0};
-		const ipm_data_policy_t policy = raw_policy(&file.registry);
+		ipm_data_policy_t policy = raw_policy(&file.registry);
+		policy.page = control_page;
+		policy.call = transfer_call;
 		const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
 		Assert(ipm_data_open(&disk, &policy, lease, 0));
 		transfer_step = 0;
 		const ipm_ea01_result_t result = submit(&file, 1, 8, false, 512, 512);
-		Assert(transfer_step == (transfer_fault == 1 ? 1 : transfer_fault == 2 ? 2 : 3));
+		const unsigned steps[] = {3, 1, 2, 3, 3, 3, 0};
+		Assert(transfer_step == steps[transfer_fault]);
 		Assert(!memcmp(control_page, (uint8_t[4096]){0}, sizeof(control_page)));
 		if (!transfer_fault) {
 			Assert(result.phase == IpmEa01InProgress && !disk.stopped);

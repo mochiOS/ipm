@@ -16,6 +16,8 @@ static inline bool ipm_storage_begin_handoff(const ipm_storage_t *storage) {
 }
 
 /* ファイルの受付枠で認可と入力固定を終えた後にだけ呼ぶ。 */
+typedef enum ipm_data_fetch { IpmFetchDenied, IpmFetchFailed, IpmFetchComplete } ipm_data_fetch_t;
+ipm_data_fetch_t ipm_data_read_file(ipm_storage_t *file, const ipm_storage_ticket_t *ticket);
 bool ipm_data_begin_write(ipm_storage_t *storage, const ipm_storage_ticket_t *ticket);
 bool ipm_storage_registered(const ipm_storage_t *storage);
 bool ipm_storage_open(const ipm_storage_t *storage);

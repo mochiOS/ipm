@@ -43,7 +43,7 @@ static inline uint64_t file_call(uint64_t number, uint64_t a, uint64_t b, uint64
 
 static inline bool transfer_data_file(struct ipm_storage *file) {
 	file_event = 0;
-	return ipm_data_transfer_file(file, page, file_call);
+	return ipm_data_transfer_file(file);
 }
 
 #ifdef IPM_TEST_FILE_SECTOR
@@ -56,6 +56,7 @@ static bool bind_data(size_t size, uint64_t boot_epoch) {
 		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1},
 		.boot_epoch = boot_epoch, .first = 0, .sectors = IpmDataSectors,
 		.rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
+		.page = page, .call = file_call,
 	};
 #ifdef IPM_TEST_FILE_SECTOR
 	if (!register_data_file(&policy)) return false;
