@@ -140,7 +140,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
 | T39–T40 | 変換の無効化、他主体からのアクセス | 部分（range、revoke、service）。Intel EPT は未確認 |
-| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。保護起動の BAR 測定前にバスマスターの停止と PCIe の未完了要求の有無を検査する（probe_checks_quarantine_before_measuring_bars）。従来の PCI にはこの状態ビットがなく、PCIe でもこれだけでは遅延書き込みの停止を証明できない。実機での遅延 DMA は未確認 |
+| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。system-pci-start-test で DMA 開始直前の異常を確認。保護起動の BAR 測定前と割り込み設定の前後にバスマスターの停止と PCIe の未完了要求の有無を検査する（probe_checks_quarantine_before_measuring_bars）。従来の PCI にはこの状態ビットがなく、PCIe でもこれだけでは遅延書き込みの停止を証明できない。実機での遅延 DMA は未確認 |
 | T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限および IPM 応答途絶での停止を確認（system-window-timeout-test、system-window-stall-test）。AMD-Vi の設定やコード除外の不一致による更新拒否はホスト試験。実時刻の上界は未証明 |
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。書き込み中の両隣の領域は封印・読み戻しが可能。対応変更時は同じ表の封印を保持し、遅延完了後も公開しない。保護起動では Data の同期成功後の再起動と同期失敗時の隔離を確認。実機の電源断と通常起動でのファイル単位の封印は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
@@ -2612,6 +2612,13 @@ IPM は起動時の予約を 0 ms として、前回の検査開始から 5,000 
   書き込み発行前の拒否では媒体全体の一致も検査する。発行後の書き込みと同期は
   既に媒体に反映されている可能性があり、隔離を巻き戻しの証明に使わない。
   この応答の置き換えは試験用機能 `ea-data-replay-test` に限定する。
+- `make system-pci-start-test` は表示・入力の有効化後、Data の割り込み設定が
+  終わった時点でバスマスターが既に有効という読み取り結果を模擬する。試験用の
+  観測値だけを変更する。mBoot は有効化を拒否し、表示・入力の共有解除、3 台の
+  DMA 遮断、再割り当て禁止、IPM による両グループと Data の隔離確認へ進む。
+  通常は設定の前後で機器の識別情報、PCIe 機能の位置、バスマスターの停止と
+  PCIe の未完了要求を検査する。設定後にはコマンドレジスタを照合してから期限を
+  再確認し、有効化後にも同レジスタを読み戻す。実機の遅延 DMA は未検証。
 - `make system-data-slot-test` は表示・入力の準備と最初の読み取りの後、IPM が承認した
   次の結果を System に渡す直前に検査時刻を繰り上げ、00:03.7 の設定読み取り失敗を模擬する。
   通常のスロット検査と共通の停止処理を通り、承認済みの要求が引き渡されずに残ること、
@@ -3196,6 +3203,8 @@ EA_EVIDENCE_DIR=output/evidence make system-peer-failure-test
 EA_EVIDENCE_DIR=output/evidence make system-data-flush-test
 EA_EVIDENCE_DIR=output/evidence make system-data-flush-failure-test
 EA_EVIDENCE_DIR=output/evidence make system-window-event-test
+EA_EVIDENCE_DIR=output/evidence make system-pci-start-test
+EA_EVIDENCE_DIR=output/evidence make system-data-slot-test
 EA_EVIDENCE_DIR=output/evidence make system-window-idle-test
 EA_EVIDENCE_DIR=output/evidence make system-window-timeout-test
 EA_EVIDENCE_DIR=output/evidence make system-window-moved-test
