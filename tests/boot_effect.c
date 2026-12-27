@@ -125,6 +125,10 @@ ea_policy_result_t ea_ipm_Ops_get_query(
 	ea_ipm_LogicalRef_t checked;
 	if (ea_ipm_Logical_ref_check(ea_context_before(ctx), identity, &checked) != Ok)
 		return Error;
+	if (!ea_ipm_LogicalRef_equal(ref, checked))
+		return Error;
+	if (!ea_object_ref_equal(identity, ea_ipm_Logical_ref_erase(checked)))
+		return Error;
 
 	ea_ipm_Logical_t item = {0u};
 	if (ea_ipm_Logical_read(ea_context_before(ctx), checked, &item) != Ok)

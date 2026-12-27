@@ -364,6 +364,27 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 	return true;
 }
 
+static bool decode_equality(const ipm_boot_types_t *types, ipm_instruction_t *ins) {
+	const uint8_t type = ins->arg;
+	ins->source = 0;
+	if (scalar(type) || enum_type(types, type)) return true;
+	if (!types) return false;
+	if (type == BootObjectRef) {
+		ins->arity = 2;
+		return types->order.extended;
+	}
+	if (!types->is_reference[type]) return false;
+
+	/* 固定台帳の資源と別名は、評価中に変わらない位置と端点の組で比較できる。 */
+	for (uint8_t i = CoreTypes; i < MaxBootTypes; i++) {
+		if (types->reference[i] != type) continue;
+		if (resource(types, i) || alias_type(types, i)) return true;
+		ins->source = types->kind[i];
+		return ins->source && ins->source < IpmKindLimit;
+	}
+	return false;
+}
+
 static bool decode_constant(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types,
 			    ipm_instruction_t *ins) {
 	const uint8_t type = ins->arg;
@@ -453,7 +474,7 @@ static bool decode(ipm_cbor_reader_t *reader, struct program *program, size_t av
 		} else if (op == Jump || op == JumpFalse) {
 			if (arg >= count) return false;
 		} else if (op == Eq) {
-			if (!scalar(arg) && !enum_type(program->types, arg)) return false;
+			if (!decode_equality(program->types, ins)) return false;
 		} else if (op == Cast) {
 			if (!integer(arg) && arg != Bool) return false;
 		} else if ((op >= Add && op <= Shr) || op == Lt || op == Le) {
@@ -780,6 +801,14 @@ const ipm_fact_t *ipm_boot_source(const ipm_observation_t *view, uint64_t handle
 	if (!source || source->count > IpmInvariantCapacity || !index || index > source->count)
 		return NULL;
 	return &source->facts[index - 1];
+}
+
+/* 空参照と候補内で新規発行した参照はそれぞれ一意で、既存の参照とは重ならない。 */
+static bool equal_handles(const ipm_observation_t *view, uint64_t left, uint64_t right) {
+	if (left == right) return true;
+	const ipm_fact_t *a = ipm_boot_source(view, left);
+	const ipm_fact_t *b = ipm_boot_source(view, right);
+	return a && b && same_ref(a->ref, b->ref);
 }
 
 /* 状態本体への書込みは行わず、同じ発行枠への二重変更も拒否する。 */
@@ -1169,6 +1198,17 @@ static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observatio
 			copy_words(frame->stack + depth, stack, ins->arity);
 			depth += ins->arity;
 			break;
+		case Eq: {
+			if (ins->arity == 2) {
+				depth -= 3;
+				uint64_t *pair = stack + depth - 1;
+				pair[0] = pair[0] == pair[2] && pair[1] == pair[3];
+				break;
+			}
+			const uint64_t right = stack[--depth], left = stack[depth - 1];
+			stack[depth - 1] = ins->source ? equal_handles(view, left, right) : left == right;
+			break;
+		}
 		case Cast:
 			if (!convert(ins, &stack[depth - 1])) return IpmPolicyError;
 			break;
@@ -1183,7 +1223,6 @@ static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observatio
 			switch (ins->op) {
 			case BoolAnd: *out = a & b; break;
 			case BoolOr: *out = a | b; break;
-			case Eq: *out = a == b; break;
 			case Lt: *out = is_signed(arg) ? (int64_t)a < (int64_t)b : a < b; break;
 			case Le: *out = is_signed(arg) ? (int64_t)a <= (int64_t)b : a <= b; break;
 			default:

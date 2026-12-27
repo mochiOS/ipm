@@ -551,6 +551,75 @@ static void test_subject_context(void) {
 	Assert(!pool.count);
 }
 
+/* 変更前と変更後で位置の異なる同一の参照を、型付きと型消去後の両方で比較する。 */
+static void check_reference_equality(const uint8_t *bytes, size_t size) {
+	ipm_boot_types_t types = exposed_types;
+	types.order = (ipm_boot_order_t){0, 22, true};
+	ipm_cbor_reader_t reader = {bytes, size, 0};
+	ipm_boot_function_t function;
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	if (!ipm_boot_declare_in(&reader, &function, types.order) ||
+	    !ipm_boot_verify_typed(&function, 1, &pool, &types)) {
+		Assert(false);
+		return;
+	}
+
+	const ipm_certificates_t prior = {.count = 1, .facts = {{.ref = {7, 3}, .kind = 1}}};
+	ipm_certificates_t current = {.count = 2, .facts = {
+		{.ref = {5, 1}, .kind = 2}, {.ref = {7, 3}, .kind = 1}}};
+	const ipm_observation_t initial = {.before = &prior, .candidate = &current, .remaining = 100};
+	ipm_observation_t view = initial;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyPass);
+	Assert(!view.fault && view.reads == 3);
+
+	current.facts[1].ref.generation++;
+	view = initial;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyReject);
+	Assert(!view.fault && view.reads == 3);
+
+	current.facts[1].ref = (ipm_ea01_ref_t){8, 3};
+	view = initial;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyReject);
+	Assert(!view.fault && view.reads == 3);
+}
+
+static void test_reference_equality(void) {
+	const uint8_t typed[] = {
+		0x81, 2, 0x82, 19, 19, 8, 0x94,
+		Load(0), 0x83, 0x18, 0x34, 3, 0x80, Const(15, 0), HostRead(11, 18), Store(1), DropValue,
+		Load(0), 0x83, 0x18, 0x34, 4, 0x80, Const(15, 0), HostRead(11, 18), Store(2), DropValue,
+		Load(1), Load(2), 0x82, 0x18, 0x20, 19, Branch(18),
+		Const(8, 0), Return, Const(8, 1), Return,
+	};
+	const uint8_t erased[] = {
+		0x81, 2, 0x82, 19, 19, 8, 0x96,
+		Load(0), 0x83, 0x18, 0x34, 3, 0x80, Const(15, 0), HostRead(11, 18), Store(1), DropValue,
+		Load(0), 0x83, 0x18, 0x34, 4, 0x80, Const(15, 0), HostRead(11, 18), Store(2), DropValue,
+		Load(1), HostRead(8, 18), Load(2), HostRead(8, 18), 0x82, 0x18, 0x20, 7, Branch(20),
+		Const(8, 0), Return, Const(8, 1), Return,
+	};
+	check_reference_equality(typed, sizeof(typed));
+	check_reference_equality(erased, sizeof(erased));
+
+	/* 宣言の違う参照同士と、参照先の構造体同士は比較できない。 */
+	const uint8_t mixed[] = {
+		ViewArg, 0x82, 16, 18, PolicyResult, 0x92,
+		Load(0), Const(12, 0), HostRead(11, 15), Store(1), DropValue,
+		Load(0), Const(12, 0), HostRead(11, 17), Store(2), DropValue,
+		Load(1), Load(2), 0x82, 0x18, 0x20, 16, Branch(16), Pass, Return, Reject, Return,
+	};
+	const uint8_t records[] = {
+		ViewArg, 0x82, 16, 15, PolicyResult, 0x92,
+		Load(0), Const(12, 0), HostRead(11, 15), Store(1), DropValue,
+		Load(0), Load(1), HostRead(13, 15), Store(2), DropValue,
+		Load(2), Load(2), 0x82, 0x18, 0x20, 15, Branch(16), Pass, Return, Reject, Return,
+	};
+	ipm_boot_code_t pool;
+	Assert(!verify_state_rule(&pool, mixed, sizeof(mixed)));
+	Assert(!verify_state_rule(&pool, records, sizeof(records)));
+}
+
 static void test_reference_conversion(void) {
 	/* 変更前の参照から型を消し、変更後のビューで再照合する。 */
 	const uint8_t bytes[] = {
@@ -790,6 +859,7 @@ int main(void) {
 	RunTest(test_target_authority);
 	RunTest(test_subject_context);
 	RunTest(test_reference_conversion);
+	RunTest(test_reference_equality);
 	RunTest(test_request_core_types);
 	RunTest(test_shifted_core_types);
 	RunTest(test_distinct_enums);
