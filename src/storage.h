@@ -30,6 +30,25 @@ typedef enum ipm_storage_boundary {
 	IpmStorageSeal,
 } ipm_storage_boundary_t;
 
+typedef bool (*ipm_storage_authorize_fn)(void *, ipm_storage_boundary_t, const ipm_ea01_submit_t *,
+					 const ipm_write_ticket_t *);
+typedef bool (*ipm_storage_handoff_fn)(void *, const ipm_write_ticket_t *, const uint8_t *, size_t);
+
+typedef struct ipm_storage_extent {
+	struct ipm_storage *storage;
+	const ipm_ea01_scope_t *receiver;
+	ipm_ea01_ref_t scope, owner, recipient, file, medium, adapter;
+	uint64_t first_block, blocks;
+	ipm_storage_authorize_fn authorize;
+	ipm_storage_handoff_fn handoff;
+	void *context;
+} ipm_storage_extent_t;
+
+typedef struct ipm_storage_registry {
+	const ipm_storage_extent_t *entries;
+	size_t count;
+} ipm_storage_registry_t;
+
 /* 一つの排他的な連続領域を一つの受信処理が管理する。登録後は対応を変更しない。
  * 入力は IPM 所有の固定版。アダプターへ渡すのは保護領域に保存した写しだけ。 */
 typedef struct ipm_storage {
@@ -37,9 +56,10 @@ typedef struct ipm_storage {
 	ipm_ea01_ref_t file, medium, adapter, buffer;
 	uint64_t first_block, blocks, version, input_version;
 	ipm_cbor_span_t input;
-	bool (*authorize)(void *, ipm_storage_boundary_t, const ipm_ea01_submit_t *,
-			  const ipm_write_ticket_t *);
-	bool (*handoff)(void *, const ipm_write_ticket_t *, const uint8_t *, size_t);
+	ipm_storage_authorize_fn authorize;
+	ipm_storage_handoff_fn handoff;
+	const ipm_storage_registry_t *registry;
+	size_t slot;
 	void *context;
 	struct ipm_time_limit *limit;
 
@@ -50,6 +70,10 @@ typedef struct ipm_storage {
 	ipm_ea01_submit_t request;
 	uint8_t snapshot[IpmStorageLimit];
 } ipm_storage_t;
+
+/* 起動時に同一管理領域の全件を登録する。呼び出し元は各行の storage だけを設定し、
+ * 受付開始から停止後まで表を保持する。再登録、部分登録、共有範囲は認めない。 */
+bool ipm_storage_register(ipm_storage_registry_t *registry, ipm_storage_extent_t *entries, size_t count);
 
 ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *submit);
 

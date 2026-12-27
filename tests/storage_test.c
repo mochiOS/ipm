@@ -25,6 +25,8 @@ struct fixture {
 	uint8_t envelopes[8 * 96];
 	uint8_t input[1024];
 	ipm_storage_t storage;
+	ipm_storage_extent_t extent;
+	ipm_storage_registry_t registry;
 	ipm_write_ticket_t ticket;
 	uint64_t sequence;
 	unsigned calls;
@@ -52,22 +54,32 @@ static bool handoff(void *context, const ipm_write_ticket_t *ticket, const uint8
 	return !test->lost;
 }
 
-static void setup(struct fixture *test) {
+static void prepare(struct fixture *test, uint8_t scope, uint8_t file) {
 	*test = (struct fixture){
-		.control = {.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}},
+		.control = {.target = {file, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}},
 		.input = {7},
 		.storage = {
-			.scope = &test->scope, .file = {3, 1}, .medium = {6, 2}, .adapter = {2, 1},
+			.scope = &test->scope, .file = {file, 1}, .medium = {6, 2}, .adapter = {2, 1},
 			.buffer = {4, 1}, .first_block = 20, .blocks = 2, .version = 1, .input_version = 2,
 			.input = {test->input, sizeof(test->input)}, .authorize = authorize,
 			.handoff = handoff, .context = test}};
 	const ipm_ea01_scope_config_t config = {
-		.scope = {11, 1}, .owner = {1, 1}, .recipient = {17, 1},
+		.scope = {scope, 1}, .owner = {1, 1}, .recipient = {17, 1},
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
 		.envelope_capacity = sizeof(test->envelopes), .issue = ipm_storage_issue,
 		.context = &test->storage,
 		.controls = {&test->control, 1, ipm_storage_close, ipm_storage_stop_status, &test->storage}};
 	Assert(ipm_ea01_bind(&test->scope, &config));
+}
+
+static void register_file(struct fixture *test) {
+	test->extent.storage = &test->storage;
+	Assert(ipm_storage_register(&test->registry, &test->extent, 1));
+}
+
+static void setup(struct fixture *test) {
+	prepare(test, 11, 3);
+	register_file(test);
 }
 
 static size_t exchange(struct fixture *test, uint16_t kind, const uint8_t *payload, size_t size,
@@ -83,7 +95,8 @@ static size_t exchange(struct fixture *test, uint16_t kind, const uint8_t *paylo
 static void submit_request(struct fixture *test, uint64_t serial, uint8_t authority, bool seal,
 			   uint64_t offset, uint64_t size, ipm_ea01_result_t *result) {
 	const char *name = seal ? "::ea::core::file_seal" : "::ea::core::file_write";
-	uint8_t payload[96] = {0x8a, 0x82, 11, (uint8_t)test->scope.config.scope.generation};
+	uint8_t payload[96] = {0x8a, 0x82, (uint8_t)test->scope.config.scope.id,
+			       (uint8_t)test->scope.config.scope.generation};
 	const size_t width = ipm_write_cbor_uint(payload + 4, serial);
 	size_t at = 4 + width;
 	payload[at++] = 0;
@@ -92,7 +105,8 @@ static void submit_request(struct fixture *test, uint64_t serial, uint8_t author
 	at += strlen(name);
 
 	const uint8_t tail[] = {
-		1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 17, 1, seal ? 0x81 : 0x84, 0x82, 3, 1};
+		1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 17, 1, seal ? 0x81 : 0x84,
+		0x82, (uint8_t)test->storage.file.id, 1};
 	memcpy(payload + at, tail, sizeof(tail));
 	at += sizeof(tail);
 	if (!seal) {
@@ -113,7 +127,7 @@ static void submit_request(struct fixture *test, uint64_t serial, uint8_t author
 	}
 
 	Assert(length == IpmFrameHeaderSize + 11 + width);
-	Assert(!memcmp(body, (uint8_t[]){0x83, 0, 1, 0x86, 0x82, 11, payload[3]}, 7));
+	Assert(!memcmp(body, (uint8_t[]){0x83, 0, 1, 0x86, 0x82, payload[2], payload[3]}, 7));
 	Assert(!memcmp(body + 7, payload + 4, width));
 	const uint8_t *fields = body + 7 + width;
 	*result = (ipm_ea01_result_t){fields[0], fields[1], fields[2]};
@@ -194,6 +208,85 @@ static void lost_writes_survive_repeated_exhaustion(void) {
 	submit_request(&test, UINT64_MAX, 8, false, 512, 512, NULL);
 	submit_request(&test, 1, 8, false, 512, 512, NULL);
 	Assert(test.calls == 1026 && test.storage.version == 1027);
+}
+
+static void registration_is_atomic(void) {
+	struct fixture a, b;
+	prepare(&a, 11, 3);
+	prepare(&b, 13, 5);
+	ipm_storage_extent_t entries[] = {{.storage = &a.storage}, {.storage = &b.storage}};
+	Assert(!ipm_storage_visible(&a.storage, a.storage.file, 1));
+	Assert(submit(&a, 1, 8, false, 512, 512).phase == IpmEa01NotIssued);
+
+	const uint64_t invalid[] = {19, 20, 21, UINT64_MAX - 1};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		b.storage.first_block = invalid[i];
+		Assert(!ipm_storage_register(&a.registry, entries, 2));
+		Assert(!a.registry.count && !a.storage.registry && !b.storage.registry);
+	}
+	b.storage.first_block = 22;
+	b.storage.medium.generation++;
+	Assert(!ipm_storage_register(&a.registry, entries, 2));
+	b.storage.medium.generation--;
+	Assert(ipm_storage_register(&a.registry, entries, 2));
+	Assert(!ipm_storage_register(&a.registry, entries, 2));
+	Assert(!ipm_storage_register(&b.registry, entries, 2));
+
+	a.lost = true;
+	Assert(submit(&a, 2, 8, false, 512, 512).phase == IpmEa01IssuedUnknown);
+	Assert(!ipm_storage_visible(&a.storage, a.storage.file, 1));
+	Assert(ipm_storage_visible(&b.storage, b.storage.file, 1));
+	b.storage.first_block--;
+	Assert(!ipm_storage_visible(&b.storage, b.storage.file, 1));
+	Assert(submit(&b, 1, 9, true, 0, 0).phase == IpmEa01NotIssued);
+	Assert(submit(&b, 2, 8, false, 512, 512).phase == IpmEa01NotIssued);
+	Assert(!b.storage.sealed && !b.calls && a.calls == 1);
+
+	b.storage.first_block++;
+	Assert(submit(&b, 3, 9, true, 0, 0).outcome == IpmEa01OutcomeSuccess);
+	Assert(!complete(&a, 511, false) && a.storage.phase == IpmStorageQuarantined);
+	Assert(b.storage.sealed && ipm_storage_visible(&b.storage, b.storage.file, 1));
+}
+
+static void registration_must_survive_until_publication(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_storage_t *file = &test.storage;
+	file->slot++;
+	Assert(!ipm_storage_visible(file, file->file, 1));
+	file->slot--;
+	test.scope.config.recipient.generation++;
+	Assert(!ipm_storage_visible(file, file->file, 1));
+	test.scope.config.recipient.generation--;
+
+	Assert(submit(&test, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(complete(&test, 512, true));
+	test.registry.count = 0;
+	Assert(!ipm_storage_publish(file));
+	Assert(file->closed && file->phase == IpmStorageQuarantined && file->version == 1);
+	test.registry.count = 1;
+	Assert(!ipm_storage_visible(file, file->file, 1) && !ipm_storage_publish(file));
+}
+
+static void registration_distinguishes_media_and_identities(void) {
+	struct fixture a, b;
+	prepare(&a, 11, 3);
+	prepare(&b, 11, 5);
+	ipm_storage_extent_t entries[] = {{.storage = &a.storage}, {.storage = &b.storage}};
+	b.storage.medium.id++;
+	Assert(!ipm_storage_register(&a.registry, entries, 2));
+
+	prepare(&b, 13, 3);
+	b.storage.medium.id++;
+	Assert(!ipm_storage_register(&a.registry, entries, 2));
+	prepare(&b, 13, 5);
+	b.storage.medium.id++;
+	Assert(ipm_storage_register(&a.registry, entries, 2));
+	Assert(submit(&a, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(submit(&b, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(!ipm_storage_observe(&a.storage, a.storage.adapter, &b.ticket, 512, true));
+	Assert(complete(&b, 512, true) && ipm_storage_publish(&b.storage));
+	Assert(complete(&a, 512, true) && ipm_storage_publish(&a.storage));
 }
 
 static void seal_waits_for_publication(void) {
@@ -290,8 +383,9 @@ static bool replace_input(void *context, ipm_storage_boundary_t boundary,
 static void input_must_stay_bound_until_handoff(void) {
 	for (unsigned serial = 1; serial <= 2; serial++) {
 		struct fixture test;
-		setup(&test);
+		prepare(&test, 11, 3);
 		test.storage.authorize = replace_input;
+		register_file(&test);
 
 		Assert(submit(&test, serial, 8, false, 512, 512).phase == IpmEa01NotIssued);
 		Assert(!test.calls && test.storage.phase == IpmStorageReady);
@@ -526,11 +620,21 @@ static void after_sync(struct transfer *run) {
 	check_extent(run, true);
 }
 
-static void check_transfer(struct transfer *run) {
+static void check_neighbor(struct fixture *neighbor) {
+	ipm_storage_t *file = &neighbor->storage;
+	Assert(file->sealed && ipm_storage_visible(file, file->file, 1));
+	Assert(submit(neighbor, 2, 8, false, 0, 512).phase == IpmEa01NotIssued);
+	Assert(!neighbor->calls);
+}
+
+static void check_transfer(struct transfer *run, struct fixture *left, struct fixture *right) {
 	struct fixture *test = &run->test;
 	char message;
 	Assert(read(run->channel, &message, 1) == 1 && message == '1');
 	check_extent(run, false);
+	/* 書き込み途中の 2 ブロックだけを非公開にし、両隣は独立に封印する。 */
+	Assert(submit(left, 1, 9, true, 0, 0).outcome == IpmEa01OutcomeSuccess);
+	Assert(submit(right, 1, 9, true, 0, 0).outcome == IpmEa01OutcomeSuccess);
 	check_unpublished(test, 2);
 	Assert(!ipm_storage_publish(&test->storage));
 	if (run->stage == ClosedDuringWrite) expect_stop(test, IpmEa01ControlDraining);
@@ -540,6 +644,8 @@ static void check_transfer(struct transfer *run) {
 	int status;
 	Assert(waitpid(run->worker, &status, 0) == run->worker && WIFEXITED(status) && !WEXITSTATUS(status));
 	check_extent(run, run->stage != Partial);
+	check_neighbor(left);
+	check_neighbor(right);
 	check_unpublished(test, 3);
 	Assert(!ipm_storage_publish(&test->storage));
 
@@ -560,9 +666,19 @@ static void seal_during_transfer(enum write_stage stage) {
 	if (!file) return;
 
 	struct transfer run = {.fd = fileno(file), .channel = -1, .stage = stage};
-	setup(&run.test);
+	prepare(&run.test, 11, 3);
 	run.test.storage.context = &run;
 	run.test.storage.handoff = start_transfer;
+	struct fixture left, right;
+	prepare(&left, 13, 5);
+	prepare(&right, 14, 7);
+	left.storage.first_block = 19;
+	right.storage.first_block = 22;
+	left.storage.blocks = right.storage.blocks = 1;
+	ipm_storage_extent_t entries[] = {
+		{.storage = &run.test.storage}, {.storage = &right.storage}, {.storage = &left.storage}};
+	Assert(ipm_storage_register(&run.test.registry, entries, 3));
+
 	memset(run.test.input, 0x37, IpmStorageBlock);
 	memset(run.test.input + IpmStorageBlock, 0x49, IpmStorageBlock);
 
@@ -572,7 +688,7 @@ static void seal_during_transfer(enum write_stage stage) {
 	Assert(fsync(run.fd) == 0);
 	Assert(submit(&run.test, 1, 8, false, 0, 1024).phase == IpmEa01IssuedUnknown);
 	Assert(run.worker > 0);
-	if (run.worker > 0) check_transfer(&run);
+	if (run.worker > 0) check_transfer(&run, &left, &right);
 	if (run.channel >= 0) Assert(close(run.channel) == 0);
 	Assert(fclose(file) == 0);
 }
@@ -598,9 +714,10 @@ static void seal_after_file_sync(void) {
 
 	struct disk disk = {.fd = fileno(file), .written = -1};
 	struct fixture *test = &disk.test;
-	setup(test);
+	prepare(test, 11, 3);
 	test->storage.context = &disk;
 	test->storage.handoff = write_block;
+	register_file(test);
 
 	uint8_t expected[3 * IpmStorageBlock];
 	memset(expected, 0xa5, sizeof(expected));
@@ -636,6 +753,9 @@ int main(void) {
 	RunTest(seal_after_file_sync);
 #endif
 	RunTest(lost_writes_survive_repeated_exhaustion);
+	RunTest(registration_is_atomic);
+	RunTest(registration_distinguishes_media_and_identities);
+	RunTest(registration_must_survive_until_publication);
 	RunTest(seal_waits_for_publication);
 	RunTest(seal_requires_unchanged_registration);
 	RunTest(deadline_before_publication);
