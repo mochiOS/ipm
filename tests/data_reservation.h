@@ -64,6 +64,76 @@ static void reserved_frames(void) {
 	Assert(!disk.pending.serial && disk.issued == 1 && disk.exchange == 4);
 }
 
+static struct {
+	uint8_t page[4096];
+	unsigned calls;
+	bool mismatch;
+} metadata;
+
+static uint64_t measure_metadata(uint64_t number, uint64_t span, uint64_t epoch, uint64_t exchange) {
+	Assert(number == DataMeasureWrite && epoch == 42 && (exchange == 2 || exchange == 3));
+	const unsigned part = metadata.calls++ % 2;
+	Assert((span >> 32) == 256 && (uint32_t)span == (part ? 768 : 0));
+	memset(metadata.page, 0, 32);
+	metadata.page[0] = part && metadata.mismatch ? 9 : (uint8_t)(part + 1);
+	return 0;
+}
+
+static void shared_metadata(void) {
+	struct fixture file;
+	prepare(&file, 11, 3);
+	register_file(&file);
+	ipm_device_table_t table = {0};
+	ipm_data_volume_t disk = {0};
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+	ipm_data_policy_t policy = raw_policy(&file.registry);
+	ipm_data_metadata_t ranges[] = {
+		{63 * 512, 256, {1}}, {64 * 512 + 256, 256, {2}}, {80 * 512, 4096, {3}}};
+	policy.metadata = ranges;
+	policy.metadata_count = 3;
+	policy.page = metadata.page;
+	policy.call = measure_metadata;
+
+	const uint32_t invalid[] = {0, 4097, UINT32_MAX};
+	for (size_t i = 0; i < 3; ++i) {
+		ranges[2].size = invalid[i];
+		Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
+	}
+	ranges[2].size = 4096;
+	ranges[0].offset = 20 * 512;
+	Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
+	ranges[0].offset = 64 * 512 + 1;
+	Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
+	ranges[0].offset = 63 * 512;
+	Assert(ipm_data_open(&disk, &policy, &table, lease, 0));
+
+	/* 末尾しか含まない場合は照合を要求しない。二つ目の不一致でも発行しない。 */
+	uint8_t frame[IpmDataFrameSize] = {
+		2, 1, [4] = 1, [8] = 1, [16] = 1, [24] = 87, [32] = 2, [36] = 2, [40] = 42, [48] = 1};
+	metadata.calls = 0;
+	Assert(!ipm_data_dispatch(&disk, frame, sizeof(frame)) && !metadata.calls);
+	frame[24] = 63;
+	frame[48] = 2;
+	metadata.mismatch = true;
+	Assert(!ipm_data_dispatch(&disk, frame, sizeof(frame)));
+	Assert(metadata.calls == 2 && !disk.issued && !disk.unflushed.groups && !disk.pending.serial);
+	Assert(!ipm_data_issue(&disk, policy.client, (ipm_data_request_t){1, 63, 2, IpmDataWrite}, 0));
+
+	frame[48] = 3;
+	metadata.mismatch = false;
+	Assert(ipm_data_dispatch(&disk, frame, sizeof(frame)));
+	Assert(metadata.calls == 4 && disk.issued == 1 && disk.pending.serial == 1);
+	Assert(ipm_data_unflushed_word(&disk, 0) == (UINT64_C(1) << 63));
+	Assert(ipm_data_unflushed_word(&disk, 1) == 1);
+	Assert(ipm_data_complete(&disk, policy.adapter, disk.pending, true, 0));
+
+	const ipm_data_request_t adjacent = {2, 65, 1, IpmDataWrite};
+	Assert(ipm_data_issue(&disk, policy.client, adjacent, 0));
+	Assert(ipm_data_complete(&disk, policy.adapter, adjacent, true, 0));
+	Assert(ipm_data_issue(&disk, policy.client, (ipm_data_request_t){3, 63, 2, IpmDataRead}, 0));
+	Assert(metadata.calls == 4);
+}
+
 static void reserved_partition_aliases(void) {
 	struct fixture first, last;
 	prepare(&first, 11, 3);

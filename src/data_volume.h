@@ -18,6 +18,12 @@ typedef struct ipm_data_request {
 
 typedef uint64_t (*ipm_data_call_t)(uint64_t, uint64_t, uint64_t, uint64_t);
 
+/* 同じ書き込みに含まれる他の項目は更新できる。範囲は媒体先頭からのバイト位置。 */
+typedef struct ipm_data_metadata {
+	uint32_t offset, size;
+	uint8_t digest[32];
+} ipm_data_metadata_t;
+
 /* IPM が起動時に固定する。先頭位置は専用媒体内の LBA。 */
 typedef struct ipm_data_policy {
 	ipm_resource_ref_t client, adapter, group;
@@ -26,6 +32,9 @@ typedef struct ipm_data_policy {
 	/* 専用媒体の先頭を原点とする共通空間。ファイル表と対で登録する。 */
 	ipm_resource_ref_t space;
 	struct ipm_storage_registry *files;
+	/* IPM が停止まで保持する、開始位置順の変更禁止範囲。 */
+	const ipm_data_metadata_t *metadata;
+	size_t metadata_count;
 	uint8_t *page;
 	ipm_data_call_t call;
 } ipm_data_policy_t;
@@ -67,7 +76,7 @@ bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
 /* 呼出し元の識別子と世代は mBoot が確定する。要求本文からは取得しない。 */
 bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t size);
 enum { DataSubmit = 0x45410120, DataDecide = 0x45410121, DataFileWrite = 0x45410135, DataFileRead = 0x45410137,
-       DataFileRejected = 0x45410138 };
+       DataFileRejected = 0x45410138, DataMeasureWrite = 0x45410139 };
 
 /* 制御ページは最初に入力の写しを置き、以降は専用 VM の報告にだけ使う。 */
 bool ipm_data_transfer_file(struct ipm_storage *file);

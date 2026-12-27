@@ -538,6 +538,7 @@ int main(void) {
 	RunTest(initialize_temporary_file);
 #endif
 	RunTest(reserved_frames);
+	RunTest(shared_metadata);
 	RunTest(reserved_partition_aliases);
 	RunTest(data_registration_and_stop);
 	RunTest(paired_file_transfer);

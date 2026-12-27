@@ -122,6 +122,11 @@ static bool register_data_file(ipm_data_policy_t *policy) {
 		.context = &sample.file,
 		.controls = {&sample.control, 1, ipm_storage_close, ipm_storage_stop_status, &sample.file},
 	};
+#ifdef IPM_TEST_FILE_METADATA
+	static const ipm_data_metadata_t metadata[] = IPM_TEST_FILE_METADATA;
+	policy->metadata = metadata;
+	policy->metadata_count = sizeof(metadata) / sizeof(metadata[0]);
+#endif
 	sample.extent.storage = &sample.file;
 	policy->files = &sample.registry;
 	policy->space = sample.file.backing.space;
