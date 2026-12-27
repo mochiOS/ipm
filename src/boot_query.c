@@ -4,6 +4,7 @@
  */
 
 #include "boot_query.h"
+#include "memory_claim.h"
 #include "wire_write.h"
 
 #include <string.h>
@@ -125,18 +126,35 @@ ipm_policy_result_t ipm_boot_check_operation(const ipm_boot_rules_t *rules,
 	return IpmPolicyPass;
 }
 
+/* 受付と返却の両方で確認する。論理状態の版だけでは登録の訂正を検出できない。 */
+static bool registered_query(const ipm_boot_query_t *query, const ipm_memory_policy_t *policy) {
+	if (!query || query->effect) return false;
+	if (!(query->reads & BootLedgerDependency)) return true;
+	return query->modes == BootSelf && ipm_registered_backings(policy);
+}
+
+bool ipm_boot_system_query_current(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t *request) {
+	if (!policy || !request || request->delegated) return false;
+	return registered_query(ipm_boot_lookup(policy->rules, request), policy);
+}
+
 static ipm_policy_result_t evaluate(const ipm_boot_rules_t *rules, const ipm_certificates_t *state,
-				    const ipm_ea01_submit_t *request, ipm_query_value_t *out) {
+				    const ipm_ea01_submit_t *request, ipm_query_value_t *out,
+				    const ipm_memory_policy_t *policy) {
 	const ipm_boot_query_t *query = ipm_boot_lookup(rules, request);
-	if (!query || query->effect || !state || !state->rule) return IpmPolicyInvalid;
+	if (!state || !state->rule || !registered_query(query, policy)) return IpmPolicyInvalid;
 
 	ipm_boot_value_t args = {0};
 	if (!ipm_boot_arguments(rules, query, request, &args)) return IpmPolicyInvalid;
 
 	/* 認可と全操作制約を毎回同じ状態で検査し、初回だけ本体も同じ燃料で実行する。 */
 	ipm_observation_t view = {.candidate = state, .remaining = InitialFuel, .request = request};
+	if (rules->ledger_required || (query->reads & BootLedgerDependency)) view.resources = policy;
 	ipm_policy_result_t result = ipm_boot_check_request(rules, state, state, &view);
 	if (result != IpmPolicyPass) return result;
+
+	/* 不変条件への台帳の提供だけでは、照会本体に読取りを許可しない。 */
+	if (!(query->reads & BootLedgerDependency)) view.resources = NULL;
 	result = ipm_boot_call(query->authorize, &view, &args, NULL);
 	if (result != IpmPolicyPass) return result;
 
@@ -159,13 +177,14 @@ static ipm_policy_result_t evaluate(const ipm_boot_rules_t *rules, const ipm_cer
 	return IpmPolicyPass;
 }
 
-ipm_ea01_reason_t ipm_boot_query_read(const ipm_boot_rules_t *rules,
-					const ipm_certificates_t *state,
-					const ipm_ea01_submit_t *request, ipm_query_value_t *out) {
-	if (!out) return IpmEa01ReasonInvalid;
-	out->size = 0;
-	out->budget = (ipm_query_budget_t){0};
-	switch (evaluate(rules, state, request, out)) {
+static ipm_ea01_reason_t query_result(const ipm_boot_rules_t *rules, const ipm_certificates_t *state,
+				       const ipm_ea01_submit_t *request, ipm_query_value_t *out,
+				       const ipm_memory_policy_t *policy) {
+	if (out) {
+		out->size = 0;
+		out->budget = (ipm_query_budget_t){0};
+	}
+	switch (evaluate(rules, state, request, out, policy)) {
 	case IpmPolicyPass: return IpmEa01ReasonNone;
 	case IpmPolicyReject: return IpmEa01ReasonDenied;
 	case IpmPolicyLimit: return IpmEa01ReasonEvaluationLimit;
@@ -174,7 +193,21 @@ ipm_ea01_reason_t ipm_boot_query_read(const ipm_boot_rules_t *rules,
 	}
 }
 
+ipm_ea01_reason_t ipm_boot_query_read(const ipm_boot_rules_t *rules,
+					const ipm_certificates_t *state,
+					const ipm_ea01_submit_t *request, ipm_query_value_t *out) {
+	if (!out) return IpmEa01ReasonInvalid;
+	return query_result(rules, state, request, out, NULL);
+}
+
+ipm_ea01_reason_t ipm_boot_system_query(const ipm_memory_policy_t *policy,
+					const ipm_certificates_t *state,
+					const ipm_ea01_submit_t *request, ipm_query_value_t *out) {
+	const ipm_boot_rules_t *rules = policy && request && !request->delegated ? policy->rules : NULL;
+	return query_result(rules, state, request, out, policy);
+}
+
 bool ipm_boot_query_permits(const ipm_boot_rules_t *rules, const ipm_certificates_t *state,
 			    const ipm_ea01_submit_t *request) {
-	return evaluate(rules, state, request, NULL) == IpmPolicyPass;
+	return evaluate(rules, state, request, NULL, NULL) == IpmPolicyPass;
 }

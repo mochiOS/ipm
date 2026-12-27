@@ -4,6 +4,7 @@
  */
 
 #include "../src/boot_query.h"
+#include "memory.h"
 #include "framework/test.h"
 
 #include <string.h>
@@ -251,6 +252,40 @@ static bool active(ipm_observation_t *view, const ipm_fact_t *fact) {
 	return fact->state == 1;
 }
 
+static void verify_ledger_disclosure(ipm_boot_rules_t *rules, ipm_ea01_submit_t request) {
+	ipm_memory_backing_t entry = {{1, 1}, 4096, 4096};
+	ipm_memory_registration_t record = {.initial = {entry}, .initial_count = 1};
+	ipm_memory_policy_t policy = {
+		.rules = rules, .registry = rules->initial, .registration = &record, .backings = &entry, .backing_count = 1};
+	const ipm_certificates_t *state = &policy.registry;
+	ipm_query_value_t out = {0};
+	rules->queries[0].reads = BootLedgerDependency;
+
+	Assert(ipm_boot_query_read(rules, state, &request, &out) == IpmEa01ReasonInvalid);
+	Assert(!ipm_boot_query_permits(rules, state, &request));
+	Assert(ipm_boot_system_query(&policy, state, &request, &out) == IpmEa01ReasonNone);
+	Assert(out.size == 9 && ipm_boot_system_query_current(&policy, &request));
+	Assert(ipm_boot_system_query(&policy, state, &request, NULL) == IpmEa01ReasonNone);
+
+	/* 生成後、送出前に実体だけが変わった場合は、同じ版でも返却できない。 */
+	entry.base++;
+	Assert(!ipm_boot_system_query_current(&policy, &request));
+	Assert(ipm_boot_system_query(&policy, state, &request, NULL) == IpmEa01ReasonInvalid);
+	entry = record.initial[0];
+	record.changed = true;
+	Assert(!ipm_boot_system_query_current(&policy, &request));
+	Assert(ipm_boot_system_query(&policy, state, &request, &out) == IpmEa01ReasonInvalid);
+	Assert(!out.size && !out.budget.bytes && !out.budget.deliveries);
+	record.changed = false;
+	policy.quarantined = true;
+	Assert(ipm_boot_system_query(&policy, state, &request, NULL) == IpmEa01ReasonInvalid);
+	policy.quarantined = false;
+	request.delegated = true;
+	Assert(!ipm_boot_system_query_current(&policy, &request));
+	Assert(ipm_boot_system_query(&policy, state, &request, &out) == IpmEa01ReasonInvalid);
+	rules->queries[0].reads = 0;
+}
+
 static void signed_contract_boundaries(void) {
 	ipm_boot_rules_t rules = {0};
 	ipm_boot_function_t functions[2];
@@ -279,6 +314,7 @@ static void signed_contract_boundaries(void) {
 	ipm_query_value_t out = {0};
 	Assert(ipm_boot_query_read(&rules, &rules.initial, &request, &out) == IpmEa01ReasonNone);
 	Assert(out.size == 9 && memcmp(out.bytes, args + 2, 9) == 0);
+	verify_ledger_disclosure(&rules, request);
 	rules.queries[0].bytes = 8;
 	Assert(ipm_boot_query_read(&rules, &rules.initial, &request, &out) == IpmEa01ReasonEvaluationLimit);
 	Assert(!out.size);

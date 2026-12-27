@@ -93,7 +93,7 @@ static ipm_ea01_reason_t read_system_query(void *context, const ipm_ea01_submit_
 	if (!ipm_boot_snapshot(&queries->store, &snapshot)) return IpmEa01ReasonEvaluationLimit;
 	value->target = query_control(queries)->target;
 	value->version = snapshot.version;
-	return ipm_boot_query_read(policy->rules, &snapshot.current, request, value);
+	return ipm_boot_system_query(policy, &snapshot.current, request, value);
 }
 
 static bool allow_system_query(void *context, const ipm_query_grant_t *grant,
@@ -106,13 +106,16 @@ static bool allow_system_query(void *context, const ipm_query_grant_t *grant,
 		return false;
 
 	const uint64_t version = grant->value.version;
-	if (boundary == IpmQueryAccept) return ipm_boot_query_current(&queries->store, version);
+	if (boundary == IpmQueryAccept) {
+		return ipm_boot_system_query_current(policy, &grant->request) &&
+		       ipm_boot_query_current(&queries->store, version);
+	}
 	if (boundary != IpmQueryDisclose || !ipm_issue_open(&query_control(queries)->boundary)) return false;
 
 	/* 評価中は更新を妨げず、送出直前に評価した版がまだ有効か確かめる。 */
 	ipm_effect_store_t snapshot;
 	if (!ipm_boot_snapshot(&queries->store, &snapshot) || version != snapshot.version) return false;
-	return ipm_boot_query_permits(policy->rules, &snapshot.current, &grant->request) &&
+	return ipm_boot_system_query(policy, &snapshot.current, &grant->request, NULL) == IpmEa01ReasonNone &&
 	       ipm_boot_query_current(&queries->store, version);
 }
 

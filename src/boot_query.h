@@ -196,6 +196,13 @@ ipm_policy_result_t ipm_boot_commit_effect(ipm_effect_store_t *store, ipm_effect
 ipm_policy_result_t ipm_boot_apply(const ipm_boot_rules_t *rules, ipm_effect_store_t *store,
 				    const ipm_ea01_submit_t *request, uint64_t targets);
 
+bool ipm_boot_system_query_current(const struct ipm_memory_policy *policy, const ipm_ea01_submit_t *request);
+
+/* System 専用。出力が NULL なら送出前の再認可だけを行う。 */
+ipm_ea01_reason_t ipm_boot_system_query(const struct ipm_memory_policy *policy,
+					const ipm_certificates_t *state,
+					const ipm_ea01_submit_t *request, ipm_query_value_t *out);
+
 /* 呼出し元が固定した対象と版のもとで、認可済みの応答だけを構築する。 */
 ipm_ea01_reason_t ipm_boot_query_read(const ipm_boot_rules_t *rules,
 					const ipm_certificates_t *state,

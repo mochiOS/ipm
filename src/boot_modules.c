@@ -503,7 +503,7 @@ static bool read_type_index(ipm_cbor_reader_t *reader, const ipm_boot_types_t *t
 }
 
 static bool declared_reads(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types,
-			   uint64_t required, uint32_t *declared) {
+			   uint64_t required, uint64_t *declared) {
 	uint64_t count, previous = 0;
 	if (ipm_cbor_read_array(reader, &count) != IpmCborOk || count >= IpmKindLimit) return false;
 
@@ -513,8 +513,7 @@ static bool declared_reads(ipm_cbor_reader_t *reader, const ipm_boot_types_t *ty
 		    (!types->kind[type] && type != types->memory_resource && type != types->resource_alias)) return false;
 
 		const uint64_t bit = type == types->resource_alias ? BootAliasRead : UINT64_C(1) << types->kind[type];
-		if (declared && (bit & BootLedgerReads)) return false;
-		if (declared) *declared |= (uint32_t)bit;
+		if (declared) *declared |= bit;
 		required &= ~bit;
 		previous = type;
 	}
@@ -576,9 +575,16 @@ static bool query_entry(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types
 	    ipm_cbor_read_uint(reader, &action) != IpmCborOk || action >= count) return false;
 
 	const ipm_boot_function_t *check = &functions[auth], *read = &functions[action];
-	entry->reads = 0;
+	uint64_t declared = 0;
 	if (!query_signature(check, request) || check->result != PolicyResult ||
-	    check->writes || ((check->reads | read->reads) & BootLedgerReads) || !declared_reads(reader, types, check->reads | read->reads, &entry->reads)) return false;
+	    check->writes || !declared_reads(reader, types, check->reads | read->reads, &declared)) return false;
+
+	/* 台帳本体と別名は個別に宣言させ、本人用の照会だけで参照する。 */
+	entry->reads = (uint32_t)declared;
+	if (declared & BootLedgerReads) {
+		if (!kind || modes != BootSelf) return false;
+		entry->reads |= BootLedgerDependency;
+	}
 	entry->writes = 0;
 	entry->modes = (uint8_t)modes;
 	entry->effect = kind == 0;
@@ -688,6 +694,10 @@ static bool bind_constraint(struct registry *registry, const ipm_boot_types_t *t
 	if (kind != 1 || query == registry->queries) return false;
 	ipm_boot_query_t *entry = &registry->program->queries[query];
 	if (!query_signature(function, entry->request)) return false;
+	if (function->reads & BootLedgerReads) {
+		if (entry->effect || entry->modes != BootSelf) return false;
+		entry->reads |= BootLedgerDependency;
+	}
 	*slot = (uint8_t)query;
 	entry->constraint_count++;
 	return true;
@@ -718,8 +728,7 @@ static bool constraint_table(ipm_boot_module_t *module, struct registry *registr
 		    ipm_cbor_read_text(reader, &target) != IpmCborOk ||
 		    ipm_cbor_read_uint(reader, &index) != IpmCborOk || index >= count) return false;
 
-		if ((kind && (functions[index].reads & BootLedgerReads)) ||
-		    !bind_constraint(registry, types, &functions[index], kind, target, &targets[i]) ||
+		if (!bind_constraint(registry, types, &functions[index], kind, target, &targets[i]) ||
 		    !declared_reads(reader, types, functions[index].reads, NULL)) return false;
 
 		previous = name;
