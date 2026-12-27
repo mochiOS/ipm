@@ -1550,7 +1550,11 @@ VM 試験ではリセットの所要時間を制御していない。
 - `make isolated-nvme-test` と `make isolated-nvme-pair-test` は正常な隔離確認、
   `make isolated-nvme-timeout-test` と `make isolated-nvme-pair-failure-test` は
   利用期限切れとドライバー異常終了時の遮断・隔離確認を検査する。
-  明示解放の呼び出しだけを独立させた VM 試験は未実施。
+- `make isolated-nvme-release-test` は Linux が試験用ディスクの先頭を読み、
+  ファイルを閉じてから、割り当てられた機器の番号で DeviceRelease を発行する。
+  mBoot の回収、明示解放による DMA 解除の報告、IPM の隔離確認を順に検査する。
+  Ready 経由の返却は合格に含めない。媒体のハッシュ、読み取りと割り込み変換も検査する。
+  これは単一の仮想 NVMe での試験であり、実機や複数台の明示解放は未検証。
 
 mBoot のホスト試験では、最後の機器の返却前後、検査要求と応答の前後、短い署名期限、
 TSC 周回時の起床時刻を検査する。通常の KVM 期限試験では全 VM の同時待機を強制しない。
