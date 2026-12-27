@@ -133,6 +133,73 @@ static void finish_data_write(ipm_data_volume_t *disk, struct fixture *file, int
 	Assert(!disk->writer && !disk->unflushed.groups && disk->flushed_write == write.serial);
 }
 
+static uint8_t control_page[4096];
+static unsigned transfer_step, transfer_fault;
+
+static uint64_t transfer_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
+	const unsigned step = transfer_step++;
+	if (!step) {
+		Assert(number == DataFileWrite && a == 1 && b == ((UINT64_C(1) << 32) | 21) && !c);
+		Assert(control_page[0] == 7 && control_page[511] == 0);
+		if (transfer_fault == 1) return 0;
+	} else {
+		Assert(number == DataDecide && b == 42 && step <= 2);
+		if (step == 2) {
+			Assert(a == (transfer_fault == 0) && c == (transfer_fault == 4 ? 1 : 2));
+			return 0;
+		}
+		Assert(a == 1 && c == 1);
+		if (transfer_fault == 2) return 0;
+	}
+
+	uint8_t frame[IpmDataFrameSize] = {
+		2, 2, 1, [4] = 2, [8] = 1, [16] = 1, [24] = 21, [32] = 1, [36] = 2, [40] = 42, [48] = 1,
+	};
+	if (step) {
+		frame[16] = transfer_fault == 3 ? 1 : 2;
+		frame[48] = transfer_fault == 4 ? 1 : 2;
+		frame[24] = frame[32] = 0;
+		frame[36] = IpmDataFlush;
+		if (transfer_fault == 5) frame[2] = 0;
+	}
+	memcpy(control_page, frame, sizeof(frame));
+	return DataSubmit;
+}
+
+static bool transfer_snapshot(void *context, const ipm_storage_ticket_t *ticket,
+			      const uint8_t *bytes, size_t size) {
+	struct fixture *file = context;
+	Assert(handoff(context, ticket, bytes, size));
+	file->input[0] = 9;
+	return ipm_data_transfer_file(&file->storage, control_page, transfer_call);
+}
+
+static void paired_file_transfer(void) {
+	for (transfer_fault = 0; transfer_fault < 6; ++transfer_fault) {
+		struct fixture file;
+		prepare(&file, 11, 3);
+		file.storage.handoff = transfer_snapshot;
+		register_file(&file);
+		ipm_device_table_t table = {0};
+		ipm_data_volume_t disk = {0};
+		const ipm_data_policy_t policy = raw_policy(&file.registry);
+		const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+		Assert(ipm_data_open(&disk, &policy, lease, 0));
+		transfer_step = 0;
+		const ipm_ea01_result_t result = submit(&file, 1, 8, false, 512, 512);
+		Assert(transfer_step == (transfer_fault == 1 ? 1 : transfer_fault == 2 ? 2 : 3));
+		Assert(!memcmp(control_page, (uint8_t[4096]){0}, sizeof(control_page)));
+		if (!transfer_fault) {
+			Assert(result.phase == IpmEa01InProgress && !disk.stopped);
+			Assert(complete(&file, 512, true) && ipm_storage_publish(&file.storage));
+			continue;
+		}
+		Assert(result.phase == IpmEa01IssuedUnknown && disk.stopped && disk.pending.serial);
+		Assert(!complete(&file, 512, true) && !ipm_storage_publish(&file.storage));
+		Assert(file.storage.version == 1 && file.calls == 1);
+	}
+}
+
 static void final_file_reports(void) {
 	struct fixture file;
 	prepare(&file, 11, 3);

@@ -298,6 +298,47 @@ static bool dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t siz
 	return complete(volume, sender, request, frame[2] == 1, 0);
 }
 
+/* 通常要求と同じ検査を通す。書き込みと同期の間は受付枠を解放しない。 */
+static bool transfer_file(ipm_data_volume_t *volume, ipm_storage_t *file, uint8_t *page,
+			  ipm_data_call_t call) {
+	const ipm_data_request_t write = volume->pending;
+	if (file->phase != IpmStorageWriting || !ipm_storage_registered(file) ||
+	    !ipm_storage_current(file, &file->ticket) || !active(volume, volume->last_time) ||
+	    write.operation != IpmDataWrite || write.serial != file->data_serial ||
+	    write.lba != file->ticket.first_block || write.sectors != file->ticket.blocks ||
+	    !write.sectors || write.sectors > IpmStorageLimit / IpmStorageBlock)
+		return false;
+
+	const size_t bytes = (size_t)write.sectors * IpmStorageBlock;
+	memcpy(page, file->snapshot, bytes);
+	const uint64_t extent = (uint64_t)write.sectors << 32 | write.lba;
+	uint64_t result = call(DataFileWrite, write.serial, extent, volume->exchange);
+	for (unsigned report = 0; report < 2; ++report) {
+		if (result != DataSubmit) return false;
+		const bool allowed = page[1] == 2 && dispatch(volume, page, IpmDataFrameSize);
+		result = call(DataDecide, allowed, volume->policy.boot_epoch, volume->exchange);
+		if (!allowed) return false;
+	}
+	return !result && !volume->writer && !volume->pending.serial &&
+	       volume->flushed_write == write.serial && active(volume, volume->last_time);
+}
+
+bool ipm_data_transfer_file(ipm_storage_t *file, uint8_t page[4096], ipm_data_call_t call) {
+	if (!file || !file->registry || !page || !call) return false;
+	ipm_data_volume_t *volume = file->registry->volume;
+	if (!enter(volume)) return false;
+	if (volume->writer != file) {
+		leave(volume);
+		return false;
+	}
+
+	const bool accepted = transfer_file(volume, file, page, call);
+	memset(page, 0, IpmStorageLimit);
+	if (!accepted) ipm_data_stop(volume);
+	leave(volume);
+	return accepted;
+}
+
 bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t size) {
 	if (!enter(volume)) return false;
 	const bool accepted = dispatch(volume, frame, size);

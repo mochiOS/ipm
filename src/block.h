@@ -168,7 +168,9 @@ static uint64_t decide_code(uint64_t epoch) {
 	return call3(CodeDecide, valid ? 1 : 0, 0, epoch);
 }
 
-enum { DataSubmit = 0x45410120, DataDecide = 0x45410121 };
+static inline bool transfer_data_file(struct ipm_storage *file) {
+	return ipm_data_transfer_file(file, page, call3);
+}
 enum { ExecSubmit = 0x45410119, ExecRead = 0x4541011a, ExecDecide = 0x4541011b };
 
 static uint64_t read_exec_batch(void *context, uint64_t cursor, uint64_t epoch, uint64_t serial) {

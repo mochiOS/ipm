@@ -455,6 +455,7 @@ int main(void) {
 	RunTest(reserved_frames);
 	RunTest(reserved_partition_aliases);
 	RunTest(data_registration_and_stop);
+	RunTest(paired_file_transfer);
 	RunTest(final_file_reports);
 	RunTest(failed_file_sync);
 	RunTest(reservation_needs_owner_and_exclusivity);
