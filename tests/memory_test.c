@@ -405,6 +405,15 @@ static void maximum_dependencies_preserve_the_stop_path(void) {
 	test.policy.count = sizeof(objects) / sizeof(objects[0]);
 
 	Assert(ipm_memory_certify(&test.policy));
+	/* 全祖先の期限判定は、射影の容量不足や残回数の消費よりも前に行う。 */
+	const ipm_eap1_deadline_t deadline = {.clock_epoch = 1, .expires_at = 100};
+	for (size_t i = 4; i < test.policy.count; i++) {
+		objects[i].value.capability.deadline = &deadline;
+		Assert(ipm_memory_issue(&test.policy, &submit).reason == IpmEa01ReasonUnsupported);
+		Assert(!test.policy.limit_count && !test.policy.plan_size && !test.issued);
+		objects[i].value.capability.deadline = NULL;
+	}
+
 	Assert(ipm_memory_issue(&test.policy, &submit).reason == IpmEa01ReasonResourceLimit);
 	Assert(!test.issued && !test.policy.plan_size);
 	for (size_t i = 4; i < test.policy.count; i++)
@@ -484,6 +493,42 @@ static void ancestor_cutoff_precedes_reissue(void) {
 	Assert(parent->version == 4);
 	Assert(ipm_memory_issue(&test.policy, &sibling).phase == IpmEa01Completed);
 	Assert(test.issued == 1 && test.closes == 2);
+}
+
+static void pending_cutoff_cannot_be_cleared_by_reloading_the_grant(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_object_t *parent = &test.objects[4];
+	test.policy.fallback = parent->ref;
+
+	/* 読み取りは制限後も残る。終了の確認前に、変更のない権限を読み直しても使えない。 */
+	const ipm_memory_object_t before = *parent;
+	Assert(!ipm_memory_restrict(&test.policy, parent->ref, UINT64_MAX));
+	Assert(parent->value.capability.closing && parent->version == before.version);
+	*parent = before;
+	denied(&test);
+	Assert(test.policy.quarantined && !test.policy.registry.rule);
+	Assert(test.closes == 2 && test.policy.gate_closed);
+	Assert(!test.policy.plan_size);
+}
+
+static void pending_cutoff_survives_reordering_before_recovery(void) {
+	struct fixture test;
+	setup(&test);
+	test.policy.fallback = test.objects[4].ref;
+	test.objects[4].value.capability.remaining = 2;
+	test.expected_remaining = 1;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+
+	const ipm_memory_object_t parent = test.objects[4];
+	Assert(!ipm_memory_restrict(&test.policy, parent.ref, UINT64_MAX));
+	test.objects[4] = test.objects[5];
+	test.objects[5] = parent;
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(test.policy.quarantined && test.policy.gate_closed && test.closes == 2);
+	Assert(test.objects[5].value.capability.remaining == 1);
+	Assert(test.issued == 1 && test.policy.plan_size);
 }
 
 static void exhausted_version_still_allows_cutoff(void) {
@@ -736,7 +781,8 @@ static bool check_budget_rule(ipm_boot_rules_t *rules, struct fixture *test, uin
 	rules->initial = test->policy.registry;
 	rules->count = 1;
 	rules->rules[0] = function.entry;
-	rules->reads[0] = function.reads;
+	if (function.reads != (UINT64_C(1) << IpmCapability)) return false;
+	rules->reads[0] = (uint32_t)function.reads;
 	test->policy.rules = rules;
 	return ipm_boot_evaluate(function.entry, 1000, &rules->initial) == IpmPolicyPass;
 }
@@ -1161,6 +1207,35 @@ static void cannot_drop_a_registered_deadline(void) {
 	Assert(!test.policy.registry.rule);
 }
 
+static void preserves_registered_time_restrictions(void) {
+	struct fixture test;
+	ipm_memory_object_t original[7];
+	for (size_t i = 4; i <= 5; i++) {
+		setup(&test);
+		test.objects[i].value.capability.time_restricted = true;
+		memcpy(original, test.objects, sizeof(original));
+		test.policy.registered = original;
+		test.policy.registered_count = 7;
+		test.policy.fallback = original[4].ref;
+		Assert(ipm_memory_issue(&test.policy, &request).reason == IpmEa01ReasonUnsupported);
+		Assert(!test.policy.plan_size && !test.issued && !test.closes);
+
+		/* 登録順が変わっても、権限の版を進めても、元の時間制限は外せない。 */
+		if (i == 5) {
+			original[5] = test.objects[6];
+			original[6] = test.objects[5];
+			Assert(ipm_memory_certify(&test.policy));
+		}
+		test.objects[i].version++;
+		test.objects[i].value.capability.time_restricted = false;
+		denied(&test);
+		Assert(test.policy.quarantined && !test.policy.registry.rule && !test.policy.plan_size);
+		Assert(test.closes == 1 && !test.policy.gate_closed);
+		Assert(!ipm_memory_certify(&test.policy));
+		Assert(test.closes == 2 && test.policy.gate_closed);
+	}
+}
+
 static void shortening_survives_lost_close_and_wider_retry(void) {
 	struct fixture test;
 	setup(&test);
@@ -1371,6 +1446,7 @@ int main(void) {
 	RunTest(shortening_respects_registered_clock_and_version);
 	RunTest(refuses_timed_cpu_before_reserving);
 	RunTest(cannot_drop_a_registered_deadline);
+	RunTest(preserves_registered_time_restrictions);
 	RunTest(recovery_does_not_reuse_initial_proofs);
 	RunTest(recovery_evaluates_all_rules_before_spending);
 	RunTest(recovery_rejects_a_replaced_parent);
@@ -1407,6 +1483,8 @@ int main(void) {
 	RunTest(publication_size_matches_encoding);
 	RunTest(recovery_projection_requires_stop_evidence);
 	RunTest(ancestor_cutoff_precedes_reissue);
+	RunTest(pending_cutoff_cannot_be_cleared_by_reloading_the_grant);
+	RunTest(pending_cutoff_survives_reordering_before_recovery);
 	RunTest(exhausted_version_still_allows_cutoff);
 	RunTest(cutoff_survives_lost_reply_and_retirement);
 	RunTest(registry_tracks_live_relations);

@@ -37,6 +37,7 @@ static bool matches_contract(const ipm_memory_object_t *object, const ipm_memory
 		       same_ref(cap->parent, grant->parent) && same_range(cap->range, grant->range) &&
 		       cap->rights == grant->rights && cap->limited == grant->limited &&
 		       cap->deadline == grant->deadline &&
+		       (!grant->time_restricted || cap->time_restricted) &&
 		       (!grant->limited || cap->remaining <= grant->remaining) &&
 		       !(cap->mask & ~grant->mask) &&
 		       (!grant->narrowed || (cap->narrowed && cap->start >= grant->start &&
@@ -148,6 +149,7 @@ static bool preserves_limits(const ipm_memory_policy_t *policy) {
 
 		const ipm_memory_capability_t *cap = &object->value.capability;
 		if (cap->mask & ~limit->mask) return false;
+		if (limit->closing && !cap->closing) return false;
 		if (limit->window.clock_epoch && !cap->time_restricted) return false;
 		if (limit->limited && (!cap->limited || cap->remaining > limit->remaining)) return false;
 		if (limit->narrowed && (!cap->narrowed || cap->start < limit->start ||

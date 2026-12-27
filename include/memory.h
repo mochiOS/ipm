@@ -170,6 +170,8 @@ typedef struct ipm_memory_limit {
 	uint64_t start, end;
 	size_t index;
 	bool limited, narrowed;
+	/* 権限の版が変わらない遮断でも、応答が届くまで再発行を禁止する。 */
+	bool closing;
 	ipm_eap1_deadline_t window;
 } ipm_memory_limit_t;
 

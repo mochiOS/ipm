@@ -415,13 +415,17 @@ static void restrict_grant(ipm_memory_object_t *object, uint64_t mask,
 	cap->end = end;
 }
 
-static bool close_grant(ipm_memory_policy_t *policy, ipm_memory_object_t *object) {
+static bool close_grant(ipm_memory_policy_t *policy, ipm_memory_object_t *object,
+			ipm_memory_limit_t *limit) {
 	ipm_memory_capability_t *cap = &object->value.capability;
 	ipm_invalidate(&policy->registry);
 	/* 停止応答を待つ間も発行済みの行を残し、旧許可表の再出力を止める。 */
 	if (policy->batch) policy->batch->closed = true;
 	cap->closing = true;
+	if (limit) limit->closing = true;
 	if (!policy->close(policy->context, object->ref)) return false;
+
+	if (limit) limit->closing = false;
 	cap->closing = false;
 	return true;
 }
@@ -438,8 +442,7 @@ static bool cutoff(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uint64_t 
 	/* 応答を失っても縮小前の条件で発行できないよう、先に制限を確定する。 */
 	restrict_grant(object, mask, range ? range->start : 0,
 		       range ? range->start + range->length : UINT64_MAX);
-	remember_limit(policy, object);
-	return close_grant(policy, object);
+	return close_grant(policy, object, remember_limit(policy, object));
 }
 
 bool ipm_memory_restrict(ipm_memory_policy_t *policy, ipm_ea01_ref_t target, uint64_t keep) {
@@ -469,7 +472,7 @@ bool ipm_memory_shorten(ipm_memory_policy_t *policy, ipm_ea01_ref_t target,
 		if (keep.not_before < old->not_before) keep.not_before = old->not_before;
 		if (keep.expires_at > old->expires_at) keep.expires_at = old->expires_at;
 		if (keep.not_before == old->not_before && keep.expires_at == old->expires_at)
-			return close_grant(policy, object);
+			return close_grant(policy, object, limit);
 	}
 
 	if (keep.not_before >= keep.expires_at || object->version == UINT64_MAX ||
@@ -478,7 +481,7 @@ bool ipm_memory_shorten(ipm_memory_policy_t *policy, ipm_ea01_ref_t target,
 	limit->window = keep;
 	limit->version = ++object->version;
 	cap->time_restricted = true;
-	return close_grant(policy, object);
+	return close_grant(policy, object, limit);
 }
 
 bool ipm_memory_revoke(void *context, ipm_ea01_ref_t target) {
