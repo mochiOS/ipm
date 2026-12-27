@@ -5,6 +5,7 @@
 
 #define _GNU_SOURCE
 #include "../src/boot_query.h"
+#include "../src/ea01_ref.h"
 #include "../src/frame_access.h"
 #include "framework/test.h"
 
@@ -20,7 +21,9 @@ struct competition {
 	ipm_effect_store_t store;
 	ipm_policy_result_t prepared, committed;
 	ipm_frame_table_t frames;
-	bool reserved, lifetime;
+	ipm_frame_ticket_t write;
+	ipm_frame_stop_t previous;
+	bool reserved, released, lifetime;
 	int cpu;
 };
 
@@ -40,18 +43,21 @@ static ipm_policy_result_t prepare(struct competition *run, ipm_effect_candidate
 }
 
 /* 末尾の1バイトだけが別名からの書込みと重なる。 */
-static uint8_t ram[4096] __attribute__((aligned(4096)));
+static uint8_t ram[3 * 4096] __attribute__((aligned(4096)));
 static const ipm_memory_backing_t resources[] = {
 	{{17, 1}, (uintptr_t)ram, sizeof(ram)}, {{18, 1}, (uintptr_t)(ram + 4095), 3}};
 static const ipm_memory_object_t window = {
 	{2, 1}, 1, IpmMemoryRegion, IpmActive, {.region = {{{17, 1}, 0, 4096}, {1, 1}, true}}};
 
-static bool reserve_write(struct competition *run, unsigned i) {
+static bool reserve_writer(ipm_frame_table_t *frames, unsigned i, uint64_t epoch, ipm_frame_ticket_t *ticket) {
 	const ipm_memory_policy_t policy = {.backings = resources, .backing_count = 2};
 	const ipm_frame_plan_t write = {
-		{4, 1}, 1, i & 2 ? IpmDmaWrite : IpmMediatedWrite, {{18, 1}, i % 2, 2}};
-	ipm_frame_ticket_t ticket;
-	return ipm_frame_reserve(&run->frames, &policy, &write, 1, &ticket);
+		{4, 1}, epoch, i & 2 ? IpmDmaWrite : IpmMediatedWrite, {{18, 1}, i % 2, 2}};
+	return ipm_frame_reserve(frames, &policy, &write, 1, ticket);
+}
+
+static bool reserve_alias(ipm_frame_table_t *frames, unsigned i, ipm_frame_ticket_t *ticket) {
+	return reserve_writer(frames, i, 1, ticket);
 }
 
 static ipm_policy_result_t prepare_lifetime(struct competition *run, ipm_effect_candidate_t *candidate,
@@ -114,9 +120,14 @@ static void *compete(void *argument) {
 		ipm_boot_close_effect(&run->store);
 		pthread_barrier_wait(&run->barrier);
 	}
+	for (unsigned i = 0; i < 2 * Trials; i++) {
+		pthread_barrier_wait(&run->barrier);
+		run->reserved = reserve_alias(&run->frames, i % Trials, &run->write);
+		pthread_barrier_wait(&run->barrier);
+	}
 	for (unsigned i = 0; i < Trials; i++) {
 		pthread_barrier_wait(&run->barrier);
-		run->reserved = reserve_write(run, i);
+		run->released = ipm_frame_release(&run->frames, &run->previous);
 		pthread_barrier_wait(&run->barrier);
 	}
 	return NULL;
@@ -315,16 +326,118 @@ static void race_frames(struct competition *run) {
 		ipm_memory_policy_t policy = {.backings = resources, .backing_count = 2};
 		run->frames = (ipm_frame_table_t){0};
 		pthread_barrier_wait(&run->barrier);
-		bool bound = ipm_frame_bind(&run->frames, &policy, &window, ram, sizeof(ram));
+		bool bound = ipm_frame_bind(&run->frames, &policy, &window, ram, 4096);
 		pthread_barrier_wait(&run->barrier);
 		Assert(bound || run->reserved);
 
 		/* 短い競合で確定できなかった側だけを最新の表で再試行する。 */
-		if (!bound) bound = ipm_frame_bind(&run->frames, &policy, &window, ram, sizeof(ram));
-		if (!run->reserved) run->reserved = reserve_write(run, i);
+		if (!bound) bound = ipm_frame_bind(&run->frames, &policy, &window, ram, 4096);
+		if (!run->reserved) run->reserved = reserve_alias(&run->frames, i, &run->write);
 		Assert((bound && run->reserved) == (i % 2 != 0));
 		Assert(run->frames.sequence == 1 + i % 2);
 	}
+}
+
+/* 2件目だけが別名の書込みと競合し得る。先頭だけの予約は認めない。 */
+static bool reserve_code(ipm_frame_table_t *frames, ipm_frame_ticket_t tickets[2]) {
+	const ipm_memory_policy_t policy = {.backings = resources, .backing_count = 2};
+	const ipm_frame_plan_t code[] = {
+		{{3, 1}, 2, IpmCpuExecute, {{17, 1}, 8192, 4096}},
+		{{3, 1}, 2, IpmCpuExecute, {{17, 1}, 0, 4096}}};
+
+	return ipm_frame_reserve(frames, &policy, code, 2, tickets);
+}
+
+static void compare_ticket(ipm_frame_ticket_t actual, ipm_frame_ticket_t expected) {
+	Assert(actual.sequence == expected.sequence);
+	Assert(actual.epoch == expected.epoch);
+	Assert(same_ref(actual.domain, expected.domain));
+}
+
+static void compare_frames(const ipm_frame_table_t *frames, const ipm_frame_table_t *serial) {
+	Assert(frames->sequence == serial->sequence);
+	for (size_t i = 0; i < IpmFrameSlots; i++) {
+		const ipm_frame_slot_t *a = &frames->slots[i], *b = &serial->slots[i];
+		compare_ticket(a->ticket, b->ticket);
+		Assert(a->first == b->first && a->last == b->last);
+		Assert(a->mode == b->mode && a->closing == b->closing);
+	}
+}
+
+/* 発行番号から確定順を復元し、呼出側の受領票と台帳の両方を照合する。 */
+static void replay_batch(const struct competition *run, unsigned i, const ipm_frame_ticket_t code[2]) {
+	ipm_frame_table_t serial = {0};
+	ipm_frame_ticket_t write = {0}, pages[2] = {0};
+	const bool write_first = run->write.sequence == 1;
+
+	if (write_first) Assert(reserve_alias(&serial, i, &write));
+	Assert(reserve_code(&serial, pages) == (i % 2 != 0 || !write_first));
+	if (!write_first) Assert(reserve_alias(&serial, i, &write) == (i % 2 != 0));
+
+	compare_ticket(run->write, write);
+	compare_ticket(code[0], pages[0]);
+	compare_ticket(code[1], pages[1]);
+	compare_frames(&run->frames, &serial);
+}
+
+static void race_batches(struct competition *run) {
+	for (unsigned i = 0; i < Trials; i++) {
+		ipm_frame_ticket_t code[2] = {0};
+		run->frames = (ipm_frame_table_t){0};
+		run->write = (ipm_frame_ticket_t){0};
+		pthread_barrier_wait(&run->barrier);
+		bool executable = reserve_code(&run->frames, code);
+		pthread_barrier_wait(&run->barrier);
+		Assert(executable || run->reserved);
+
+		if (!executable) executable = reserve_code(&run->frames, code);
+		if (!run->reserved) run->reserved = reserve_alias(&run->frames, i, &run->write);
+		Assert((executable && run->reserved) == (i % 2 != 0));
+		Assert(run->reserved == (run->write.sequence != 0));
+		Assert(executable == (code[0].sequence != 0 && code[1].sequence != 0));
+		replay_batch(run, i, code);
+	}
+}
+
+/* 同じ枠で次の世代も停止中にし、旧通知と実行予約を同時に届ける。 */
+static void race_old_stop(struct competition *run) {
+	const uint64_t first = (uintptr_t)ram >> 12;
+	for (unsigned i = 0; i < Trials; i++) {
+		ipm_frame_ticket_t code[2] = {0}, writer = {0};
+		run->frames = (ipm_frame_table_t){0};
+		Assert(reserve_alias(&run->frames, i, &writer));
+		run->previous = (ipm_frame_stop_t){
+			writer, i & 2 ? IpmDmaWrite : IpmMediatedWrite, first + i % 2, first + 1, true, true, true};
+		Assert(ipm_frame_close(&run->frames, writer));
+		Assert(ipm_frame_release(&run->frames, &run->previous));
+		Assert(reserve_writer(&run->frames, i, 2, &writer));
+		Assert(ipm_frame_close(&run->frames, writer));
+
+		pthread_barrier_wait(&run->barrier);
+		bool executable = reserve_code(&run->frames, code);
+		pthread_barrier_wait(&run->barrier);
+		Assert(!run->released);
+		Assert(!ipm_frame_release(&run->frames, &run->previous));
+		if (!executable) executable = reserve_code(&run->frames, code);
+		Assert(executable == (i % 2 != 0));
+		Assert(run->frames.sequence == 2 + 2 * (i % 2));
+
+		ipm_frame_stop_t current = run->previous;
+		current.ticket = writer;
+		Assert(ipm_frame_release(&run->frames, &current));
+		if (!executable) Assert(reserve_code(&run->frames, code));
+		Assert(code[0].sequence == 3 && code[1].sequence == 4);
+	}
+}
+
+static void race_resources(struct competition *run, const ipm_certificates_t *initial) {
+	race_independent(run, initial);
+	race_query(run, initial);
+	race_close(run, initial);
+	race_last_version(run, initial);
+	race_frames(run);
+	race_batches(run);
+	race_old_stop(run);
 }
 
 void check_parallel_effects(const ipm_boot_rules_t *rules, const ipm_certificates_t *initial, bool lifetime) {
@@ -350,19 +463,13 @@ void check_parallel_effects(const ipm_boot_rules_t *rules, const ipm_certificate
 	Assert(!started);
 	if (!started) {
 		run_trials(&run, initial);
-		if (!lifetime) {
-			race_independent(&run, initial);
-			race_query(&run, initial);
-			race_close(&run, initial);
-			race_last_version(&run, initial);
-			race_frames(&run);
-		}
+		if (!lifetime) race_resources(&run, initial);
 		Assert(!pthread_join(worker, NULL));
 		Assert(CPU_COUNT(&original) == 1 || sched_getcpu() != run.cpu);
 		if (lifetime) printf("Retirement races: %u trials, CPUs %d and %d\n", Trials, sched_getcpu(), run.cpu);
 		else printf("Effect commits: %u updates, %u independent pairs, %u query races, "
-			    "%u stops, %u final versions, %u frame races, CPUs %d and %d\n",
-			    Trials, Trials, Trials, ClosingTrials, ClosingTrials, Trials, sched_getcpu(), run.cpu);
+			    "%u stops, %u final versions, %u frame races, %u batch races, %u stale stops, CPUs %d and %d\n",
+			    Trials, Trials, Trials, ClosingTrials, ClosingTrials, Trials, Trials, Trials, sched_getcpu(), run.cpu);
 	}
 	Assert(!sched_setaffinity(0, sizeof(original), &original));
 	Assert(!pthread_barrier_destroy(&run.barrier));
