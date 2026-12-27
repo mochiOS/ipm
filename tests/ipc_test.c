@@ -53,6 +53,7 @@ static bool check(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority
 	if (right == IpmIpcReceive) return holder.id == 2 && authority.id == 9 && object.id == 3;
 	if (holder.id != 1 || authority.id != 8) return false;
 	if (right == IpmIpcLink) return object.id == 17 || object.id == 18;
+	if (right == IpmIpcWrite) return object.id == 4 && !offset && length == sizeof(test->input);
 	if (right == IpmIpcRead) return object.id == 4 && offset == 1 && length == 3;
 	return object.id == 3 && (right == IpmIpcSend || right == IpmIpcUnlink);
 }
@@ -60,7 +61,9 @@ static bool check(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority
 static void deliver(void *context, const ipm_ipc_message_t *message, const uint8_t *data) {
 	struct fixture *test = context;
 	Assert(message->length == 3 && message->source.id == 17 && message->target.id == 18);
-	Assert(message->serial && message->version == 2 && data != test->input + 1);
+	Assert(message->serial && data != test->input + 1);
+	Assert((message->version == 1 && !memcmp(data, "abc", 3)) ||
+	       (message->version == 2 && !memcmp(data, "xyz", 3)));
 	memcpy(test->output, data, 3);
 	test->copies++;
 }
@@ -91,9 +94,10 @@ static ipm_ipc_receipt_t poll_transfer(void *context, bool cancel, ipm_ipc_trans
 }
 
 static void configure(struct fixture *test, uint64_t messages, uint64_t bytes, bool async, ipm_time_limit_t *limit) {
-	*test = (struct fixture){.input = "_abc_"};
+	*test = (struct fixture){0};
 	const ipm_ipc_policy_t policy = {
 		.channel = {3, 1}, .buffer = {4, 1}, .max_length = 4, .messages = messages, .bytes = bytes,
+		.storage = test->input, .capacity = sizeof(test->input),
 		.check = check, .deliver = async ? NULL : deliver, .context = test,
 		.limit = limit, .timed_handoff = limit ? handoff : NULL,
 		.handoff = async && !limit ? handoff : NULL, .poll = async ? poll_transfer : NULL};
@@ -107,8 +111,6 @@ static void configure(struct fixture *test, uint64_t messages, uint64_t bytes, b
 	}
 	Assert(ipm_ipc_bind(&test->ipc, &policy, &source, &target));
 	Assert(!ipm_ipc_bind(&test->ipc, &policy, &source, &target));
-	test->ipc.input = (ipm_cbor_span_t){test->input, sizeof(test->input)};
-	test->ipc.version = 2;
 }
 
 static void setup(struct fixture *test, uint64_t messages, uint64_t bytes) {
@@ -140,8 +142,17 @@ static const uint8_t endpoints[] = {0x82, 0x82, 17, 7, 0x82, 18, 7};
 static const uint8_t range[] = {0x84, 0x82, 3, 7, 0x82, 4, 7, 1, 3};
 static const uint8_t channel[] = {0x81, 0x82, 3, 7};
 
+static const ipm_ea01_source_t publisher = {{1, 1}, {17, 1}};
+
+static ipm_ipc_update_t update(const char *bytes, uint64_t previous) {
+	return (ipm_ipc_update_t){
+		.buffer = {4, 1}, .authority = {8, 1}, .epoch = 7, .previous = previous,
+		.bytes = {(const uint8_t *)bytes, 5}};
+}
+
 static bool connect_channel(struct fixture *test) {
-	return submit(test, false, 1, "::ea::core::ipc_connect", endpoints, sizeof(endpoints));
+	if (!submit(test, false, 1, "::ea::core::ipc_connect", endpoints, sizeof(endpoints))) return false;
+	return test->ipc.policy.limit || ipm_ipc_replace(&test->ipc, publisher, update("_abc_", 0));
 }
 
 static bool enqueue(struct fixture *test, uint8_t serial) {
@@ -156,7 +167,7 @@ static void fixed_bytes_and_duplicates(void) {
 	struct fixture test;
 	setup(&test, 2, 6);
 	Assert(connect_channel(&test) && enqueue(&test, 2));
-	memcpy(test.input + 1, "xyz", 3);
+	Assert(ipm_ipc_replace(&test.ipc, publisher, update("_xyz_", 1)));
 	Assert(!test.copies && !enqueue(&test, 3));
 	Assert(receive(&test, 1) && !memcmp(test.output, "abc", 3));
 	Assert(enqueue(&test, 2) && !receive(&test, 2));
@@ -221,11 +232,60 @@ static void generations_and_ranges(void) {
 	args[7] = 4;
 	Assert(!submit(&test, false, 5, "::ea::core::ipc_send", args, sizeof(args)));
 
-	test.ipc.input.data = test.ipc.snapshot;
+	Assert(ipm_ipc_replace(&test.ipc, publisher, update("_abc_", 0)));
+	test.ipc.policy.storage = test.ipc.snapshot;
 	Assert(!enqueue(&test, 6));
-	test.ipc.input.data = test.sides[1].envelopes;
+	test.ipc.policy.storage = test.sides[1].envelopes;
 	Assert(!enqueue(&test, 7));
 	Assert(!test.ipc.sent && !test.ipc.bytes && !test.copies);
+}
+
+static void protected_updates(void) {
+	struct fixture test;
+	setup(&test, 2, 6);
+	ipm_ipc_update_t next = update("_xyz_", 1);
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, update("_abc_", 0)));
+	Assert(connect_channel(&test));
+
+	uint64_t *fields[] = {&next.epoch, &next.previous, &next.authority.id, &next.authority.generation,
+			      &next.buffer.id, &next.buffer.generation};
+	for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		(*fields[i])++;
+		Assert(!ipm_ipc_replace(&test.ipc, publisher, next));
+		(*fields[i])--;
+	}
+	ipm_ea01_source_t wrong = publisher;
+	wrong.principal.generation++;
+	Assert(!ipm_ipc_replace(&test.ipc, wrong, next));
+	wrong = publisher;
+	wrong.reply_endpoint.id++;
+	Assert(!ipm_ipc_replace(&test.ipc, wrong, next));
+	next.bytes.len--;
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, next));
+	next.bytes.len++;
+	next.bytes.data = test.ipc.snapshot;
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, next));
+	next.bytes.data = test.input;
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, next));
+
+	next = update("_xyz_", 1);
+	test.denied = IpmIpcWrite;
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, next));
+	test.denied = 0;
+	test.stop_at = IpmIpcWrite;
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, next));
+	Assert(test.ipc.closed && test.ipc.version == 1 && !memcmp(test.input, "_abc_", 5));
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, next));
+}
+
+static void update_version_exhaustion(void) {
+	struct fixture test;
+	setup(&test, 2, 6);
+	Assert(connect_channel(&test));
+	test.ipc.version = UINT64_MAX - 1;
+	Assert(ipm_ipc_replace(&test.ipc, publisher, update("_end_", UINT64_MAX - 1)));
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, update("_old_", UINT64_MAX)));
+	Assert(test.ipc.version == UINT64_MAX && !memcmp(test.input, "_end_", 5));
 }
 
 static void stop_with_full_ledgers(void) {
@@ -251,6 +311,8 @@ static void expiry_before_receive(void) {
 	test.ipc.policy.limit = &limit;
 	Assert(connect_channel(&test));
 	page.sequence++;
+	Assert(ipm_ipc_replace(&test.ipc, publisher, update("_abc_", 0)));
+	page.sequence++;
 	Assert(enqueue(&test, 2));
 	page.sequence++;
 	page.latest = 20;
@@ -275,7 +337,7 @@ static void delayed_receipts(void) {
 	struct fixture test;
 	outstanding(&test);
 	const ipm_ipc_transfer_t first = test.receipt;
-	memcpy(test.input + 1, "xyz", 3);
+	Assert(ipm_ipc_replace(&test.ipc, publisher, update("_xyz_", 1)));
 	Assert(enqueue(&test, 3) && !receive(&test, 2));
 	Assert(!memcmp(test.output, "abc", 3) && test.copies == 1);
 
@@ -311,6 +373,8 @@ static void timed_transfer(unsigned scenario) {
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {1, 10, 20}};
 	configure(&test, 2, 6, true, &limit);
 	Assert(connect_channel(&test));
+	page.sequence++;
+	Assert(ipm_ipc_replace(&test.ipc, publisher, update("_abc_", 0)));
 	page.sequence++;
 	Assert(enqueue(&test, 2));
 	page.sequence++;
@@ -365,6 +429,8 @@ static void withdrawal_survives_reauthorization(void) {
 }
 
 int main(void) {
+	RunTest(protected_updates);
+	RunTest(update_version_exhaustion);
 	RunTest(delayed_receipts);
 	RunTest(timed_receipts);
 	RunTest(stop_awaits_evidence);

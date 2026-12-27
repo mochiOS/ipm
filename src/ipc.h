@@ -11,6 +11,7 @@
 
 enum {
 	IpmIpcRead = 1u << 0,
+	IpmIpcWrite = 1u << 1,
 	IpmIpcLink = 1u << 6,
 	IpmIpcUnlink = 1u << 7,
 	IpmIpcControl = 1u << 12,
@@ -18,6 +19,12 @@ enum {
 	IpmIpcReceive = 1u << 14,
 	IpmIpcMaxBytes = 1024,
 };
+
+typedef struct ipm_ipc_update {
+	ipm_ea01_ref_t buffer, authority;
+	uint64_t epoch, previous;
+	ipm_cbor_span_t bytes;
+} ipm_ipc_update_t;
 
 typedef struct ipm_ipc_message {
 	ipm_ea01_ref_t channel, source, target, buffer, authority;
@@ -42,6 +49,9 @@ typedef enum ipm_ipc_receipt {
  * 戻る前に一度だけ複製する。いずれも保護領域の処理であり、受付へ再入しない。 */
 typedef struct ipm_ipc_policy {
 	ipm_ea01_ref_t channel, buffer;
+	/* 登録元が専有する固定長の領域。版 0 では読み出せない。 */
+	uint8_t *storage;
+	size_t capacity;
 	uint64_t max_length, messages, bytes;
 	struct ipm_time_limit *limit;
 	bool (*check)(void *, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority, uint32_t right,
@@ -59,8 +69,6 @@ typedef struct ipm_ipc_policy {
 typedef struct ipm_ipc {
 	ipm_ipc_policy_t policy;
 	ipm_ea01_scope_t source, target;
-	/* 送信元の保護済み Buffer。差替えは受付と直列化する。 */
-	ipm_cbor_span_t input;
 	uint64_t version;
 
 	bool bound, connected, closed;
@@ -74,6 +82,8 @@ typedef struct ipm_ipc {
 	uint8_t snapshot[IpmIpcMaxBytes];
 } ipm_ipc_t;
 
+/* source は保護された受信経路から取得する。更新対象は登録済みの一領域に限る。 */
+bool ipm_ipc_replace(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t update);
 bool ipm_ipc_poll(ipm_ipc_t *ipc);
 bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 		  const ipm_ea01_scope_config_t *source, const ipm_ea01_scope_config_t *target);

@@ -35,6 +35,7 @@ static bool ipc_right(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t autho
 	if (right == IpmIpcReceive) return holder.id == 1 && authority.id == 9 && object.id == 5;
 	if (holder.id != 3 || authority.id != 8) return false;
 	if (right == IpmIpcLink) return object.id == 3 || object.id == 1;
+	if (right == IpmIpcWrite) return object.id == 6 && !offset && length == sizeof(buffer);
 	if (right == IpmIpcRead) return object.id == 6 && offset == 1 && length == 3;
 	return (right == IpmIpcSend || right == IpmIpcUnlink) && object.id == 5;
 }
@@ -93,11 +94,16 @@ static size_t ipc_input(unsigned port) {
 }
 
 /* Buffer の登録用データと EA01 の要求は別の転送。更新はアプリ専用端点からだけ受ける。 */
-static void replace_buffer(void) {
-	if (ipc_input(AppPort) != sizeof(buffer)) finish(127);
-	memcpy(buffer, mailbox + MailboxPrefix, sizeof(buffer));
-	channel.version++;
-	mailbox[0] = (uint8_t)channel.version;
+static void replace_buffer(bool expected) {
+	if (ipc_input(AppPort) != 1 + sizeof(buffer)) finish(127);
+	const ipm_ea01_ref_t peer = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
+	const ipm_ea01_source_t source = {peer, peer};
+	const ipm_ipc_update_t update = {
+		.buffer = {6, 1}, .authority = {8, 1}, .epoch = channel.source.config.reference_epoch,
+		.previous = mailbox[MailboxPrefix], .bytes = {mailbox + MailboxPrefix + 1, sizeof(buffer)}};
+	const bool changed = ipm_ipc_replace(&channel, source, update);
+	if (changed != expected) finish(149);
+	mailbox[0] = changed ? (uint8_t)channel.version : 0;
 	if (call(Send, AppPort, 1)) finish(128);
 }
 
@@ -133,7 +139,7 @@ static void exercise_ipc(uint64_t epoch) {
 	const ipm_ea01_scope_config_t system = endpoint(&system_side, 1, epoch);
 	const ipm_ipc_policy_t policy = {
 		.channel = {5, 1}, .buffer = {6, 1}, .max_length = 3, .messages = 2, .bytes = 6,
-		.check = ipc_right,
+		.storage = buffer, .capacity = sizeof(buffer), .check = ipc_right,
 #ifdef IPM_TEST_IPC_ASYNC
 		.handoff = handoff_system, .poll = ipc_mailbox_poll, .context = &transport,
 #else
@@ -141,15 +147,15 @@ static void exercise_ipc(uint64_t epoch) {
 #endif
 	};
 	if (!ipm_ipc_bind(&channel, &policy, &app, &system)) finish(120);
-	channel.input = (ipm_cbor_span_t){buffer, sizeof(buffer)};
 #ifdef IPM_TEST_IPC_ASYNC
 	check_timed_refusal(epoch);
 #endif
 
 	ipc_request(AppPort);
-	replace_buffer();
+	replace_buffer(true);
 	ipc_request(AppPort);
-	replace_buffer();
+	replace_buffer(true);
+	replace_buffer(false);
 	ipc_request(AppPort);
 	ipc_request(SystemPort);
 #ifdef IPM_TEST_IPC_STOP

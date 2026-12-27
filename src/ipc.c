@@ -83,9 +83,43 @@ static bool separate_storage(ipm_region_t region, const ipm_ea01_scope_config_t 
 
 static bool separate_buffer(const ipm_ipc_t *ipc, ipm_cbor_span_t input) {
 	const ipm_region_t buffer = {input.data, input.len};
-	const ipm_region_t state = {ipc, sizeof(*ipc)};
-	return ipm_disjoint(buffer, &state, 1) && separate_storage(buffer, &ipc->source.config) &&
-	       separate_storage(buffer, &ipc->target.config);
+	const ipm_time_limit_t *limit = ipc->policy.limit;
+	const ipm_region_t state[] = {
+		{ipc, sizeof(*ipc)}, {limit, limit ? sizeof(*limit) : 0},
+		{limit ? (const void *)limit->clock.page : NULL, limit ? sizeof(ipm_clock_page_t) : 0}};
+	return ipm_disjoint(buffer, state, sizeof(state) / sizeof(state[0])) &&
+	       separate_storage(buffer, &ipc->source.config) && separate_storage(buffer, &ipc->target.config);
+}
+
+static bool replace_locked(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t update) {
+	const ipm_ipc_policy_t *policy = &ipc->policy;
+	const ipm_ea01_scope_config_t *sender = &ipc->source.config;
+	if (!ipc->connected || ipc->closed || ipc->version == UINT64_MAX || update.previous != ipc->version ||
+	    update.epoch != sender->reference_epoch || !same_ref(source.principal, sender->owner) ||
+	    !same_ref(source.reply_endpoint, sender->recipient) || !same_ref(update.buffer, policy->buffer) ||
+	    !valid_ref(update.authority) || update.bytes.len != policy->capacity) return false;
+
+	const ipm_region_t storage = {policy->storage, policy->capacity};
+	const ipm_region_t input = {update.bytes.data, update.bytes.len};
+	if (!separate_buffer(ipc, update.bytes) || !ipm_disjoint(input, &storage, 1) ||
+	    !policy->check(policy->context, sender->owner, update.authority, IpmIpcWrite,
+			   update.buffer, 0, policy->capacity) || !commit(ipc)) return false;
+
+	/* 送出済みのスナップショットには触れず、全体を複製してから版を進める。 */
+	memcpy(policy->storage, update.bytes.data, policy->capacity);
+	ipc->version++;
+	return true;
+}
+
+bool ipm_ipc_replace(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t update) {
+	if (!ipc || !ipc->bound || !ipm_ea01_begin_observation(&ipc->source)) return false;
+	bool changed = false;
+	if (ipm_ea01_begin_observation(&ipc->target)) {
+		changed = replace_locked(ipc, source, update);
+		ipm_ea01_finish_receive(&ipc->target);
+	}
+	ipm_ea01_finish_receive(&ipc->source);
+	return changed;
 }
 
 static bool enqueue(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, ipm_cbor_reader_t *reader) {
@@ -94,18 +128,18 @@ static bool enqueue(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, ipm_cbor_r
 		.channel = policy->channel, .source = ipc->source.config.recipient, .target = ipc->target.config.recipient,
 		.buffer = policy->buffer, .authority = request->authority, .serial = request->serial,
 		.version = ipc->version};
-	if (ipc->pending.serial || !unit.version || !ipc->input.data ||
+	if (ipc->pending.serial || !unit.version || !policy->storage ||
 	    !matches(reader, unit.buffer, ipc->source.config.reference_epoch) ||
 	    ipm_cbor_read_uint(reader, &unit.offset) != IpmCborOk ||
 	    ipm_cbor_read_uint(reader, &unit.length) != IpmCborOk || ipm_cbor_finish(reader) != IpmCborOk ||
-	    !unit.length || unit.length > policy->max_length || unit.offset > ipc->input.len ||
-	    unit.length > ipc->input.len - unit.offset || ipc->sent >= policy->messages ||
+	    !unit.length || unit.length > policy->max_length || unit.offset > policy->capacity ||
+	    unit.length > policy->capacity - unit.offset || ipc->sent >= policy->messages ||
 	    unit.length > policy->bytes - ipc->bytes) return false;
 
 	/* 受信先にはまだ見せない。送出枠は受信取消や応答喪失でも返却しない。 */
-	const ipm_cbor_span_t input = ipc->input;
-	if (!separate_buffer(ipc, input) || !may_send(ipc, &unit) || unit.version != ipc->version || input.data != ipc->input.data ||
-	    input.len != ipc->input.len) return false;
+	const ipm_cbor_span_t input = {policy->storage, policy->capacity};
+	if (!separate_buffer(ipc, input) || !may_send(ipc, &unit) || unit.version != ipc->version ||
+	    input.data != policy->storage || input.len != policy->capacity) return false;
 	memcpy(ipc->snapshot, input.data + unit.offset, (size_t)unit.length);
 	if (!commit(ipc)) return false;
 	ipc->sent++;
@@ -290,7 +324,7 @@ bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 	if (!ipc || ipc->bound || ipc->connected || ipc->closed || ipc->sent || ipc->bytes ||
 	    ipc->received || ipc->pending.serial || ipc->awaiting || ipc->cancelling || ipc->receipt ||
 	    !policy || !source || !target || !policy->check ||
-	    !valid_transport(policy) ||
+	    !valid_transport(policy) || ipc->version || !policy->storage || !policy->capacity ||
 	    !valid_ref(policy->channel) || !valid_ref(policy->buffer) || !policy->max_length ||
 	    policy->max_length > IpmIpcMaxBytes || !policy->messages || !policy->bytes ||
 	    !source->reference_epoch || source->reference_epoch != target->reference_epoch ||
@@ -300,6 +334,7 @@ bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 	if (!separate_storage(state, source) || !separate_storage(state, target)) return false;
 	ipc->policy = *policy;
 	ipc->bound = bind_side(ipc, &ipc->source, *source) && bind_side(ipc, &ipc->target, *target) &&
-		     ipm_ea01_independent(&ipc->source, &ipc->target);
+		     ipm_ea01_independent(&ipc->source, &ipc->target) &&
+		     separate_buffer(ipc, (ipm_cbor_span_t){policy->storage, policy->capacity});
 	return ipc->bound;
 }

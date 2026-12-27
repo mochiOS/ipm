@@ -111,10 +111,11 @@ static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size
 }
 
 #if IPM_MBOOT_DOMAIN == 3
-static void ipc_buffer(const char *bytes, uint8_t version) {
+static void ipc_buffer(const char *bytes, uint8_t previous, uint8_t version) {
 	memcpy(mailbox, client_session, MailboxPrefix);
-	memcpy(mailbox + MailboxPrefix, bytes, 5);
-	if (ipc_exchange(MailboxPrefix + 5) != 1 || mailbox[MailboxPrefix] != version) finish(136);
+	mailbox[MailboxPrefix] = previous;
+	memcpy(mailbox + MailboxPrefix + 1, bytes, 5);
+	if (ipc_exchange(MailboxPrefix + 6) != 1 || mailbox[MailboxPrefix] != version) finish(136);
 }
 #endif
 
@@ -123,9 +124,11 @@ static void test_ipc(void) {
 	static const char connect[] = "::ea::core::ipc_connect", send[] = "::ea::core::ipc_send";
 	static const char disconnect[] = "::ea::core::ipc_disconnect";
 	ipc_submit(1, 1, connect, sizeof(connect) - 1, 2, false, false);
-	ipc_buffer("_abc_", 1);
+	ipc_buffer("_abc_", 0, 1);
 	ipc_submit(2, 2, send, sizeof(send) - 1, 4, false, false);
-	ipc_buffer("_xyz_", 2);
+	ipc_buffer("_xyz_", 1, 2);
+	ipc_buffer("_old_", 1, 0);
+	report("EA IPC: stale buffer version rejected\n");
 	ipc_submit(2, 3, send, sizeof(send) - 1, 4, false, false);
 	ipc_submit(3, 4, send, sizeof(send) - 1, 4, false, false);
 	ipc_submit(4, 5, disconnect, sizeof(disconnect) - 1, 1, false, false);
