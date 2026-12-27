@@ -15,7 +15,7 @@ enum {
 	Jump = 0x30, JumpFalse, Call, Return, Host = 0x34
 };
 
-enum { Mode = 2, Before, After, RequestKey = 6, Count = 10, At, Exists, Read };
+enum { Mode = 2, Before, After, RequestKey = 6, RefCheck, RefErase, Count = 10, At, Exists, Read };
 
 enum { MaxCode = 256, MaxSlots = 256, MaxStack = 256, FrameWords = 512 };
 
@@ -170,7 +170,7 @@ static uint8_t member_type(const ipm_boot_types_t *types, uint8_t type, uint8_t 
 }
 
 static bool local_type(const ipm_boot_types_t *types, uint8_t type) {
-	return (type == BootRequestKey && types && types->order.extended) ||
+	return ((type == BootRequestKey || type == BootObjectRef) && types && types->order.extended) ||
 	       scalar(type) || enum_type(types, type) || object(types, type) || record_type(types, type) ||
 	       (types && type < MaxBootTypes && types->is_reference[type]);
 }
@@ -288,7 +288,9 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 	}
 	if (ins->arg == Mode || ins->arg == Before || ins->arg == After) return count == 0;
 	const bool mutation = ins->arg >= BootCreate && ins->arg <= BootEdgeUpdate;
-	if ((!mutation && (ins->arg < Count || ins->arg > BootEdgeAt)) || count != 1 ||
+	const bool conversion = ins->arg == RefCheck || ins->arg == RefErase;
+	if (conversion && !program->order.extended) return false;
+	if ((!mutation && !conversion && (ins->arg < Count || ins->arg > BootEdgeAt)) || count != 1 ||
 	    !read_type(reader, program->order, &type) || !object(program->types, type)) return false;
 
 	ins->source = program->types->kind[type];
@@ -299,6 +301,7 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 	if (ins->arg != Count && !ins->arity) return false;
 	const bool edge = ins->arg == BootEdgeCount || ins->arg == BootEdgeAt || ins->arg >= BootLink;
 	if (edge != ipm_edge_kind(ins->source)) return false;
+	if (ins->arg == RefErase) return true;
 	if (edge) {
 		const ipm_boot_types_t *types = program->types;
 		const ipm_edge_types_t pair = types->endpoints[ins->source - IpmEdge];
@@ -566,6 +569,10 @@ static bool transfer(struct state *state, ipm_instruction_t *ins, const struct p
 		if (ipm_edge_kind(ins->source))
 			return edge_signature(state, ins, program->types);
 		const uint8_t reference = (uint8_t)ins->arity;
+		if (arg == RefErase) return pop(state, reference) && push(state, BootObjectRef);
+		if (arg == RefCheck)
+			return pop(state, BootObjectRef) && pop(state, View) &&
+			       push(state, ApiStatus) && push(state, reference);
 		if (arg >= BootCreate) {
 			if (arg != BootDestroy && !pop(state, (uint8_t)ins->target)) return false;
 			if (arg != BootCreate && !pop(state, reference)) return false;
@@ -758,6 +765,7 @@ static bool host_change(const ipm_instruction_t *ins, ipm_observation_t *view, u
 
 static bool host_read(const ipm_instruction_t *ins, ipm_observation_t *view,
 		      uint64_t *stack, size_t *depth) {
+	const uint64_t generation = ins->arg == RefCheck ? stack[--*depth] : 0;
 	const uint64_t input = ins->arg == Count ? 0 : stack[--*depth];
 	const uint64_t selection = stack[*depth - 1];
 	const ipm_certificates_t *registry = selection ? view->before : view->candidate;
@@ -770,6 +778,15 @@ static bool host_read(const ipm_instruction_t *ins, ipm_observation_t *view,
 	switch (ins->arg) {
 	case Count:
 		ipm_count(&selected, ins->source, &output);
+		break;
+	case RefCheck:
+		/* 型を消したときの位置は使わず、指定ビューで識別子と世代を照合する。 */
+		fact = ipm_observe(&selected, (ipm_ea01_ref_t){input, generation});
+		if (!fact || fact->kind != ins->source) {
+			ipm_observation_fail(&selected, IpmLookupInvalid);
+			break;
+		}
+		output = (uint64_t)(fact - registry->facts) + 1 + selection * IpmInvariantCapacity;
 		break;
 	case At:
 		fact = ipm_enumerate(&selected, ins->source, (size_t)input);
@@ -878,6 +895,13 @@ static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observatio
 			copy_words(stack + depth - ins->operand.value + ins->target, stack + depth, ins->arity);
 			break;
 		case Host:
+			if (arg == RefErase) {
+				const ipm_fact_t *source = ipm_boot_source(view, stack[depth - 1]);
+				if (!source || source->kind != ins->source) return IpmPolicyError;
+				stack[depth - 1] = source->ref.id;
+				stack[depth++] = source->ref.generation;
+				break;
+			}
 			if (arg == RequestKey) {
 				const ipm_ea01_submit_t *request = view->request;
 				if (!request || !request->scope.id || !request->scope.generation || !request->serial)

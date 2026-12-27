@@ -405,6 +405,61 @@ static void test_typed_host_failures(void) {
 	Assert(ipm_boot_evaluate(pool.instructions, 20, &view) == IpmPolicyError);
 }
 
+static void test_reference_conversion(void) {
+	/* 変更前の参照から型を消し、変更後のビューで再照合する。 */
+	const uint8_t bytes[] = {
+		0x81, 2, 0x81, 19, 8, 0x8f,
+		Load(0), 0x83, 0x18, 0x34, 4, 0x80,
+		Load(0), 0x83, 0x18, 0x34, 3, 0x80,
+		Const(15, 0), HostRead(11, 18), Store(1), DropValue,
+		Load(1), HostRead(8, 18), HostRead(7, 18), DropValue, DropValue,
+		Const(8, 0), Return,
+	};
+	ipm_boot_types_t types = exposed_types;
+	types.order = (ipm_boot_order_t){0, 22, true};
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_function_t function;
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	if (!ipm_boot_declare_in(&reader, &function, types.order) ||
+	    !ipm_boot_verify_typed(&function, 1, &pool, &types)) {
+		Assert(false);
+		return;
+	}
+	Assert(function.reads == 2);
+	ipm_certificates_t prior = {.count = 1, .facts = {{.ref = {7, 3}, .kind = 1}}};
+	ipm_certificates_t current = {.count = 2, .facts = {
+		{.ref = {5, 1}, .kind = 2}, {.ref = {7, 3}, .kind = 1}}};
+	const ipm_observation_t initial = {.before = &prior, .candidate = &current, .remaining = 100};
+	ipm_observation_t view = initial;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyPass);
+	Assert(view.reads == 3 && !view.fault);
+
+	/* 11命令と変更前の列挙で15単位。残り6単位では2件の照合に届かない。 */
+	view = initial;
+	view.remaining = 21;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyLimit);
+	Assert(view.fault == IpmLookupLimitExceeded && view.reads == 1);
+
+	view = initial;
+	current.count = 1;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault == IpmLookupInvalid);
+	current.count = 2;
+
+	view = initial;
+	current.facts[1].ref.generation++;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault == IpmLookupInvalid);
+	current.facts[1].ref.generation--;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyError);
+
+	view = initial;
+	current.facts[1].kind = 2;
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault == IpmLookupInvalid);
+}
+
 static void test_request_core_types(void) {
 	const uint8_t core[] = {
 		ApiStatus, Bool, Context, I16, I32, I64, I8, BootObjectRef, PolicyResult,
@@ -480,6 +535,7 @@ static void test_distinct_enums(void) {
 }
 
 int main(void) {
+	RunTest(test_reference_conversion);
 	RunTest(test_request_core_types);
 	RunTest(test_shifted_core_types);
 	RunTest(test_distinct_enums);

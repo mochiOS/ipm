@@ -118,8 +118,13 @@ ea_policy_result_t ea_ipm_Ops_get_query(
 	ea_ipm_LogicalRef_t ref;
 	if (ea_ipm_Logical_ref_at(ea_context_before(ctx), request->index, &ref) != Ok)
 		return Error;
+	const ea_object_ref_t identity = ea_ipm_Logical_ref_erase(ref);
+	ea_ipm_LogicalRef_t checked;
+	if (ea_ipm_Logical_ref_check(ea_context_before(ctx), identity, &checked) != Ok)
+		return Error;
+
 	ea_ipm_Logical_t item = {0u};
-	if (ea_ipm_Logical_read(ea_context_before(ctx), ref, &item) != Ok)
+	if (ea_ipm_Logical_read(ea_context_before(ctx), checked, &item) != Ok)
 		return Error;
 	*value = item.state;
 	return Pass;

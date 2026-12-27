@@ -128,10 +128,20 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 
 `eac` は `ea_context_request_key(ctx).serial` とローカル変数への保存に対応する。
 要求キーのある型表では `ObjectRef`、`RequestKey`、`ResourceRef` の定義を照合する。
-汎用参照からの型照合と型消去（HOST 7、8）は未対応。
 `boot_policy_test` は独自型に対する Core 型の並びを全位置で検査する。
 `ea01_dispatch_test` は受信側が渡すスコープの識別子と世代を確認する。
 `modules-query-grid` では同じ引数に対し、署名済み認可関数が通番7を許可し通番10を拒否する。
+
+## オブジェクト参照の照合と型消去（第32.1節）
+
+`HOST 8` は評価中のビューに実在する型付き参照から識別子と世代だけを取り出す。
+権限は付与しない。未確定の生成結果や関係参照は対象外。
+`HOST 7` は読み取り宣言のある型と指定ビューを使い、識別子、世代、型の一致を確認する。
+探索の燃料と依存記録は `ipm_observe` で管理する。照合失敗後は同じ評価を再開しない。
+
+`boot_policy_test` の `test_reference_conversion` は変更後に位置が変わった対象を照合し、
+世代違い、型違い、対象の消失、燃料切れを検査する。`modules-effect` の署名済み
+`::ipm::Ops::get` は型消去と再照合を経た参照から値を読み、System が応答を検査する。
 
 ## 関数内の参照（第27.1、27.2、27.4節）
 

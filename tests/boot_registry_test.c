@@ -453,7 +453,8 @@ static void malformed_effects(void) {
 
 	const ipm_cbor_span_t name = rules.queries[0].name;
 	uint8_t *fields = image + (name.data - image) + name.len;
-	const uint8_t layout[] = {1, 0, 0x18, 24, 0xf6, 1, 0, 1, 0x80, 0x81, 21, 0xf6, 0x82, 0, 0};
+	/* 汎用参照を含む型表で Logical は24。型番号の符号化は2バイトになる。 */
+	const uint8_t layout[] = {1, 0, 0x18, 27, 0xf6, 1, 0, 1, 0x80, 0x81, 0x18, 24, 0xf6, 0x82, 0, 0};
 	Assert(!memcmp(fields, layout, sizeof(layout)));
 	check_change(fields + 1, 1);
 	check_change(fields + 4, U64);
@@ -461,9 +462,10 @@ static void malformed_effects(void) {
 	check_change(fields + 5, 4);
 	check_change(fields + 6, 1);
 	check_change(fields + 7, 0);
-	check_change(fields + 10, 15);
-	check_change(fields + 13, 1);
+	check_change(fields + 11, 25);
+	check_change(fields + 11, 28);
 	check_change(fields + 14, 1);
+	check_change(fields + 15, 1);
 
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 	uint8_t args[] = {0x82, 0, 7};
@@ -529,22 +531,23 @@ static uint8_t *descriptor_after(const char *name, size_t remaining) {
 static void malformed_relations(void) {
 	uint8_t *edge = descriptor_after("::ipm::Edge", 52);
 	uint8_t *ref = descriptor_after("::ipm::EdgeRef", 15);
-	uint8_t *tie = descriptor_after("::ipm::Ops::tie", 14);
+	uint8_t *tie = descriptor_after("::ipm::Ops::tie", 15);
 	if (!edge || !ref || !tie) {
 		Assert(false);
 		return;
 	}
 
 	Assert(edge[1] == 7 && edge[50] == 1 && edge[51] == 0xf5 && ref[14] == 2);
-	Assert(tie[11] == 21 && tie[13] == 15);
+	Assert(tie[11] == 0x18 && tie[12] == 24 && tie[14] == 18);
 	check_change(edge + 1, 6);
 	check_change(edge + 34, 'X');
 	check_change(edge + 49, 'X');
 	check_change(edge + 50, 2);
 	check_change(edge + 51, 1);
 	check_change(ref + 14, 0);
-	check_change(tie + 11, 15);
-	check_change(tie + 13, 16);
+	check_change(tie + 12, 25);
+	check_change(tie + 12, 28);
+	check_change(tie + 14, 19);
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 }
 
