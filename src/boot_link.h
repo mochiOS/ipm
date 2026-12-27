@@ -15,6 +15,11 @@ ipm_boot_result_t ipm_check_boot_operation(const uint8_t *image, size_t size,
 					   const struct ipm_certificates *initial,
 					   struct ipm_boot_rules *rules, const char *operation);
 
+struct ipm_memory_policy;
+ipm_boot_result_t ipm_check_memory_modules(const uint8_t *image, size_t size,
+					   const struct ipm_memory_policy *policy,
+					   struct ipm_boot_rules *rules, const char *operation);
+
 enum { MaxBootModules = 64 };
 
 typedef struct ipm_boot_module {

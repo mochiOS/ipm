@@ -13,6 +13,7 @@ typedef struct ipm_physical_range {
 	uint64_t end;
 } ipm_physical_range_t;
 
+bool ipm_registered_backings(const ipm_memory_policy_t *policy);
 bool ipm_valid_backings(const ipm_memory_backing_t *entries, size_t count);
 
 bool ipm_physical_range(const ipm_memory_policy_t *policy, ipm_memory_range_t claim,

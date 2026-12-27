@@ -5,7 +5,7 @@
 
 #include "boot_link.h"
 #include "boot_policy.h"
-#include "memory.h"
+#include "memory_claim.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -778,8 +778,13 @@ static bool stage_module(ipm_boot_module_t *module, struct registry *registry,
 			return false;
 		previous = name;
 		registry->names[registry->rules] = name;
-		if (functions[index].reads & BootLedgerReads) return false;
-		registry->program->reads[registry->rules] = (uint32_t)functions[index].reads;
+		const uint64_t reads = functions[index].reads;
+		uint32_t dependencies = (uint32_t)reads;
+		if (reads & BootLedgerReads) {
+			registry->program->ledger_required = true;
+			dependencies |= BootLedgerDependency;
+		}
+		registry->program->reads[registry->rules] = dependencies;
 		registry->program->rules[registry->rules++] = functions[index].entry;
 	}
 
@@ -811,9 +816,22 @@ static bool unique_operations(const struct registry *registry, size_t *next,
 	return true;
 }
 
+/* 不変条件には状態と読取専用の台帳だけを渡す。要求や操作権限を引き継がない。 */
+static ipm_policy_result_t evaluate_rule(const ipm_boot_rules_t *rules, size_t index,
+					 const ipm_certificates_t *state, const ipm_memory_policy_t *resources) {
+	if (!rules->rules[index]) return IpmPolicyInvalid;
+	ipm_observation_t view = {.candidate = state, .remaining = InitialFuel};
+	if (rules->reads[index] & BootLedgerDependency) {
+		if (!ipm_registered_backings(resources)) return IpmPolicyInvalid;
+		view.resources = resources;
+	}
+	return ipm_boot_call(rules->rules[index], &view, NULL, NULL);
+}
+
 static ipm_boot_result_t stage_boot_modules(const uint8_t *image, size_t size,
 					    const ipm_certificates_t *initial, ipm_boot_rules_t *rules,
-					    const char *operation) {
+					    const char *operation, const ipm_memory_policy_t *resources) {
+	rules->ledger_required = false;
 	rules->relations = rules->strong = rules->dependency = 0;
 	rules->automatic = rules->no_destroy = 0;
 	rules->query_count = 0;
@@ -849,7 +867,7 @@ static ipm_boot_result_t stage_boot_modules(const uint8_t *image, size_t size,
 
 	if (!ipm_boot_graph(initial, rules)) return IpmBootPolicy;
 	for (size_t i = 0; i < registry.rules; i++) {
-		if (ipm_boot_evaluate(rules->rules[i], InitialFuel, initial) != IpmPolicyPass)
+		if (evaluate_rule(rules, i, initial, resources) != IpmPolicyPass)
 			return IpmBootPolicy;
 	}
 	/* 全モジュールの検査と初期状態の評価が成功した後でのみ、不変条件と照会を公開する。 */
@@ -865,15 +883,27 @@ ipm_boot_result_t ipm_check_boot_modules(const uint8_t *image, size_t size,
 	return ipm_check_boot_operation(image, size, initial, rules, NULL);
 }
 
-ipm_boot_result_t ipm_check_boot_operation(const uint8_t *image, size_t size,
-					   const ipm_certificates_t *initial,
-					   ipm_boot_rules_t *rules, const char *operation) {
+static ipm_boot_result_t check_modules(const uint8_t *image, size_t size,
+				       const ipm_certificates_t *initial, ipm_boot_rules_t *rules,
+				       const char *operation, const ipm_memory_policy_t *resources) {
 	if (!rules) return IpmBootPolicy;
 
 	/* 成功時は登録表を複製しない。失敗時は借用中の宣言と検査途中の命令も破棄する。 */
-	const ipm_boot_result_t result = stage_boot_modules(image, size, initial, rules, operation);
+	const ipm_boot_result_t result = stage_boot_modules(image, size, initial, rules, operation, resources);
 	if (result != IpmBootOk) memset(rules, 0, sizeof(*rules));
 	return result;
+}
+
+ipm_boot_result_t ipm_check_boot_operation(const uint8_t *image, size_t size,
+					   const ipm_certificates_t *initial,
+					   ipm_boot_rules_t *rules, const char *operation) {
+	return check_modules(image, size, initial, rules, operation, NULL);
+}
+
+ipm_boot_result_t ipm_check_memory_modules(const uint8_t *image, size_t size,
+					   const ipm_memory_policy_t *policy,
+					   ipm_boot_rules_t *rules, const char *operation) {
+	return check_modules(image, size, policy ? &policy->registry : NULL, rules, operation, policy);
 }
 
 /* 起動時の証明を再利用できるのは、規則から見える集合と値が一致する場合だけ。 */
@@ -894,14 +924,17 @@ static uint32_t changed_types(const ipm_certificates_t *initial, const ipm_certi
 }
 
 /* 遷移検査で順序を確認済みの候補は、依存する型の照合に直接進める。 */
-static ipm_policy_result_t recheck_ordered(const ipm_boot_rules_t *rules, const ipm_certificates_t *candidate) {
+static ipm_policy_result_t recheck_ordered(const ipm_boot_rules_t *rules, const ipm_certificates_t *candidate,
+					   const ipm_memory_policy_t *resources) {
 	if (!rules || !rules->count || rules->count > MaxBootRules) return IpmPolicyInvalid;
 
-	const uint32_t changed = changed_types(&rules->initial, candidate);
+	/* 実資源の位置は論理状態に含まれないため、対応する規則は必ず再評価する。 */
+	uint32_t changed = changed_types(&rules->initial, candidate);
+	if (rules->ledger_required) changed |= BootLedgerDependency;
 	if (!changed) return IpmPolicyPass;
 	for (size_t i = 0; i < rules->count; i++) {
 		if (!(rules->reads[i] & changed)) continue;
-		const ipm_policy_result_t result = ipm_boot_evaluate(rules->rules[i], InitialFuel, candidate);
+		const ipm_policy_result_t result = evaluate_rule(rules, i, candidate, resources);
 		if (result != IpmPolicyPass) return result;
 	}
 	return IpmPolicyPass;
@@ -966,7 +999,7 @@ ipm_policy_result_t ipm_boot_check_request(const ipm_boot_rules_t *rules,
 					   const ipm_certificates_t *candidate,
 					   const ipm_observation_t *context) {
 	const ipm_policy_result_t result = check_transition(rules, before, candidate, context);
-	return result == IpmPolicyPass ? recheck_ordered(rules, candidate) : result;
+	return result == IpmPolicyPass ? recheck_ordered(rules, candidate, context ? context->resources : NULL) : result;
 }
 
 /* 全利用範囲が停止済みの修復専用。偽の規則も証票化せず、後続の評価障害を見落とさない。 */
@@ -978,18 +1011,17 @@ ipm_policy_result_t ipm_boot_check_repair(const ipm_boot_rules_t *rules,
 	if (base != IpmPolicyPass) return base;
 
 	for (size_t i = 0; i < rules->count; i++) {
-		if (!rules->rules[i]) return IpmPolicyInvalid;
-		const ipm_policy_result_t result = ipm_boot_evaluate(rules->rules[i], InitialFuel, candidate);
+		const ipm_policy_result_t result = evaluate_rule(rules, i, candidate, NULL);
 		if (result != IpmPolicyPass && result != IpmPolicyReject) return result;
 	}
 	return IpmPolicyPass;
 }
 
 /* 再開では起動時の証票も依存索引も使わず、停止中の状態と次の候補を全件検査する。 */
-static ipm_policy_result_t evaluate_all(const ipm_boot_rules_t *rules, const ipm_certificates_t *state) {
+static ipm_policy_result_t evaluate_all(const ipm_boot_rules_t *rules, const ipm_certificates_t *state,
+					 const ipm_memory_policy_t *resources) {
 	for (size_t i = 0; i < rules->count; i++) {
-		if (!rules->rules[i]) return IpmPolicyInvalid;
-		const ipm_policy_result_t result = ipm_boot_evaluate(rules->rules[i], InitialFuel, state);
+		const ipm_policy_result_t result = evaluate_rule(rules, i, state, resources);
 		if (result != IpmPolicyPass) return result;
 	}
 	return IpmPolicyPass;
@@ -1007,7 +1039,7 @@ ipm_policy_result_t ipm_boot_rebuild_repaired(const ipm_boot_rules_t *rules,
 	if (!ipm_rebuild_certificates(state, rules->initial.rule, out)) return IpmPolicyReject;
 
 	ipm_policy_result_t result = IpmPolicyReject;
-	if (ipm_boot_graph(out, rules)) result = evaluate_all(rules, out);
+	if (ipm_boot_graph(out, rules)) result = evaluate_all(rules, out, NULL);
 	if (result == IpmPolicyPass) result = check_transition(rules, out, out, NULL);
 	if (result != IpmPolicyPass) ipm_invalidate(out);
 	return result;
@@ -1035,16 +1067,17 @@ ipm_policy_result_t ipm_boot_check_reissue(const ipm_boot_rules_t *rules,
 				    !ipm_boot_graph(candidate, rules)))
 		return IpmPolicyReject;
 
-	ipm_policy_result_t result = evaluate_all(rules, before);
+	const ipm_memory_policy_t *resources = context ? context->resources : NULL;
+	ipm_policy_result_t result = evaluate_all(rules, before, resources);
 	if (result != IpmPolicyPass) return result;
 	result = check_transition(rules, before, candidate, context);
 	if (result != IpmPolicyPass || before == candidate) return result;
-	return evaluate_all(rules, candidate);
+	return evaluate_all(rules, candidate, resources);
 }
 
 ipm_policy_result_t ipm_boot_recheck(const ipm_boot_rules_t *rules,
 				     const ipm_certificates_t *candidate) {
 	if (!ipm_projection_ordered(candidate)) return IpmPolicyInvalid;
 
-	return recheck_ordered(rules, candidate);
+	return recheck_ordered(rules, candidate, NULL);
 }

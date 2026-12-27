@@ -174,7 +174,9 @@ typedef struct ipm_boot_rules {
 	uint32_t relations, strong, dependency;
 	uint32_t automatic, no_destroy;
 	const ipm_instruction_t *rules[MaxBootRules];
+	/* 型0は未使用。宣言の個別検査後に実資源と別名の依存をこのビットへ集約する。 */
 	uint32_t reads[MaxBootRules];
+	bool ledger_required;
 	size_t count;
 	ipm_certificates_t initial;
 } ipm_boot_rules_t;
@@ -209,6 +211,7 @@ ipm_policy_result_t ipm_boot_recheck(const ipm_boot_rules_t *rules,
 /* 別名と台帳本体の読取り宣言は独立して検査する。 */
 #define BootAliasRead (UINT64_C(1) << IpmKindLimit)
 #define BootLedgerReads (BootAliasRead | 1u)
+enum { BootLedgerDependency = 1 };
 
 /* 署名確認済みの領域を検証完了まで参照する。呼び出し先は同一モジュール内に限る。 */
 typedef struct ipm_boot_function {

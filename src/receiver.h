@@ -8,7 +8,7 @@
 
 #include "abi/frame.h"
 #include "block.h"
-#include "boot_modules.h"
+#include "boot_link.h"
 #ifdef IPM_TEST_SEAL
 #include "../tests/boot_seal_fixture.h"
 #endif
@@ -555,14 +555,14 @@ static ipm_memory_capability_t serve(
 #endif
 	if (info && info->module_size) {
 #ifdef IPM_TEST_SEAL
-		const ipm_boot_result_t result = ipm_check_boot_operation(
-			(const uint8_t *)info->module_start, info->module_size, &policy.registry, &rules,
+		const ipm_boot_result_t result = ipm_check_memory_modules(
+			(const uint8_t *)info->module_start, info->module_size, &policy, &rules,
 			maintenance_operation);
 		if (result == IpmBootOk && (!seal_preserved(&rules, "::ipm::Ops::edit") ||
 		    !seal_preserved(&rules, maintenance_operation))) finish(47);
 #else
-		const ipm_boot_result_t result = ipm_check_boot_modules(
-			(const uint8_t *)info->module_start, info->module_size, &policy.registry, &rules);
+		const ipm_boot_result_t result = ipm_check_memory_modules(
+			(const uint8_t *)info->module_start, info->module_size, &policy, &rules, NULL);
 #endif
 		if (result == IpmBootDependency) finish(48);
 		if (result != IpmBootOk) finish(47);

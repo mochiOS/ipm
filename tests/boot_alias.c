@@ -12,6 +12,12 @@ ea_policy_result_t ea_ipm_Rules_registered_invariant(const ea_state_t *state)
 		return Error;
 	if (count != 1u)
 		return Reject;
+
+	/* 実体の参照を列挙せず、別名だけを依存として宣言する。 */
+	if (ea_ipm_ResourceAlias_count(state, NULL, NULL, &count) != Ok)
+		return Error;
+	if (count != 1u)
+		return Reject;
 	return Pass;
 }
 

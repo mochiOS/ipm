@@ -190,6 +190,17 @@ static bool same_backings(const ipm_memory_backing_t *left, const ipm_memory_bac
 	return true;
 }
 
+/* 規則からは検査済みの登録だけを参照し、未確定の訂正を初期値にしない。 */
+bool ipm_registered_backings(const ipm_memory_policy_t *policy) {
+	if (!policy || policy->quarantined || !policy->registration) return false;
+	const ipm_memory_registration_t *record = policy->registration;
+	if (record->changed || record->unknown || !record->initial_count ||
+	    record->initial_count != policy->backing_count || !policy->backings) return false;
+
+	return ipm_valid_backings(policy->backings, policy->backing_count) &&
+	       same_backings(policy->backings, record->initial, record->initial_count);
+}
+
 bool ipm_memory_observe_backings(ipm_memory_policy_t *policy, const ipm_memory_backing_t *entries,
 				 size_t count) {
 	if (!policy || !policy->registration) return false;

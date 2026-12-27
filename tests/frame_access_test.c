@@ -120,6 +120,58 @@ static void typed_overlap_requires_registered_memory(void) {
 	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyError);
 }
 
+static bool registered_fact(ipm_observation_t *view, const ipm_fact_t *fact) {
+	(void)view;
+	return fact->kind == IpmMemoryRegion;
+}
+
+static void ledger_invariants_recheck_unchanged_logical_state(void) {
+	static ipm_boot_rules_t rules;
+	if (!overlap_program(&rules.code, 15)) {
+		Assert(false);
+		return;
+	}
+	rules.count = 1;
+	rules.rules[0] = rules.code.instructions;
+	rules.reads[0] = BootLedgerDependency;
+	rules.ledger_required = true;
+
+	const ipm_fact_t fact = {.ref = {1, 1}, .kind = IpmMemoryRegion};
+	Assert(ipm_certify(&rules.initial, &fact, 1, registered_fact));
+	ipm_memory_backing_t entries[] = {{{1, 1}, 4096, 1}, {{2, 2}, 4096, 1}};
+	ipm_memory_registration_t record = {.initial = {entries[0], entries[1]}, .initial_count = 2};
+	ipm_memory_policy_t memory = {
+		.registry = rules.initial, .registration = &record, .backings = entries, .backing_count = 2};
+	const ipm_observation_t context = {.resources = &memory};
+	const ipm_certificates_t *state = &memory.registry;
+
+	Assert(ipm_boot_check_request(&rules, state, state, &context) == IpmPolicyPass);
+	Assert(ipm_boot_check_reissue(&rules, state, &rules.initial, &context) == IpmPolicyPass);
+	Assert(ipm_boot_recheck(&rules, state) == IpmPolicyInvalid);
+	Assert(ipm_boot_check_resume(&rules, state, state) == IpmPolicyInvalid);
+	Assert(ipm_boot_check_repair(&rules, state, state) == IpmPolicyInvalid);
+
+	/* 初回の登録と食い違う場合、重複判定の結果にかかわらず拒否する。 */
+	entries[1].resource.generation++;
+	Assert(ipm_boot_check_request(&rules, state, state, &context) == IpmPolicyInvalid);
+	entries[1] = record.initial[1];
+	record.unknown = true;
+	Assert(ipm_boot_check_request(&rules, state, state, &context) == IpmPolicyInvalid);
+	record.unknown = false;
+	record.changed = true;
+	Assert(ipm_boot_check_reissue(&rules, state, state, &context) == IpmPolicyInvalid);
+	record.changed = false;
+	memory.quarantined = true;
+	Assert(ipm_boot_check_request(&rules, state, state, &context) == IpmPolicyInvalid);
+
+	/* 別の検証済み台帳でも論理状態の一致だけで以前の合格を流用しない。 */
+	memory.quarantined = false;
+	entries[1].base++;
+	record.initial[1] = entries[1];
+	Assert(ipm_boot_check_request(&rules, state, state, &context) == IpmPolicyReject);
+	Assert(ipm_boot_check_reissue(&rules, state, &rules.initial, &context) == IpmPolicyReject);
+}
+
 static void aliases_are_ordered_by_registration(void) {
 	const ipm_memory_backing_t entries[] = {
 		{{4, 1}, 80, 20}, {{7, 3}, 72, 12}, {{10, 1}, 83, 2}, {{12, 2}, 100, 1}};
@@ -493,6 +545,7 @@ int main(void) {
 	RunTest(aliases_are_ordered_by_registration);
 	RunTest(alias_failure_preserves_first_fault);
 	RunTest(typed_overlap_requires_registered_memory);
+	RunTest(ledger_invariants_recheck_unchanged_logical_state);
 	RunTest(overlap_uses_physical_bytes);
 	RunTest(overlap_failure_is_fatal);
 	RunTest(overlap_charges_before_scanning);

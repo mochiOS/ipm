@@ -29,7 +29,7 @@ module ipm {
         ea::PolicyResult mapping();
 
         @ea::invariant
-        @ea::reads("::ipm::MemoryRegion")
+        @ea::reads("::ipm::MemoryRegion,::ipm::ResourceAlias")
         ea::PolicyResult registered();
     };
 };
