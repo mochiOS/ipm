@@ -268,6 +268,20 @@ static uint64_t review_windows(ipm_device_review_t *last) {
 	return call3(WindowDecision, serial, valid ? 1 : 0, last->boot_epoch);
 }
 
+static uint64_t confirm_quarantine(const ipm_device_lease_t *lease, uint64_t epoch) {
+	const ipm_resource_ref_t group = lease->contract.group;
+	if (!epoch || group.generation > UINT32_MAX || lease->sequence > UINT32_MAX)
+		return InvalidArgument;
+
+	/* 起動ごとに一度だけ割り当てる。世代と連番をまとめ、起動番号は全幅で渡す。 */
+	const uint64_t ticket = (group.generation << 32) | lease->sequence;
+#ifdef IPM_TEST_QUARANTINE_EPOCH
+	const uint64_t other = epoch == 1 ? 2 : 1;
+	if (call3(DeviceQuarantined, group.id, ticket, other) != InvalidArgument) finish(103);
+#endif
+	return call3(DeviceQuarantined, group.id, ticket, epoch);
+}
+
 static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *frames,
 			   struct desktop_memory *desktop_memory, uint64_t boot_epoch, ipm_exec_review_t *exec) {
 	*exec = (ipm_exec_review_t){.boot_epoch = boot_epoch};
@@ -298,16 +312,14 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 		const ipm_device_lease_t *lease = desktop[i];
 		if (result != lease->sequence || !quarantine_device(lease)) return false;
 
-		const ipm_resource_ref_t group = lease->contract.group;
-		result = call3(DeviceQuarantined, group.id, group.generation, result);
+		result = confirm_quarantine(lease, boot_epoch);
 	}
 	/* 未確定の I/O は再発行しない。直接割り当ての後に Data の隔離も確認する。 */
 	if (data_volume.lease) {
 		const ipm_device_lease_t *lease = data_volume.lease;
 		ipm_data_stop(&data_volume);
 		if (result != lease->sequence || !quarantine_device(lease)) return false;
-		const ipm_resource_ref_t group = lease->contract.group;
-		call3(DeviceQuarantined, group.id, group.generation, result);
+		confirm_quarantine(lease, boot_epoch);
 		return false;
 	}
 	if (display_lease) return false;
@@ -320,12 +332,11 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 		const ipm_device_lease_t *lease = isolated.leases[i];
 		if (result != lease->sequence || !quarantine_device(lease)) return false;
 
-		const ipm_resource_ref_t group = lease->contract.group;
 #ifdef IPM_TEST_NVME_STALL
 		/* 隔離の記録後に応答だけを止め、mBoot の確認期限を検査する。 */
 		for (;;) __asm__ volatile("pause");
 #endif
-		result = call3(DeviceQuarantined, group.id, group.generation, result);
+		result = confirm_quarantine(lease, boot_epoch);
 	}
 	return false; /* The single-use domain must never be resumed again. */
 }

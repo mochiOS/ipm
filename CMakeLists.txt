@@ -265,6 +265,11 @@ if (IPM_TEST_CODE_EPOCH)
     target_compile_definitions(ipm_domain PRIVATE IPM_TEST_CODE_EPOCH)
 endif()
 
+option(IPM_TEST_QUARANTINE_EPOCH "Check quarantine acknowledgement from a different boot" OFF)
+if (IPM_TEST_QUARANTINE_EPOCH)
+    target_compile_definitions(ipm_domain PRIVATE IPM_TEST_QUARANTINE_EPOCH)
+endif()
+
 option(IPM_TEST_NVME_STALL "Stall before acknowledging isolated NVMe quarantine" OFF)
 if (IPM_TEST_NVME_STALL)
     target_compile_definitions(ipm_domain PRIVATE IPM_TEST_NVME_STALL)
