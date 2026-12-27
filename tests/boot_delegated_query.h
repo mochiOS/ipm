@@ -16,17 +16,25 @@ struct document_read {
 	size_t sends;
 	bool deny_payload;
 	bool deny_accept;
+	bool expire_on_observe;
+	ipm_delegation_boundary_t advance_at;
+	uint64_t latest;
 };
 
 static bool read_authority(void *context, const ipm_delegation_request_t *request,
 			   ipm_delegation_boundary_t boundary) {
 	struct document_read *test = context;
 	if (boundary == IpmDelegatePayload && test->deny_payload) return false;
+	if (test->latest && boundary == test->advance_at) test->clock.latest = test->latest;
 	return next_document_sample(&test->clock, request, boundary);
 }
 
 static bool allow_read(void *context, const ipm_query_grant_t *grant, ipm_query_boundary_t boundary) {
-	const struct document_read *test = context;
+	struct document_read *test = context;
+	if (boundary == IpmQueryObserve && test->expire_on_observe) {
+		test->clock.sequence++;
+		test->clock.latest = 19;
+	}
 	return grant->request.delegated && !(boundary == IpmQueryAccept && test->deny_accept);
 }
 
@@ -152,6 +160,66 @@ static void delegated_query_cutoff(void) {
 		Assert(test.sends == (i < 2 ? 0u : 1u));
 		Assert(test.response.issued.deliveries == test.sends);
 		Assert(test.doc.grant.consumed == (i != 0));
+	}
+}
+
+static void check_query_window(ipm_delegation_boundary_t stage, uint64_t latest) {
+	struct document_read test = {0};
+	if (!bind_read(&test)) {
+		Assert(false);
+		return;
+	}
+
+	/* 委任は20まで有効。照会だけが15で失効し、実際の境界までの遅延は1。 */
+	ipm_time_limit_t limit = {.clock = {.page = &test.clock}, .deadline = {2, 10, 15}};
+	test.query.limit = &limit;
+	test.advance_at = stage;
+	test.latest = latest;
+	read_document(&test);
+
+	const bool accepted = stage == IpmDelegatePayload || latest < 14;
+	const bool delivered = latest < 14;
+	Assert(test.clock.latest == latest);
+	Assert(test.doc.grant.consumed == accepted);
+	Assert(test.response.cancelled == !delivered);
+	Assert(test.sends == (size_t)delivered);
+	Assert(test.response.issued.deliveries == test.sends && test.response.issued.bytes == test.sends);
+	if (delivered) return;
+
+	/* 同じ要求の再送でも、消費済みの委任や取り消した開示は戻らない。 */
+	read_document(&test);
+	Assert(test.doc.grant.consumed == accepted && !test.sends);
+}
+
+static void delegated_query_deadline(void) {
+	for (uint64_t latest = 13; latest <= 15; latest++) {
+		check_query_window(IpmDelegateUse, latest);
+		check_query_window(IpmDelegatePayload, latest);
+	}
+}
+
+static void delegated_query_status_deadline(void) {
+	const uint8_t status[] = {0x83, 0x82, 15, 1, 7, 0xf4};
+	for (unsigned i = 0; i < 2; i++) {
+		struct document_read test = {0};
+		if (!bind_read(&test)) {
+			Assert(false);
+			return;
+		}
+
+		Assert(read_document(&test) == UINT8_MAX);
+		Assert(test.sends == 1 && test.doc.grant.consumed);
+		if (i == 0) {
+			test.expire_on_observe = true;
+			Assert(deliver_document(&test.doc.system, IpmEa01Status, status, sizeof(status)) == 0);
+		} else {
+			test.advance_at = IpmDelegatePayload;
+			test.latest = 19;
+			Assert(read_document(&test) == 0);
+		}
+		Assert(test.clock.latest == 19 && test.sends == 1);
+		Assert(test.response.issued.deliveries == 1 && test.response.issued.bytes == 1);
+		Assert(test.doc.grant.consumed && test.doc.system.record.serial == 7);
 	}
 }
 

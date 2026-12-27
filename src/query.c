@@ -131,9 +131,9 @@ ipm_ea01_result_t ipm_query_accept(const ipm_ea01_scope_config_t *config, size_t
 	const bool pending = query->resolve && !grant->value.size;
 	if (!reason && !(pending ? valid_reservation(&grant->value) : validate_units(grant, query)))
 		reason = IpmEa01ReasonEvaluationError;
-	if (!reason && (!permitted(config, grant, IpmQueryAccept) ||
-	                grant->cancelled || !ipm_time_permits(query->limit) ||
-	                !delegated_value(config, grant, IpmDelegateUse)))
+	/* 委任の認可中にも時刻が進むため、照会自身の期限は認可後に判定する。 */
+	if (!reason && (!permitted(config, grant, IpmQueryAccept) || grant->cancelled ||
+	                !delegated_value(config, grant, IpmDelegateUse) || !ipm_time_permits(query->limit)))
 		reason = IpmEa01ReasonDenied;
 
 	if (reason) {
@@ -221,7 +221,7 @@ bool ipm_query_send(ipm_ea01_scope_t *scope, ipm_query_grant_t *grant,
 
 	const ipm_query_t *query = config->query;
 	if (!permitted(config, grant, IpmQueryDisclose) || grant->cancelled ||
-	    !ipm_time_permits(query->limit) || !delegated_value(config, grant, IpmDelegatePayload)) {
+	    !delegated_value(config, grant, IpmDelegatePayload) || !ipm_time_permits(query->limit)) {
 		ipm_query_cancel(grant);
 		return false;
 	}

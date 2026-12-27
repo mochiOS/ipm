@@ -99,6 +99,43 @@ static void delegated_creation(void) {
 	Assert(doc.grant.consumed && doc.store.version == 1);
 }
 
+struct document_clock {
+	ipm_clock_page_t page;
+	uint64_t latest;
+};
+
+static bool advance_before_commit(void *context, const ipm_delegation_request_t *request,
+				  ipm_delegation_boundary_t boundary) {
+	struct document_clock *clock = context;
+	if (boundary == IpmDelegateUse) clock->page.latest = clock->latest;
+	return next_document_sample(&clock->page, request, boundary);
+}
+
+static void delegated_effect_deadline(void) {
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	for (uint64_t latest = 13; latest <= 15; latest++) {
+		struct delegated_document doc = {0};
+		struct document_clock clock = {.latest = latest};
+		Assert(bind_test_document(&doc, &initial, &clock.page));
+		Assert(deliver_document(&doc.app, IpmEa01Delegate, delegate_create, sizeof(delegate_create)) == 4);
+
+		/* 委任自体が有効な間も、変更の期限と引き渡しの遅延を確定時に検査する。 */
+		ipm_time_limit_t limit = {.clock = {.page = &clock.page}, .deadline = {2, 10, 15}};
+		doc.store.limit = &limit;
+		doc.grant.authorize = advance_before_commit;
+		doc.grant.context = &clock;
+		deliver_document(&doc.system, IpmEa01Submit, delegate_submit, sizeof(delegate_submit));
+		Assert(clock.page.latest == latest && limit.clock.latest == latest);
+		const bool accepted = latest == 13;
+		Assert(doc.grant.consumed == accepted && doc.store.version == (uint64_t)accepted);
+		Assert(doc.store.current.count == (accepted ? 2u : 1u));
+		Assert(doc.system.record.result.phase == (accepted ? IpmEa01Completed : IpmEa01NotIssued));
+
+		deliver_document(&doc.system, IpmEa01Submit, delegate_submit, sizeof(delegate_submit));
+		Assert(doc.grant.consumed == accepted && doc.store.version == (uint64_t)accepted);
+	}
+}
+
 static void denied_delegated_creation(void) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 	for (size_t i = 0; i < 5; i++) {

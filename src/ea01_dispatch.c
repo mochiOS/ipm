@@ -407,6 +407,10 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 			if (ipm_query_send(scope, value, prefix, length)) return 0;
 		}
 
+		/* 照会の検査や本文の送出判定中に、観測に使う委任が失効することもある。 */
+		if (record->delegated && !may_observe(grant, record, source))
+			return no_result(reply, header.sequence);
+
 		/* 本文のない状態応答にも同じ時限を適用する。 */
 		ipm_time_limit_t *limit = scope->config.query->limit;
 		if (limit && (value->cancelled || !ipm_time_permits(limit)))

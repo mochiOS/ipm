@@ -2678,9 +2678,12 @@ int main(int argc, char **argv) {
 	RunTest(authenticated_mode);
 	RunTest(delegated_creation);
 	RunTest(denied_delegated_creation);
+	RunTest(delegated_effect_deadline);
 	RunTest(delegated_query_binding);
 	RunTest(delegated_query_budget);
 	RunTest(delegated_query_cutoff);
+	RunTest(delegated_query_deadline);
+	RunTest(delegated_query_status_deadline);
 	RunTest(delegated_query_lost_reply);
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(concurrent_delegated_creation);
