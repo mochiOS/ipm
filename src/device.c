@@ -170,15 +170,15 @@ const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
 const ipm_device_lease_t *ipm_device_bind_data(ipm_device_table_t *table,
 					      const uint8_t *frame, size_t size) {
 	/* 署名済み構成から mBoot が渡す専用媒体。全 128 MiB が Data のみ。 */
-	if (!table || !frame || size != 48 || frame[0] != 4 || frame[1] != 3 || frame[3] != 1 ||
+	if (!table || !frame || size != 48 || frame[0] != 4 || frame[1] != IpmDataProfile || frame[3] != 1 ||
 	    ipm_read_le16(frame + 4) != 0x18 || ipm_read_le16(frame + 6) != 0x1af4 ||
 	    ipm_read_le16(frame + 8) != 0x1042 || ipm_read_le16(frame + 10) != 0 ||
-	    ipm_read_le64(frame + 24) != 0 || ipm_read_le64(frame + 32) != 262144 ||
+	    ipm_read_le64(frame + 24) != 0 || ipm_read_le64(frame + 32) != IpmDataSectors ||
 	    ipm_read_le32(frame + 40) != 1 || ipm_read_le32(frame + 44) != 1)
 		return NULL;
 
 	const ipm_device_contract_t registered = {
-		.group = {1, 1}, .driver = {2, 1}, .profile = {3, 1}, .expires = UINT64_MAX,
+		.group = {1, 1}, .driver = {2, 1}, .profile = {IpmDataProfile, 1}, .expires = UINT64_MAX,
 	};
 	return bind_function(table, frame, registered, (ipm_device_access_t){0}, UINT64_MAX);
 }

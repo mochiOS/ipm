@@ -29,9 +29,10 @@ bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 		   const ipm_device_lease_t *lease, uint64_t now) {
 	const uint32_t allowed = IpmDataRead | IpmDataWrite | IpmDataFlush;
 	if (!volume || volume->lease || volume->stopped || !policy || !policy->boot_epoch || !lease ||
-	    !same(lease->contract.profile, (ipm_resource_ref_t){3, 1}) ||
+	    !same(lease->contract.profile, (ipm_resource_ref_t){IpmDataProfile, 1}) ||
 	    !policy->client.id || !policy->client.generation || policy->client.id == policy->adapter.id ||
-	    !policy->sectors || policy->sectors > UINT64_MAX - policy->first ||
+	    !policy->sectors || policy->first >= IpmDataSectors ||
+	    policy->sectors > IpmDataSectors - policy->first ||
 	    !policy->rights || (policy->rights & ~allowed) ||
 	    ((policy->rights & IpmDataWrite) && !(policy->rights & IpmDataFlush)))
 		return false;

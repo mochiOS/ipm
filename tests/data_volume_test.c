@@ -130,6 +130,31 @@ static void inventory_and_frames(void) {
 	final_exchange(&fixed, lease);
 }
 
+static void policy_must_fit_medium(void) {
+	setup();
+	ipm_data_volume_t range = {0};
+	ipm_data_policy_t limits = policy;
+	limits.first = 262144 - 8;
+	limits.sectors = 9;
+	Assert(!ipm_data_open(&range, &limits, volume.lease, 1));
+	limits.first = 262144;
+	limits.sectors = 1;
+	Assert(!ipm_data_open(&range, &limits, volume.lease, 1));
+	limits.first = UINT64_MAX;
+	Assert(!ipm_data_open(&range, &limits, volume.lease, 1));
+	limits.first = 1;
+	limits.sectors = UINT64_MAX;
+	Assert(!ipm_data_open(&range, &limits, volume.lease, 1));
+
+	/* 先頭がゼロでない区画でも最終セクターまでは使用できる。 */
+	limits.first = 262144 - 8;
+	limits.sectors = 8;
+	Assert(ipm_data_open(&range, &limits, volume.lease, 1));
+	const ipm_data_request_t end = {1, limits.first, 8, IpmDataWrite};
+	Assert(ipm_data_issue(&range, policy.client, end, 2));
+	Assert(ipm_data_complete(&range, policy.adapter, end, true, 3));
+}
+
 static void extent_and_rights(void) {
 	setup();
 	const ipm_data_request_t invalid[] = {
@@ -301,6 +326,7 @@ static void file_round_trip(void) {
 
 int main(void) {
 	RunTest(inventory_and_frames);
+	RunTest(policy_must_fit_medium);
 	RunTest(extent_and_rights);
 	RunTest(owner_and_sequence);
 	RunTest(uncertain_result);

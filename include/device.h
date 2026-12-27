@@ -98,6 +98,7 @@ const ipm_device_lease_t *ipm_device_bind_block(ipm_device_table_t *table,
 					       const uint8_t *frame, size_t size);
 
 /* 専用 Data 媒体。試験用の単発読み取り契約とは相互に変換しない。 */
+enum { IpmDataProfile = 3, IpmDataSectors = 262144 };
 const ipm_device_lease_t *ipm_device_bind_data(ipm_device_table_t *table,
 					      const uint8_t *frame, size_t size);
 

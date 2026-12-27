@@ -36,7 +36,8 @@ static bool bind_data(size_t size, uint64_t boot_epoch) {
 	const ipm_device_lease_t *lease = ipm_device_bind_data(&devices, page, size);
 	const ipm_data_policy_t policy = {
 		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1},
-		.boot_epoch = boot_epoch, .first = 0, .sectors = 262144, .rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
+		.boot_epoch = boot_epoch, .first = 0, .sectors = IpmDataSectors,
+		.rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
 	};
 	return ipm_data_open(&data_volume, &policy, lease, 0);
 }
