@@ -260,6 +260,11 @@ if (NOT IPM_MNU_QUERIES STREQUAL "" OR NOT IPM_MNU_EFFECTS STREQUAL "" OR repair
     endif ()
 endif ()
 
+option(IPM_TEST_CODE_EPOCH "Check rejection of a different boot epoch during code review" OFF)
+if (IPM_TEST_CODE_EPOCH)
+    target_compile_definitions(ipm_domain PRIVATE IPM_TEST_CODE_EPOCH)
+endif()
+
 option(IPM_TEST_NVME_STALL "Stall before acknowledging isolated NVMe quarantine" OFF)
 if (IPM_TEST_NVME_STALL)
     target_compile_definitions(ipm_domain PRIVATE IPM_TEST_NVME_STALL)

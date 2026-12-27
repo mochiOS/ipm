@@ -106,10 +106,10 @@ static bool code_owner(uint32_t domain) {
 	return false;
 }
 
-static bool check_code_member(uint32_t index, uint32_t count, uint64_t *previous,
+static bool check_code_member(uint64_t epoch, uint32_t index, uint32_t count, uint64_t *previous,
 			      const uint8_t *rule, size_t size) {
 	uint8_t original[4096], candidate[4096];
-	if (call(CodeFetch, 0, index) != 16 || ipm_read_le32(page + 12) != count)
+	if (call3(CodeFetch, 0, index, epoch) != 16 || ipm_read_le32(page + 12) != count)
 		return false;
 
 	ipm_code_page_t target = {
@@ -119,15 +119,15 @@ static bool check_code_member(uint32_t index, uint32_t count, uint64_t *previous
 	    !ipm_code_source(&target, original))
 		return false;
 
-	if (call(CodeFetch, 1, index) != sizeof(candidate)) return false;
+	if (call3(CodeFetch, 1, index, epoch) != sizeof(candidate)) return false;
 	memcpy(candidate, page, sizeof(candidate));
 	*previous = target.guest_page;
 	return ipm_code_matches(&target, rule, size);
 }
 
-static bool check_boot_code(void) {
+static bool check_boot_code(uint64_t epoch) {
 	uint8_t rules[4096];
-	uint64_t size = call(CodeFetch, 2, 0);
+	uint64_t size = call3(CodeFetch, 2, 0, epoch);
 	if (size < 166 || size > sizeof(rules) || call(VerifyCodeRule, size, 0) != size - 64)
 		return false;
 
@@ -136,7 +136,7 @@ static bool check_boot_code(void) {
 	memcpy(rules, page, size);
 	uint64_t previous = 0;
 	if (!memcmp(rules, "mBoot-CodeRule-1", 16))
-		return check_code_member(0, 1, &previous, rules, size);
+		return check_code_member(epoch, 0, 1, &previous, rules, size);
 	if (memcmp(rules, "mBoot-CodeList-1", 16)) return false;
 
 	uint32_t count = ipm_read_le32(rules + 16);
@@ -147,11 +147,24 @@ static bool check_boot_code(void) {
 		size_t length = ipm_read_le32(rules + cursor);
 		cursor += 4;
 		if (length > size - cursor ||
-		    !check_code_member(i, count, &previous, rules + cursor, length))
+		    !check_code_member(epoch, i, count, &previous, rules + cursor, length))
 			return false;
 		cursor += length;
 	}
 	return cursor == size;
+}
+
+static uint64_t decide_code(uint64_t epoch) {
+#ifdef IPM_TEST_CODE_EPOCH
+	/* 別の起動番号で規則を取得できず、判定も消費されないことを確認する。 */
+	const uint64_t other = epoch == 1 ? 2 : 1;
+	if (call3(CodeFetch, 2, 0, other) != InvalidArgument) finish(101);
+#endif
+	const bool valid = check_boot_code(epoch);
+#ifdef IPM_TEST_CODE_EPOCH
+	if (!valid || call3(CodeDecide, 1, 0, other) != InvalidArgument) finish(102);
+#endif
+	return call3(CodeDecide, valid ? 1 : 0, 0, epoch);
 }
 
 enum { DataSubmit = 0x45410120, DataDecide = 0x45410121 };
@@ -267,7 +280,7 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	uint64_t result = call(Ready, 0, 0);
 	/* 専用機器は予約中。実行ページの許可が済むまでドライバーは入場しない。 */
 	if (result == CodeSubmit && !isolated.count && !block_lease)
-		result = call(CodeDecide, check_boot_code() ? 1 : 0, 0);
+		result = decide_code(boot_epoch);
 	while (!block_lease) {
 		if (result == ExecSubmit)
 			result = decide_exec(exec);
@@ -301,7 +314,7 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	if (!isolated.count) return result == 0;
 
 	if (result == CodeSubmit)
-		result = call(CodeDecide, check_boot_code() ? 1 : 0, 0);
+		result = decide_code(boot_epoch);
 
 	for (size_t i = 0; i < isolated.count; ++i) {
 		const ipm_device_lease_t *lease = isolated.leases[i];
