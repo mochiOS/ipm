@@ -18,7 +18,9 @@ static void test_effect(const char *operation, uint8_t serial, uint8_t authority
 	const uint8_t ack[] = {0x82, 0x82, 22, 1, serial};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 	const uint64_t seq = 4 * serial;
-	request(IpmEa01Submit, seq, submit, sizeof(submit), expected, sizeof(expected));
+	const size_t length = client_frame(IpmEa01Submit, seq, submit, sizeof(submit));
+	if (serial == 2) CheckChannel(effect, length);
+	expect_message(length, seq, expected, sizeof(expected));
 	request(IpmEa01Submit, seq + 1, submit, sizeof(submit), expected, sizeof(expected));
 	request(IpmEa01Ack, seq + 2, ack, sizeof(ack), retired, sizeof(retired));
 }
@@ -256,7 +258,7 @@ static void test_submit(void) {
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
 	return;
 #endif
-	request(IpmEa01Submit, 11, submit, sizeof(submit), value, sizeof(value));
+	ChannelRequest(query, IpmEa01Submit, 11, submit, value);
 	test_effect("set", 3, 23, 0, 8, 0);
 
 	/* 返却枠が残っていても確定後の再送には値を含めない。 */
@@ -271,7 +273,7 @@ static void test_submit(void) {
 
 	uint8_t ack[] = {0x82, 0x82, 21, 1, 1};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
-	request(IpmEa01Ack, 31, ack, sizeof(ack), retired, sizeof(retired));
+	ChannelRequest(ack, IpmEa01Ack, 31, ack, retired);
 
 	test_effect("aud", 8, 23, 1, 0, 0);
 	test_effect("tie", 9, 23, 0, 1, 0);
@@ -294,7 +296,7 @@ static void test_submit(void) {
 
 	const uint8_t stop[] = {0x81, 0x82, 23, 1};
 	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 0x18, 24, 1, 2};
-	request(IpmEa01ControlStop, 96, stop, sizeof(stop), stopped, sizeof(stopped));
+	ChannelRequest(effect_stop, IpmEa01ControlStop, 96, stop, stopped);
 
 	/* 変更の停止後も独立した照会から最後に確定した値を読める。 */
 	submit[4] = value[7] = ack[4] = 2;
@@ -311,11 +313,14 @@ static void test_submit(void) {
 	/* 照会の停止と、残っている開示記録の回収を別の要求で行う。 */
 	const uint8_t close_read[] = {0x81, 0x82, 19, 1};
 	const uint8_t read_stopped[] = {0x83, 0, 2, 0x82, 0x82, 20, 1, 2};
-	request(IpmEa01ControlStop, 101, close_read, sizeof(close_read), read_stopped, sizeof(read_stopped));
+	ChannelRequest(query_stop, IpmEa01ControlStop, 101, close_read, read_stopped);
 	value[11] = 0xf6;
 	request(IpmEa01Submit, 102, submit, sizeof(submit), value, sizeof(value));
 	ack[4] = 3;
 	request(IpmEa01Ack, 103, ack, sizeof(ack), retired, sizeof(retired));
+#ifdef IPM_TEST_REPLAY_CHANNEL
+	report("EA channel: prior query, effect, ACK and both stops rejected\n");
+#endif
 
 	submit[2] = 22;
 	submit[27] = 23;

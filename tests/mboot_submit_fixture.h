@@ -428,11 +428,9 @@ static const uint8_t *exchange_message(size_t length, uint64_t sequence, size_t 
 	return checked_reply(received, sequence, expected_size);
 }
 
-static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uint8_t *payload,
-				     size_t size, size_t expected_size) {
-	const size_t length = client_frame(kind, sequence, payload, size);
-	return exchange_message(length, sequence, expected_size);
-}
+#if defined(IPM_TEST_RECORD_CHANNEL) || defined(IPM_TEST_REPLAY_CHANNEL)
+#include "mboot_channel_replay.h"
+#endif
 
 #ifdef IPM_TEST_BUDGET_STOP
 /* 先の要求を IPM が取り込むまでポートは満杯。停止要求が受理されたら再送しない。 */
@@ -454,16 +452,32 @@ static uint64_t queue_stop(const uint8_t *stop, size_t size) {
 }
 #endif
 
-static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
-		    size_t size, const uint8_t *expected, size_t expected_size) {
+static void expect_message(size_t length, uint64_t sequence, const uint8_t *expected, size_t expected_size) {
 #if IPM_MBOOT_DOMAIN == 1
 	uint8_t encoded[MailboxLimit];
 	expected_size = system_body(IpmEa01Reply, expected, expected_size, encoded);
 	expected = encoded;
 #endif
-	const uint8_t *reply = exchange_frame(kind, sequence, payload, size, expected_size);
+	const uint8_t *reply = exchange_message(length, sequence, expected_size);
 	if (memcmp(reply, expected, expected_size)) finish(4);
 }
+
+static void request(uint16_t kind, uint64_t sequence, const uint8_t *payload,
+		    size_t size, const uint8_t *expected, size_t expected_size) {
+	const size_t length = client_frame(kind, sequence, payload, size);
+	expect_message(length, sequence, expected, expected_size);
+}
+
+#ifndef CheckChannel
+#define CheckChannel(name, length) ((void)0)
+#endif
+
+/* 初回に記録するのは、次の送信で実際に使うバッファ。 */
+#define ChannelRequest(name, kind, sequence, body, expected) do { \
+	const size_t bytes = client_frame(kind, sequence, body, sizeof(body)); \
+	CheckChannel(name, bytes); \
+	expect_message(bytes, sequence, expected, sizeof(expected)); \
+} while (0)
 
 /* この試験の操作結果は全フィールドが 1 バイトの CBOR 値。 */
 static inline void request_summary(uint64_t sequence, const uint8_t status[6],
@@ -1218,7 +1232,8 @@ static uint64_t request_after_stop(uint8_t *submit, size_t size, uint8_t expecte
 		submit[4] = expected[7] = serial;
 		uint8_t encoded[MailboxLimit];
 		const size_t length = system_body(IpmEa01Reply, expected, 12, encoded);
-		const uint8_t *reply = exchange_frame(IpmEa01Submit, sequence++, submit, size, length);
+		const size_t bytes = client_frame(IpmEa01Submit, sequence, submit, size);
+		const uint8_t *reply = exchange_message(bytes, sequence++, length);
 		if (!memcmp(reply, encoded, length)) return sequence;
 
 		const uint8_t conflict[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, serial, 0, 2, 3, 0xf6};
@@ -1249,6 +1264,9 @@ static size_t document_frame(uint16_t kind, uint64_t sequence, const struct docu
 static void check_document(uint16_t kind, uint64_t sequence, const struct document_packet *packet,
 			   const uint8_t *expected, size_t size) {
 	const size_t length = document_frame(kind, sequence, packet);
+#if IPM_MBOOT_DOMAIN == 3
+	if (kind == IpmEa01Delegate && size > 4) CheckChannel(delegate, length);
+#endif
 	const uint8_t *reply = exchange_message(length, sequence, size);
 	if (memcmp(reply, expected, size)) finish(4);
 }
@@ -1277,6 +1295,9 @@ static void test_document(void) {
 
 	const struct document_packet response = encode_document(DocumentDenied, epochs);
 	check_document(IpmEa01Delegate, 90, &valid, response.bytes, response.size);
+#ifdef IPM_TEST_REPLAY_CHANNEL
+	report("EA channel: prior delegation rejected\n");
+#endif
 	report("EA01 DELEGATE: unbounded clock denied creation\n");
 #endif
 }
@@ -1610,7 +1631,7 @@ static void test_submit(void) {
 	submit[generation] = 1;
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(7);
 
-	request(IpmEa01Submit, 1, submit, sizeof(submit), done, sizeof(done));
+	ChannelRequest(mapping, IpmEa01Submit, 1, submit, done);
 #ifdef IPM_MBOOT_SERVICE
 	for (size_t i = 0; i < WordsPerPage; i++) {
 		if (window[FirstPage][i] != 0) finish(5);
@@ -1655,12 +1676,12 @@ static void test_submit(void) {
 	request(IpmEa01Ack, 5, stale_ack, sizeof(stale_ack), denied, sizeof(denied));
 	request(IpmEa01ControlStop, 5, stale_stop, sizeof(stale_stop), denied, sizeof(denied));
 	report("EA01 MAP: stale references rejected\n");
-	request(IpmEa01Status, 5, status, sizeof(status), done, sizeof(done));
+	ChannelRequest(status, IpmEa01Status, 5, status, done);
 	report("EA01 SUBMIT: mapped page observed; replay and STATUS match\n");
 	submit[4] = 8;
 	request(IpmEa01Submit, 6, submit, sizeof(submit), denied, sizeof(denied));
 	request(IpmEa01ControlStatus, 7, control, sizeof(control), denied, sizeof(denied));
-	request(IpmEa01ControlStop, 8, stop, sizeof(stop), stopped, sizeof(stopped));
+	ChannelRequest(stop, IpmEa01ControlStop, 8, stop, stopped);
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(6);
 #ifdef IPM_MBOOT_RANGE
 	report("EA MAP: two pages restored; adjacent page stayed private\n");
@@ -1675,7 +1696,10 @@ static void test_submit(void) {
 #else
 	request(IpmEa01ControlStop, 9, stop, sizeof(stop), stopped, sizeof(stopped));
 #endif
-	request(IpmEa01Ack, 10, ack, sizeof(ack), retired, sizeof(retired));
+	ChannelRequest(ack, IpmEa01Ack, 10, ack, retired);
+#ifdef IPM_TEST_REPLAY_CHANNEL
+	report("EA channel: prior mapping, status, ACK and stop rejected\n");
+#endif
 	request(IpmEa01Status, 11, status, sizeof(status), denied, sizeof(denied));
 	request(IpmEa01ControlStatus, 12, control, sizeof(control), stopped, sizeof(stopped));
 #ifdef IPM_MEASURE_STATUS
