@@ -48,19 +48,25 @@ static bool matches_contract(const ipm_memory_object_t *object, const ipm_memory
 }
 
 /* 通常は登録順のまま照合し、順序が変わった場合だけ識別子を探す。 */
-static bool registered_object(const ipm_memory_policy_t *policy, size_t index) {
-	if (!policy->registered) return policy->registered_count == 0;
-	if (policy->count != policy->registered_count || policy->registered == policy->objects)
-		return false;
+static size_t registered_index(const ipm_memory_policy_t *policy, size_t index) {
+	const uint64_t id = policy->objects[index].ref.id;
+	if (id == policy->registered[index].ref.id) return index;
+	for (size_t i = 0; i < policy->count; i++) {
+		if (id == policy->registered[i].ref.id) return i;
+	}
+	return policy->count;
+}
+
+static bool registered_object(const ipm_memory_policy_t *policy, size_t index, uint8_t *lifecycle) {
+	const size_t slot = registered_index(policy, index);
+	if (slot == policy->count) return false;
 
 	const ipm_memory_object_t *object = &policy->objects[index];
-	if (object->ref.id == policy->registered[index].ref.id)
-		return matches_contract(object, &policy->registered[index]);
-	for (size_t i = 0; i < policy->count; i++) {
-		if (object->ref.id == policy->registered[i].ref.id)
-			return matches_contract(object, &policy->registered[i]);
-	}
-	return false;
+	const ipm_memory_object_t *base = &policy->registered[slot];
+	if (object->state < base->state || object->state < policy->lifecycle[slot] ||
+	    !matches_contract(object, base)) return false;
+	lifecycle[slot] = (uint8_t)object->state;
+	return true;
 }
 
 static bool project(const ipm_memory_object_t *object, ipm_fact_t *fact) {
@@ -170,12 +176,24 @@ static bool certify_current(ipm_memory_policy_t *policy) {
 	    policy->count > IpmInvariantCapacity || !preserves_limits(policy))
 		return false;
 
+	if (policy->lifecycle_count && policy->registered_count != policy->lifecycle_count) return false;
+	if (policy->registered_count != (policy->registered ? policy->count : 0) ||
+	    policy->registered == policy->objects) return false;
+
 	ipm_fact_t facts[IpmInvariantCapacity];
+	uint8_t lifecycle[IpmInvariantCapacity] = {0};
 	for (size_t i = 0; i < policy->count; i++) {
-		if (!registered_object(policy, i) || !project(&policy->objects[i], &facts[i]))
-			return false;
+		if (!project(&policy->objects[i], &facts[i])) return false;
+		if (policy->registered && !registered_object(policy, i, lifecycle)) return false;
 	}
-	return ipm_certify(&policy->registry, facts, policy->count, consistent);
+
+	/* 全対象の参照を検査してから、登録時の世代ごとに退役・破棄を記録する。 */
+	if (!ipm_certify(&policy->registry, facts, policy->count, consistent)) return false;
+	if (policy->registered) {
+		memcpy(policy->lifecycle, lifecycle, sizeof(lifecycle));
+		policy->lifecycle_count = (uint8_t)policy->count;
+	}
+	return true;
 }
 
 static bool quarantine(ipm_memory_policy_t *policy) {

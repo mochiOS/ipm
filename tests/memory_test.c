@@ -592,14 +592,18 @@ static void retiring_space_holds_owner(void) {
 	Assert(ipm_memory_certify(&policy));
 }
 
+static void setup_registered(struct fixture *test, ipm_memory_object_t original[7]) {
+	setup(test);
+	memcpy(original, test->objects, sizeof(test->objects));
+	test->policy.registered = original;
+	test->policy.registered_count = test->policy.count;
+	test->policy.fallback = test->objects[4].ref;
+}
+
 static void premature_owner_collection_closes_gate(void) {
 	struct fixture test;
-	setup(&test);
 	ipm_memory_object_t original[7];
-	memcpy(original, test.objects, sizeof(original));
-	test.policy.registered = original;
-	test.policy.registered_count = 7;
-	test.policy.fallback = test.objects[4].ref;
+	setup_registered(&test, original);
 	Assert(ipm_memory_certify(&test.policy));
 
 	/* 全利用を停止しても、空間3から所有者1への保持は残る。 */
@@ -617,6 +621,86 @@ static void premature_owner_collection_closes_gate(void) {
 	Assert(ipm_memory_confirm_quarantine(&test.policy));
 	Assert(test.closes == 2 && test.policy.gate_closed);
 	denied(&test);
+}
+
+/* 証票の再作成と格納順の変更を挟んでも、固定した世代の寿命は巻き戻せない。 */
+static void fixed_lifetime_is_monotonic(void) {
+	for (size_t i = 0; i < 7; i++) {
+		struct fixture test;
+		ipm_memory_object_t original[7];
+		setup_registered(&test, original);
+
+		Assert(ipm_memory_certify(&test.policy));
+		for (size_t j = 0; j < 7; j++) test.objects[j].state = IpmRetiring;
+		Assert(ipm_memory_certify(&test.policy));
+		ipm_invalidate(&test.policy.registry);
+
+		const size_t next = (i + 1) % 7;
+		test.objects[i] = test.objects[next];
+		test.objects[next] = original[i];
+		test.objects[next].state = IpmRetiring;
+		Assert(ipm_memory_certify(&test.policy));
+
+		test.objects[next].state = IpmActive;
+		test.objects[next].version++;
+		Assert(!ipm_memory_certify(&test.policy));
+		Assert(test.policy.quarantined && !test.policy.registry.rule && test.closes == 1);
+	}
+}
+
+static void retirement_follows_the_registered_object(void) {
+	struct fixture test;
+	ipm_memory_object_t original[7];
+	setup_registered(&test, original);
+
+	test.objects[2].state = IpmRetiring;
+	Assert(ipm_memory_certify(&test.policy));
+	ipm_invalidate(&test.policy.registry);
+	const ipm_memory_object_t space = test.objects[2];
+	test.objects[2] = test.objects[0];
+	test.objects[0] = space;
+	Assert(ipm_memory_certify(&test.policy));
+	denied(&test);
+	Assert(!test.policy.quarantined);
+
+	test.objects[0] = original[2];
+	denied(&test);
+	Assert(test.policy.quarantined && !test.policy.registry.rule);
+}
+
+static void closed_space_rejects_reload(void) {
+	struct fixture test;
+	ipm_memory_object_t original[7];
+	setup_registered(&test, original);
+
+	ipm_memory_object_t *space = &test.objects[2];
+	space->state = IpmRetiring;
+	Assert(ipm_memory_certify(&test.policy));
+	space->state = IpmDestroyed;
+	Assert(ipm_memory_certify(&test.policy));
+	ipm_invalidate(&test.policy.registry);
+	space->state = IpmRetiring;
+	Assert(!ipm_memory_certify(&test.policy));
+
+	*space = original[2];
+	denied(&test);
+	Assert(test.policy.quarantined && !test.policy.registry.rule);
+}
+
+static void retirement_requires_original_registration(void) {
+	struct fixture test;
+	ipm_memory_object_t original[7];
+	setup_registered(&test, original);
+	test.objects[2].state = IpmRetiring;
+	Assert(ipm_memory_certify(&test.policy));
+
+	/* 証票と原本を外しても、未登録の台帳として再検査させない。 */
+	ipm_invalidate(&test.policy.registry);
+	test.policy.registered = NULL;
+	test.policy.registered_count = 0;
+	test.objects[2] = original[2];
+	denied(&test);
+	Assert(test.policy.quarantined && test.closes == 1);
 }
 
 static void registry_tracks_live_relations(void) {
@@ -1571,6 +1655,10 @@ int main(void) {
 	RunTest(cutoff_survives_lost_reply_and_retirement);
 	RunTest(retiring_space_holds_owner);
 	RunTest(premature_owner_collection_closes_gate);
+	RunTest(fixed_lifetime_is_monotonic);
+	RunTest(retirement_follows_the_registered_object);
+	RunTest(closed_space_rejects_reload);
+	RunTest(retirement_requires_original_registration);
 	RunTest(registry_tracks_live_relations);
 	RunTest(parent_range_cannot_reopen_a_child);
 	RunTest(child_can_use_the_surviving_intersection);

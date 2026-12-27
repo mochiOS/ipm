@@ -321,6 +321,19 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool ac
 		return;
 	}
 
+#ifdef IPM_TEST_RETIRED_SPACE
+	/* 停止通知の後で空間が退役し、再認可の直前に旧版が戻った場合を検査する。 */
+	ipm_memory_object_t *space = &policy->objects[2];
+	if (space->type != IpmAddressSpace || space->state != IpmActive ||
+	    space->ref.id != recovery_mapping.space.id ||
+	    space->ref.generation != recovery_mapping.space.generation) finish(112);
+	space->state = IpmRetiring;
+	if (!ipm_memory_certify(policy)) finish(113);
+	space->state = IpmActive;
+	static const char retired[] = "EA recovery: retired space reloaded before review\n";
+	call(Console, (uintptr_t)retired, sizeof(retired) - 1);
+#endif
+
 	/* 再申請の認証と資源を再利用する権限は別々に検査する。 */
 	if (ipm_memory_reauthorize(policy, &recovery_mapping, recovery_authority)) {
 		retired_length = policy->plan_size;
@@ -967,9 +980,15 @@ static ipm_memory_capability_t serve(
 	if (!parent->time_restricted || parent->closing || parent->remaining != 1 ||
 	    parent->mask != UINT64_MAX || objects[5].version != 3) finish(53);
 #endif
-#if defined(IPM_TEST_CHANGED_STOP) || defined(IPM_TEST_MOVED_BACKING)
+#if defined(IPM_TEST_CHANGED_STOP) || defined(IPM_TEST_MOVED_BACKING) || defined(IPM_TEST_RETIRED_SPACE)
 	if (!recovery_notified || recovery_pending || policy.permit != &permit || retired_length ||
 	    !policy.plan_size || objects[5].value.capability.remaining != 1) finish(93);
+#endif
+#ifdef IPM_TEST_RETIRED_SPACE
+	if (!policy.quarantined || !policy.gate_closed || policy.registry.rule ||
+	    policy.lifecycle[2] != IpmRetiring || registration.changed) finish(114);
+	static const char blocked[] = "EA recovery: retired space quarantined with spare authority\n";
+	call(Console, (uintptr_t)blocked, sizeof(blocked) - 1);
 #endif
 #ifdef IPM_TEST_PUBLICATION_BACKING
 	if (!recovery_notified || recovery_pending || policy.permit != &successor || !retired_length ||

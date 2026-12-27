@@ -216,6 +216,9 @@ typedef struct ipm_memory_policy {
 	ipm_memory_limit_t limits[IpmInvariantCapacity];
 	size_t limit_count;
 	ipm_memory_registration_t *registration;
+	/* 登録原本の順に、証票を破棄しても維持する寿命の下限。 */
+	uint8_t lifecycle[IpmInvariantCapacity];
+	uint8_t lifecycle_count;
 } ipm_memory_policy_t;
 
 /* 保護された提供元が、発行と直列化して新しい台帳を通知する。 */
