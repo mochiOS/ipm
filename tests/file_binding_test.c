@@ -5,6 +5,7 @@
 
 #include "storage_fixture.h"
 #include "../src/directory.h"
+#include "data_reservation.h"
 
 #ifdef IPM_TEST_POSIX
 #include <stdio.h>
@@ -194,12 +195,19 @@ static void initialize_before_publication(void) {
 	struct fixture *request = &test.file;
 	ipm_storage_t *file = &request->storage;
 	register_file(request);
+	ipm_device_table_t table = {0};
+	ipm_data_volume_t disk = {0};
+	const ipm_data_policy_t policy = raw_policy(&request->registry);
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	reject_raw(&disk, 19, 2);
 	Assert(!ipm_storage_visible(file, file->file, 0));
 	Assert(submit(request, 1, 8, false, 512, 512).phase == IpmEa01NotIssued);
 	Assert(submit(request, 2, 9, true, 0, 0).phase == IpmEa01NotIssued);
 	Assert(bind_request(request, 3, 2, 20, 9).phase == IpmEa01InProgress);
 	const ipm_storage_ticket_t first = request->ticket;
 	Assert(first.first_block == 20 && first.blocks == 8 && request->calls == 1);
+	reject_raw(&disk, 28, 2);
 	Assert(!change_name(&test, 2, false));
 	Assert(!ipm_storage_initialize_next(file) && !ipm_storage_publish(file));
 	Assert(complete(request, 4096, true));
@@ -222,7 +230,10 @@ static void initialize_before_publication(void) {
 	Assert(submit(request, 5, 8, false, 512, 512).phase == IpmEa01InProgress);
 	Assert(complete(request, 512, true) && ipm_storage_publish(file) && file->version == 2);
 	Assert(submit(request, 6, 9, true, 0, 0).outcome == IpmEa01OutcomeSuccess);
+	reject_raw(&disk, 21, 1);
 	Assert(change_name(&test, 3, false) && change_name(&test, 4, true));
+	reject_raw(&disk, 20, 8);
+	Assert(!disk.unflushed.groups);
 	Assert(!ipm_storage_visible(file, file->file, 2) && file->sealed);
 	Assert(test.entries[0].reservation == file && !test.entries[1].reservation);
 	Assert(test.entries[1].file.id != file->file.id && test.media[2 * IpmStorageBlock] == 7);
@@ -430,6 +441,9 @@ int main(void) {
 #ifdef IPM_TEST_POSIX
 	RunTest(initialize_temporary_file);
 #endif
+	RunTest(reserved_frames);
+	RunTest(reserved_partition_aliases);
+	RunTest(data_registration_and_stop);
 	RunTest(reservation_needs_owner_and_exclusivity);
 	RunTest(binding_requires_both_rights_and_exact_range);
 	RunTest(stop_before_initialization_commit);

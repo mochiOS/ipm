@@ -5,6 +5,7 @@
 
 #include "data_volume.h"
 #include "ipm_endian.h"
+#include "storage_internal.h"
 
 #include <string.h>
 
@@ -22,16 +23,54 @@ static bool assigned(const ipm_data_policy_t *policy, const ipm_device_lease_t *
 	       ipm_device_unchanged(original, lease);
 }
 
+static bool changed(const ipm_data_policy_t *policy) {
+	return policy->files && __atomic_load_n(&policy->files->changed, __ATOMIC_ACQUIRE);
+}
+
 /* 時計と割当の観測は単調に進める。後から古い対応が戻っても再開しない。 */
 static bool active(ipm_data_volume_t *volume, uint64_t now) {
 	if (volume->stopped || !volume->lease) return false;
-	if (now < volume->last_time || !assigned(&volume->policy, &volume->original, volume->lease, now)) {
+	if (now < volume->last_time || changed(&volume->policy) ||
+	    !assigned(&volume->policy, &volume->original, volume->lease, now)) {
 		ipm_data_stop(volume);
 		return false;
 	}
 
 	volume->last_time = now;
 	return true;
+}
+
+/* ファイル側の登録が終わり、どちらの受付も開始していない時点で一度だけ照合する。 */
+static bool valid_files(const ipm_data_policy_t *policy) {
+	const ipm_storage_registry_t *files = policy->files;
+	if (!files) return !policy->space.id && !policy->space.generation;
+	if (!files->entries || !files->count || changed(policy)) return false;
+
+	for (size_t i = 0; i < files->count; ++i) {
+		const ipm_storage_extent_t *entry = &files->entries[i];
+		const ipm_storage_t *file = entry->storage;
+		if (!file || file->registry != files || file->slot != i || !ipm_storage_registered(file) ||
+		    !same(entry->backing.space, policy->space) || entry->adapter.id != policy->adapter.id ||
+		    entry->adapter.generation != policy->adapter.generation ||
+		    entry->backing.base >= IpmDataSectors ||
+		    entry->backing.blocks > IpmDataSectors - entry->backing.base ||
+		    entry->first_block >= entry->backing.blocks || !entry->blocks ||
+		    entry->blocks > entry->backing.blocks - entry->first_block)
+			return false;
+	}
+	return true;
+}
+
+/* 公開前の予約や名前を外した範囲も同じように除外する。 */
+static void reserve_file(ipm_data_volume_t *volume, const ipm_storage_extent_t *file) {
+	uint64_t first = file->backing.base + file->first_block;
+	const uint64_t end = first + file->blocks;
+	while (first < end) {
+		const unsigned offset = first % 64;
+		const uint64_t count = end - first < 64 - offset ? end - first : 64 - offset;
+		volume->reserved[first / 64] |= (UINT64_MAX >> (64 - count)) << offset;
+		first += count;
+	}
 }
 
 bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
@@ -48,13 +87,15 @@ bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 
 	/* 大きな未同期表はスタックに複製しない。割当を確認してから受付を開く。 */
 	const ipm_device_lease_t original = *lease;
-	if (!assigned(policy, &original, lease, now)) return false;
+	if (!assigned(policy, &original, lease, now) || !valid_files(policy)) return false;
 	const ipm_data_policy_t fixed = *policy;
 	memset(volume, 0, sizeof(*volume));
 	volume->policy = fixed;
 	volume->original = original;
 	volume->lease = lease;
 	volume->last_time = now;
+	if (!fixed.files) return true;
+	for (size_t i = 0; i < fixed.files->count; ++i) reserve_file(volume, &fixed.files->entries[i]);
 	return true;
 }
 
@@ -91,30 +132,44 @@ static void mark_word(ipm_data_volume_t *volume, size_t word, uint64_t mask) {
 	map->groups |= group_bit;
 }
 
-/* 1 回の転送は最大 8 セクターなので、境界をまたいでも 2 語に収まる。 */
-static void mark_write(ipm_data_volume_t *volume, ipm_data_request_t request) {
+/* 検査済みの転送は最大 8 セクター。両端の予約を照合してから未同期範囲を記録する。 */
+static bool accept_transfer(ipm_data_volume_t *volume, ipm_data_request_t request) {
+	if (request.operation == IpmDataFlush) return true;
+
 	const size_t word = request.lba / 64;
 	const unsigned start = request.lba % 64;
 	const uint64_t mask = (UINT64_C(1) << request.sectors) - 1;
-	mark_word(volume, word, mask << start);
-	if (start + request.sectors > 64) mark_word(volume, word + 1, mask >> (64 - start));
+	const uint64_t first = mask << start;
+	const uint64_t next = start + request.sectors > 64 ? mask >> (64 - start) : 0;
+	if (volume->policy.files &&
+	    ((volume->reserved[word] & first) || (next && (volume->reserved[word + 1] & next))))
+		return false;
+
+	if (request.operation == IpmDataWrite) {
+		mark_word(volume, word, first);
+		if (next) mark_word(volume, word + 1, next);
+	}
+	return true;
 }
 
 bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
 		    ipm_data_request_t request, uint64_t now) {
 	if (!volume || !active(volume, now) || !same(client, volume->policy.client) ||
 	    volume->pending.serial || volume->issued == UINT64_MAX ||
-	    request.serial != volume->issued + 1 || !permitted(&volume->policy, request))
+	    request.serial != volume->issued + 1 || !permitted(&volume->policy, request) ||
+	    !accept_transfer(volume, request))
 		return false;
 
-	if (request.operation == IpmDataWrite) mark_write(volume, request);
 	volume->pending = request;
 	volume->issued = request.serial;
 	return true;
 }
 
 void ipm_data_stop(ipm_data_volume_t *volume) {
-	if (volume) volume->stopped = true;
+	if (!volume || volume->stopped) return;
+	volume->stopped = true;
+	if (volume->policy.files && !changed(&volume->policy))
+		ipm_storage_observe_backing(volume->policy.files, SIZE_MAX, NULL);
 }
 
 bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,

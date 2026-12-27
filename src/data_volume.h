@@ -21,6 +21,9 @@ typedef struct ipm_data_policy {
 	ipm_resource_ref_t client, adapter, group;
 	uint64_t first, sectors, boot_epoch;
 	uint32_t rights;
+	/* 専用媒体の先頭を原点とする共通空間。ファイル表と対で登録する。 */
+	ipm_resource_ref_t space;
+	struct ipm_storage_registry *files;
 } ipm_data_policy_t;
 
 /* 下位表は上位のビットが立っている間だけ有効。同期時は最上段だけを消す。 */
@@ -42,6 +45,7 @@ typedef struct ipm_data_volume {
 	/* 停止時に pending が残り、正当な失敗報告もなければ結果は不明。 */
 	bool stopped, reported_failure;
 	ipm_data_writes_t unflushed;
+	uint64_t reserved[IpmDataWords];
 } ipm_data_volume_t;
 
 /* 媒体先頭から 64 セクター単位で未同期箇所を返す。最下位ビットが先頭。 */
