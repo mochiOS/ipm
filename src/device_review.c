@@ -7,9 +7,57 @@
 #include "input.h"
 #include "display.h"
 #include "ipm_endian.h"
+#include "memory_claim.h"
+#include "ea01_ref.h"
 
 /* mBoot の検査開始時刻の差。前回の応答にかかった時間は加算しない。 */
 enum { ReviewIntervalMs = 5000, ReviewTimeoutMs = 2 * ReviewIntervalMs };
+
+static bool same_reader(const ipm_frame_slot_t *slot, const ipm_device_lease_t *lease) {
+	const ipm_device_contract_t *contract = &lease->contract;
+	if (contract->profile.id == IpmDisplayProfile)
+		return slot->reader.id == contract->driver.id &&
+		       slot->reader.generation == contract->driver.generation;
+
+	return contract->profile.id == IpmInputProfile &&
+	       slot->reader.id == 1 && slot->reader.generation == 1;
+}
+
+/* 公開時の検査窓は既に解除されている。予約の同一性だけを検査し、内容は読まない。 */
+static bool same_share(const ipm_device_share_t *share, const ipm_device_lease_t *lease, size_t bytes) {
+	const ipm_memory_policy_t *memory = share->memory;
+	const ipm_frame_slot_t *slot = share->slot;
+	if (!memory || !slot || !lease || !bytes || memory->gate_closed ||
+	    memory->allocation != slot || slot->owner != memory || slot->closing ||
+	    slot->mode != IpmFixedRegion || !ipm_current_backings(memory)) return false;
+
+	const ipm_frame_ticket_t ticket = share->ticket;
+	if (!ticket.sequence || ticket.sequence != slot->ticket.sequence ||
+	    !same_ref(ticket.domain, slot->ticket.domain) || ticket.epoch != slot->ticket.epoch ||
+	    lease->phase != IpmDeviceIssued || !lease->sequence ||
+	    lease->sequence != share->device_sequence || !same_reader(slot, lease)) return false;
+
+	const ipm_memory_range_t claim = memory->fixed_claim;
+	ipm_physical_range_t range;
+	return memory->backing_count == 1 && memory->backings[0].size == bytes &&
+	       claim.resource.id == share->resource.id && claim.resource.generation == share->resource.generation &&
+	       claim.length == bytes && ipm_physical_range(memory, claim, &range) &&
+	       range.start == share->base && (uintptr_t)slot->window == range.start &&
+	       slot->first == range.start >> 12 && slot->last == (range.end - 1) >> 12;
+}
+
+bool ipm_device_record_share(ipm_device_share_t *share, const ipm_memory_policy_t *memory,
+			     const ipm_device_lease_t *lease, size_t bytes) {
+	if (!share || share->memory || !memory || !memory->allocation || !lease) return false;
+	const ipm_frame_slot_t *slot = memory->allocation;
+	const ipm_device_share_t initial = {
+		.memory = memory, .slot = slot, .ticket = slot->ticket, .resource = memory->fixed_claim.resource,
+		.device_sequence = lease->sequence, .base = (uintptr_t)slot->window};
+	if (!same_share(&initial, lease, bytes)) return false;
+
+	*share = initial;
+	return true;
+}
 
 /* 両機器と共有先を一括で検査する。どれか一つでも拒否したら前回の記録を保つ。 */
 bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t size,
@@ -28,6 +76,10 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 
 	const uint64_t interval = elapsed - last->elapsed_ms;
 	if (interval < ReviewIntervalMs || interval >= ReviewTimeoutMs) return false;
+
+	if (!same_share(&last->display, display, display_bytes) ||
+	    (input ? !same_share(&last->input, input, IpmInputBytes) : last->input.memory != NULL))
+		return false;
 
 	const uint8_t *policy = page + 16;
 	if (!ipm_device_recheck_window(display, policy, policy + span, span, elapsed))

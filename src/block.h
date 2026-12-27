@@ -197,7 +197,7 @@ static void prepare_region(struct shared_region *region, uint64_t id, uintptr_t 
 
 /* 起動用の画面は固定寸法。検査用の読み取り窓は承認時に mBoot が解除する。 */
 static bool approve_display(const struct boot_prefix *info, ipm_frame_table_t *frames,
-			    struct shared_region *region) {
+			    struct shared_region *region, ipm_device_share_t *share) {
 	enum { Width = DisplayWidth, Height = DisplayHeight, Bytes = DisplayBytes, DisplayApprove = 0x45410124 };
 	static ipm_display_surface_t surface;
 
@@ -221,11 +221,12 @@ static bool approve_display(const struct boot_prefix *info, ipm_frame_table_t *f
 				 (const volatile void *)address, Bytes, 0))
 		return false;
 
+	if (!ipm_device_record_share(share, &region->policy, display_lease, Bytes)) return false;
 	return call3(DisplayApprove, Width, Height, surface.sequence) == 0;
 }
 
 static bool approve_input(const struct boot_prefix *info, ipm_frame_table_t *frames,
-			  struct shared_region *region) {
+			  struct shared_region *region, ipm_device_share_t *share) {
 	enum { InputApprove = 0x45410126, Span = DisplayBytes + IpmInputBytes };
 	static ipm_input_channel_t channel;
 
@@ -248,6 +249,7 @@ static bool approve_input(const struct boot_prefix *info, ipm_frame_table_t *fra
 			       (const volatile void *)address, IpmInputBytes, 0))
 		return false;
 
+	if (!ipm_device_record_share(share, &region->policy, input_lease, IpmInputBytes)) return false;
 	return call3(InputApprove, IpmInputBytes, channel.sequence, 0) == 0;
 }
 
@@ -300,8 +302,8 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	*exec = (ipm_exec_review_t){.boot_epoch = boot_epoch};
 	ipm_device_review_t review = {.boot_epoch = boot_epoch};
 	if (!bind_devices(boot_epoch)) return false;
-	if (display_lease && !approve_display(info, frames, &desktop_memory->display)) return false;
-	if (input_lease && !approve_input(info, frames, &desktop_memory->input)) return false;
+	if (display_lease && !approve_display(info, frames, &desktop_memory->display, &review.display)) return false;
+	if (input_lease && !approve_input(info, frames, &desktop_memory->input, &review.input)) return false;
 
 	/* 起動コードの申請、初期実行ページの照合、機器の隔離通知を順に扱う。 */
 	uint64_t result = call(Ready, 0, 0);
@@ -311,9 +313,14 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	while (!block_lease) {
 		if (result == ExecSubmit)
 			result = decide_exec(exec);
-		else if (result == WindowReview && display_lease)
+		else if (result == WindowReview && display_lease) {
+#ifdef IPM_TEST_WINDOW_MOVED
+			/* 機器やマッピングは操作せず、2回目の申請で台帳の不一致を再現する。 */
+			if (review.serial == 1 && input_lease)
+				desktop_memory->input.backing.base += IpmInputBytes;
+#endif
 			result = review_windows(&review);
-		else if (result == DataSubmit && data_volume.lease) {
+		} else if (result == DataSubmit && data_volume.lease) {
 			const bool allowed = ipm_data_dispatch(&data_volume, page, IpmDataFrameSize);
 			result = call3(DataDecide, allowed ? 1 : 0, boot_epoch, data_volume.exchange);
 		} else

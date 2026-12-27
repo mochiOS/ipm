@@ -7,15 +7,30 @@
 #define IPM_DEVICE_REVIEW_H
 
 #include "device.h"
+#include "frame_access.h"
 
 /* mBoot は表示だけの場合も、入力を含む場合と同じ長さを転送する。 */
 enum { IpmDeviceReviewBody = 256, IpmDeviceReviewBytes = IpmDeviceReviewBody + 8 };
+
+/* 初回公開時の機器と固定枠。更新要求から再構成しない。 */
+typedef struct ipm_device_share {
+	const ipm_memory_policy_t *memory;
+	const ipm_frame_slot_t *slot;
+	ipm_frame_ticket_t ticket;
+	ipm_resource_ref_t resource;
+	uint64_t device_sequence;
+	uint64_t base;
+} ipm_device_share_t;
+
+bool ipm_device_record_share(ipm_device_share_t *share, const ipm_memory_policy_t *memory,
+			     const ipm_device_lease_t *lease, size_t bytes);
 
 typedef struct ipm_device_review {
 	/* 保護時計ページから設定し、受信した申請からは採用しない。 */
 	uint64_t boot_epoch;
 	uint64_t serial;
 	uint64_t elapsed_ms;
+	ipm_device_share_t display, input;
 } ipm_device_review_t;
 
 bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t size,

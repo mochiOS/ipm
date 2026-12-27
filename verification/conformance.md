@@ -1972,6 +1972,10 @@ AMD-Vi の機器割り当てと解除では、機器表、DMA ページ、割り
 `review` は表示だけの場合の 24 バイトを 1 バイトずつ変更して拒否を検査する。
 `mapping_plans` では 48 バイトを 1 バイトずつ変更し、いずれも拒否されることを検査する。
 `input_test` は入力ページの方向、機器の世代と期限、初期化、DMA・実行との排他を検査する。
+公開時に IPM が保持した機器の予約番号、固定枠の所有者・予約番号・世代、実資源の識別子・世代、
+開始位置と長さ、読取り主体を更新ごとに照合する。検査窓の解除後は共有内容を読み取らない。
+`changed_reservation` は表示と入力のデータ変更を許容し、登録先・機器予約・読取り主体の変更、
+共有の停止中・隔離中には更新を拒否し、前回の通番と検査時刻を保持することを確認する。
 
 再検査の基準は mBoot が条件を確認し始めた時点で、応答待ちの時間も有効期間に含める。
 IPM は起動時の予約を 0 ms として、前回の検査開始から 5,000 ms 以上、10,000 ms 未満で
@@ -1983,6 +1987,10 @@ IPM は起動時の予約を 0 ms として、前回の検査開始から 5,000 
 - `input_test` の `review` は、通番の重複・飛び、時刻の停滞、期限到達、要求の切り詰め、
   契約・測定値・共有設定の各バイトの変化を拒否する。失敗時に前回の承認記録を保ち、
   正しい次の要求だけを記録することも検査する。
+- `make system-window-moved-test` は初回更新後、IPM の入力用台帳の基点だけを 1 ページずらす。
+  2 回目の更新で拒否し、表示と入力の共有解除、両機器の DMA 遮断、隔離確認までを検査する。
+  `denied cutoff` の dma は拒否応答の処理から DMA 遮断まで、shared はそこから共有解除までの
+  TSC tick 数。期限前の拒否には期限超過の検出時間を記録しない。実機の配置は変更しない。
 - `make system-window-stall-test` は初回の更新後、2 回目の再検査で IPM の応答を止める。
   入力と表示の共有解除、DMA の停止、通番 2 の応答期限切れの記録、隔離未確認での停止を順に確認する。
   署名期限の判定には解除処理を始める前の時刻を使う。
@@ -2361,6 +2369,7 @@ EA_EVIDENCE_DIR=output/evidence make system-peer-failure-test
 EA_EVIDENCE_DIR=output/evidence make system-window-event-test
 EA_EVIDENCE_DIR=output/evidence make system-window-idle-test
 EA_EVIDENCE_DIR=output/evidence make system-window-timeout-test
+EA_EVIDENCE_DIR=output/evidence make system-window-moved-test
 EA_EVIDENCE_DIR=output/evidence make system-window-stall-test
 ```
 

@@ -4,6 +4,7 @@
  */
 
 #include "../src/input.h"
+#include "../src/display.h"
 #include "../src/device_review.h"
 #include "framework/test.h"
 
@@ -110,9 +111,8 @@ static void review_time(uint8_t *request, uint64_t ms) {
 
 /* 新しい申請と実測が一致しても、初回の契約から変わった条件では更新しない。 */
 static void changed_window(uint8_t *request, size_t offset, const ipm_device_lease_t *display,
-			   size_t bytes) {
+			   size_t bytes, ipm_device_review_t last) {
 	const size_t span = IpmDeviceWindowBytes;
-	ipm_device_review_t last = {.boot_epoch = 43, .serial = 1, .elapsed_ms = 5000};
 
 	for (size_t i = 0; i < span; ++i) {
 		request[offset + i] ^= 1;
@@ -122,6 +122,40 @@ static void changed_window(uint8_t *request, size_t offset, const ipm_device_lea
 		request[offset + i] ^= 1;
 		request[offset + span + i] ^= 1;
 	}
+}
+
+static void changed_reservation(const uint8_t *request, const ipm_device_lease_t *display,
+				size_t bytes, ipm_device_review_t last, ipm_memory_backing_t *screen) {
+	ipm_device_lease_t replacement = *lease;
+	replacement.sequence++;
+	Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, &replacement, bytes));
+
+	screen->base += 4096;
+	Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
+	screen->base -= 4096;
+	memory.gate_closed = true;
+	Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
+	memory.gate_closed = false;
+	memory.quarantined = true;
+	Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
+	memory.quarantined = false;
+
+	for (size_t i = 0; i < 2; i++) {
+		ipm_frame_slot_t *slot = &frames.slots[i];
+		ipm_frame_slot_t saved = *slot;
+		slot->ticket.sequence++;
+		Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
+		*slot = saved;
+		slot->reader.generation++;
+		Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
+		*slot = saved;
+		slot->closing = true;
+		Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
+		*slot = saved;
+	}
+
+	Assert(last.serial == 1 && last.elapsed_ms == 5000);
+	Assert(ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
 }
 
 static void review(void) {
@@ -138,7 +172,7 @@ static void review(void) {
 	};
 	review_time(request, 5000);
 
-	const size_t bytes = 3 * 1024 * 1024;
+	enum { bytes = 3 * 1024 * 1024 };
 	const size_t span = IpmDeviceWindowBytes;
 	for (size_t i = 0; i < span; ++i) {
 		request[64 + i] = request[16 + i];
@@ -147,13 +181,29 @@ static void review(void) {
 	request[66] = 7;
 	request[162] = 8;
 
+	setup();
 	devices = (ipm_device_table_t){0};
 	const ipm_device_lease_t *display =
 		ipm_device_bind_window(&devices, request + 16, span, request + 64, span);
 	lease = ipm_device_bind_input(&devices, request + 112, span, request + 160, span);
 	Assert(display && lease);
 
+	static uint8_t pixels[bytes] __attribute__((aligned(4096)));
+	ipm_memory_backing_t screen = {{7, 1}, (uintptr_t)pixels, bytes};
+	ipm_memory_policy_t video = {.backings = &screen, .backing_count = 1};
+	const ipm_display_mapping_t plan = {
+		.producer = {1, 1}, .reader = {5, 1},
+		.writer_rights = IpmMemoryRead | IpmMemoryWrite, .reader_rights = IpmMemoryRead};
+	ipm_display_surface_t surface = {
+		.producer = plan.producer, .sequence = display->sequence, .width = 1024, .height = 768, .stride = 1024,
+		.pixels = {{9, 1}, 1, IpmMemoryRegion, IpmActive, {.region = {{{7, 1}, 0, bytes}, plan.reader, true}}}};
+	Assert(ipm_display_publish(&surface, &frames, &video, display, &plan, pixels, bytes, 0));
+	channel.sequence = lease->sequence;
+	Assert(publish(0));
+
 	ipm_device_review_t last = {0};
+	Assert(ipm_device_record_share(&last.display, &video, display, bytes));
+	Assert(!ipm_device_record_share(&last.display, &video, display, bytes));
 	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
 	last.boot_epoch = 44;
 	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
@@ -188,7 +238,9 @@ static void review(void) {
 	}
 	Assert(ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
 
-	last = (ipm_device_review_t){.boot_epoch = 43};
+	last = (ipm_device_review_t){.boot_epoch = 43, .display = last.display};
+	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+	Assert(ipm_device_record_share(&last.input, &memory, lease, IpmInputBytes));
 	Assert(!ipm_device_review(&last, request, IpmDeviceReviewBody, display, lease, bytes));
 	Assert(!ipm_device_review(&last, request, 255, display, lease, bytes));
 	Assert(ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
@@ -207,8 +259,15 @@ static void review(void) {
 	}
 
 	review_time(request, 14999);
-	changed_window(request, 16, display, bytes);
-	changed_window(request, 16 + 2 * span, display, bytes);
+	/* 共有内容の更新は予約変更ではない。 */
+	pixels[0] = 1;
+	page[sizeof(page) - 1] = 1;
+	changed_reservation(request, display, bytes, last, &screen);
+	pixels[0] = 0;
+	page[sizeof(page) - 1] = 0;
+
+	changed_window(request, 16, display, bytes, last);
+	changed_window(request, 16 + 2 * span, display, bytes, last);
 
 	/* 両機器の申請と実測で同時に 1 ms 延長しても、署名済みの期限を維持する。 */
 	for (size_t i = 0; i < 4; ++i) request[24 + i * span]++;
