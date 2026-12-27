@@ -4,6 +4,7 @@
  */
 
 #include "memory_claim.h"
+#include "observation.h"
 #include "frame_access.h"
 #include "ea01_ref.h"
 
@@ -23,10 +24,8 @@ static const ipm_memory_backing_t *resolve(const ipm_memory_policy_t *policy,
 	return found;
 }
 
-bool ipm_physical_range(const ipm_memory_policy_t *policy, ipm_memory_range_t claim,
-			ipm_physical_range_t *range) {
-	if (!policy || !range) return false;
-	const ipm_memory_backing_t *entry = resolve(policy, claim.resource);
+static bool physical_range(const ipm_memory_backing_t *entry, ipm_memory_range_t claim,
+			   ipm_physical_range_t *range) {
 	if (entry == NULL || entry->base > UINT64_MAX - entry->size ||
 	    claim.length == 0 || claim.length > entry->size ||
 	    claim.start > entry->size - claim.length)
@@ -35,6 +34,50 @@ bool ipm_physical_range(const ipm_memory_policy_t *policy, ipm_memory_range_t cl
 	range->start = entry->base + claim.start;
 	range->end = range->start + claim.length;
 	return true;
+}
+
+bool ipm_physical_range(const ipm_memory_policy_t *policy, ipm_memory_range_t claim,
+			ipm_physical_range_t *range) {
+	return policy && range && physical_range(resolve(policy, claim.resource), claim, range);
+}
+
+/* 終端は含めない。別の登録でも同じ物理位置を指すことがある。 */
+static bool intersects(ipm_physical_range_t left, ipm_physical_range_t right) {
+	return left.start < right.end && right.start < left.end;
+}
+
+static bool observe_range(ipm_observation_t *view, ipm_memory_range_t claim, ipm_physical_range_t *range) {
+	const ipm_memory_policy_t *policy = view->resources;
+	const ipm_memory_backing_t *entry = resolve(policy, claim.resource);
+	if (!entry) {
+		ipm_observation_fail(view, IpmLookupInvalid);
+		return false;
+	}
+
+	view->resource_reads |= UINT32_C(1) << (entry - policy->backings);
+	if (physical_range(entry, claim, range)) return true;
+
+	ipm_observation_fail(view, IpmLookupOutOfRange);
+	return false;
+}
+
+ipm_lookup_status_t ipm_memory_overlap(ipm_observation_t *view, ipm_memory_range_t left,
+				       ipm_memory_range_t right, bool *overlap) {
+	if (!view) return IpmLookupInvalid;
+	if (view->fault) return view->fault;
+	if (!overlap || !view->resources) return ipm_observation_fail(view, IpmLookupInvalid);
+
+	/* 台帳の走査を二回、各範囲の検査と比較を固定費として先に課金する。 */
+	const size_t count = view->resources->backing_count;
+	if (count > 32) return ipm_observation_fail(view, IpmLookupLimitExceeded);
+	const uint32_t cost = 32u + 8u * (uint32_t)count;
+	if (view->remaining < cost) return ipm_observation_fail(view, IpmLookupLimitExceeded);
+	view->remaining -= cost;
+
+	ipm_physical_range_t a, b;
+	if (!observe_range(view, left, &a) || !observe_range(view, right, &b)) return view->fault;
+	*overlap = intersects(a, b);
+	return IpmLookupOk;
 }
 
 bool ipm_exclusive_range(const ipm_memory_policy_t *policy, const ipm_memory_object_t *region,
@@ -51,7 +94,7 @@ bool ipm_exclusive_range(const ipm_memory_policy_t *policy, const ipm_memory_obj
 
 		ipm_physical_range_t range;
 		if (!ipm_physical_range(policy, other->value.region.claim, &range)) return false;
-		if (selected->start < range.end && range.start < selected->end) return false;
+		if (intersects(*selected, range)) return false;
 	}
 	return true;
 }

@@ -85,6 +85,7 @@ typedef struct ipm_boot_types {
 	bool is_array[MaxBootTypes];
 	bool has_exhausted[MaxBootTypes];
 	uint8_t logical_ref, edge_count, projection_count;
+	uint8_t memory_resource;
 	ipm_edge_types_t endpoints[IpmProjection - IpmEdge];
 	uint32_t relations, strong, dependency;
 	uint32_t automatic, no_destroy;

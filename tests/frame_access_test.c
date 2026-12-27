@@ -4,6 +4,9 @@
  */
 
 #include "../src/frame_access.h"
+#include "../src/memory_claim.h"
+#include "../src/observation.h"
+#include "../src/boot_policy.h"
 #include "framework/test.h"
 
 static const ipm_memory_backing_t backings[] = {
@@ -14,6 +17,100 @@ static const ipm_frame_plan_t writes[] = {
 	{{2, 3}, 7, IpmCpuWrite, {{1, 1}, 4096, 4096}},
 	{{4, 5}, 2, IpmDmaWrite, {{2, 1}, 0, 2}},
 	{{6, 1}, 3, IpmMediatedWrite, {{2, 1}, 1, 1}}};
+
+static void overlap_uses_physical_bytes(void) {
+	ipm_observation_t view = {.resources = &policy, .remaining = 1000};
+	ipm_memory_range_t span = writes[1].range;
+	bool overlap = false;
+
+	Assert(ipm_memory_overlap(&view, code.range, span, &overlap) == IpmLookupOk && overlap);
+	Assert(view.resource_reads == 6 && !view.reads);
+	span.length = 1;
+	Assert(ipm_memory_overlap(&view, span, code.range, &overlap) == IpmLookupOk && !overlap);
+	Assert(ipm_memory_overlap(&view, span, span, &overlap) == IpmLookupOk && overlap);
+	Assert(ipm_memory_overlap(&view, writes[0].range, code.range, &overlap) == IpmLookupOk && overlap);
+	Assert(view.resource_reads == 7);
+}
+
+static void overlap_failure_is_fatal(void) {
+	ipm_observation_t view = {.resources = &policy, .remaining = 1000};
+	ipm_memory_range_t stale = code.range;
+	stale.resource.generation++;
+	bool overlap = true;
+
+	Assert(ipm_memory_overlap(&view, code.range, stale, &overlap) == IpmLookupInvalid);
+	Assert(ipm_memory_overlap(&view, code.range, code.range, &overlap) == IpmLookupInvalid);
+	Assert(overlap && view.resource_reads == 4);
+
+	const ipm_memory_range_t invalid[] = {
+		{{3, 1}, 0, 0}, {{3, 1}, 1, 4096}, {{3, 1}, UINT64_MAX, 2}, {{3, 1}, 0, UINT64_MAX}};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		view = (ipm_observation_t){.resources = &policy, .remaining = 1000};
+		Assert(ipm_memory_overlap(&view, invalid[i], code.range, &overlap) == IpmLookupOutOfRange);
+		Assert(overlap);
+	}
+}
+
+static void overlap_charges_before_scanning(void) {
+	ipm_observation_t view = {.resources = &policy, .remaining = 1000};
+	bool overlap = false;
+	Assert(ipm_memory_overlap(&view, code.range, code.range, &overlap) == IpmLookupOk);
+	const uint32_t cost = 1000 - view.remaining;
+	Assert(cost > 0);
+
+	view = (ipm_observation_t){.resources = &policy, .remaining = cost - 1};
+	Assert(ipm_memory_overlap(&view, code.range, code.range, &overlap) == IpmLookupLimitExceeded);
+	Assert(!view.resource_reads);
+	view = (ipm_observation_t){.resources = &policy, .remaining = cost};
+	Assert(ipm_memory_overlap(&view, code.range, code.range, &overlap) == IpmLookupOk);
+	Assert(!view.remaining && overlap);
+}
+
+/* 台帳の二つの参照を AT で取得し、先頭の1バイトが重なる場合だけ通す。 */
+static bool overlap_program(ipm_boot_code_t *code, uint8_t right_type) {
+	const uint8_t bytes[] = {
+		0x81, 14, 0x83, 16, 16, 1, 7, 0x98, 26,
+		0x82, 2, 0, 0x83, 1, 12, 0, 0x83, 0x18, 0x34, 11, 0x81, 15,
+		0x82, 3, 1, 0x81, 7,
+		0x82, 2, 0, 0x83, 1, 12, 1, 0x83, 0x18, 0x34, 11, 0x81, 15,
+		0x82, 3, 2, 0x81, 7,
+		0x82, 2, 0, 0x82, 2, 1, 0x83, 1, 12, 0, 0x83, 1, 12, 1,
+		0x82, 2, 2, 0x83, 1, 12, 0, 0x83, 1, 12, 1,
+		0x83, 0x18, 0x34, 16, 0x82, 15, right_type,
+		0x82, 3, 3, 0x81, 7, 0x82, 2, 3, 0x82, 0x18, 0x31, 0x18, 24,
+		0x83, 1, 7, 0, 0x81, 0x18, 0x33,
+		0x83, 1, 7, 1, 0x81, 0x18, 0x33,
+	};
+	const ipm_boot_types_t types = {
+		.memory_resource = 15, .reference = {[15] = 16, [17] = 18},
+		.kind = {[17] = IpmMemoryRegion}, .is_reference = {[16] = true, [18] = true},
+	};
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_function_t function;
+	return ipm_boot_declare(&reader, &function) && ipm_cbor_finish(&reader) == IpmCborOk &&
+	       ipm_boot_verify_typed(&function, 1, code, &types) && function.reads == 1;
+}
+
+static void typed_overlap_requires_registered_memory(void) {
+	ipm_boot_code_t code = {0};
+	Assert(!overlap_program(&code, 17));
+	code.count = 0;
+	if (!overlap_program(&code, 15)) {
+		Assert(false);
+		return;
+	}
+
+	ipm_memory_backing_t entries[] = {{{1, 1}, 4096, 1}, {{2, 2}, 4096, 1}};
+	const ipm_memory_policy_t memory = {.backings = entries, .backing_count = 2};
+	const ipm_certificates_t state = {0};
+	ipm_observation_t view = {.candidate = &state, .resources = &memory, .remaining = 10000};
+	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyPass);
+	Assert(view.resource_reads == 3);
+	entries[1].base++;
+	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyReject);
+	entries[1].resource.id = 1;
+	Assert(ipm_boot_call(code.instructions, &view, NULL, NULL) == IpmPolicyError);
+}
 
 static void registered_alias_blocks_fixed_slot(void) {
 	static uint8_t ram[8192] __attribute__((aligned(4096)));
@@ -338,6 +435,10 @@ static void switches_only_complete_batches(void) {
 }
 
 int main(void) {
+	RunTest(typed_overlap_requires_registered_memory);
+	RunTest(overlap_uses_physical_bytes);
+	RunTest(overlap_failure_is_fatal);
+	RunTest(overlap_charges_before_scanning);
 	RunTest(switches_only_complete_batches);
 	RunTest(exhaustion_preserves_stop_path);
 	RunTest(requires_all_stops);

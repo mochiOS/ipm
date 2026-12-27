@@ -280,12 +280,12 @@ static bool reference_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, s
 
 	const uint8_t object = member_id(types, target);
 	const ipm_cbor_span_t name = types->names[index];
-	if (object >= index || !types->kind[object] || types->reference[object] ||
+	if (object < CoreTypes || object >= index || (!types->kind[object] && object != types->memory_resource) || types->reference[object] ||
 	    name.len != target.len + 3 || memcmp(name.data, target.data, target.len) ||
 	    memcmp(name.data + target.len, "Ref", 3)) return false;
 
 	const uint8_t kind = types->kind[object];
-	if (!number(reader, ipm_edge_kind(kind) ? 2 : 0)) return false;
+	if (!number(reader, object == types->memory_resource ? 1 : ipm_edge_kind(kind) ? 2 : 0)) return false;
 	types->reference[object] = (uint8_t)index;
 	types->is_reference[index] = true;
 	if (kind == IpmLogical) types->logical_ref = (uint8_t)index;
@@ -366,6 +366,16 @@ static bool ordinary_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, si
 
 static bool module_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index) {
 	const ipm_cbor_span_t name = types->names[index];
+	/* 実資源の提供元は固定し、物理アドレスは公開しない。 */
+	if (named(name, "::ipm::MemoryResource")) {
+		types->memory_resource = (uint8_t)index;
+		return array(reader, 3) && number(reader, 8) && array(reader, 1) &&
+		       array(reader, 2) && text(reader, "extent") && text(reader, "::ea::U64") &&
+		       number(reader, 0);
+	}
+	if (named(name, "::ipm::MemoryResourceRef"))
+		return reference_type(reader, types, index);
+
 	for (size_t i = 0; i < sizeof(exposed) / sizeof(exposed[0]); i++) {
 		if (named(name, exposed[i].object)) {
 			types->kind[index] = exposed[i].kind;
@@ -482,7 +492,7 @@ static bool declared_reads(ipm_cbor_reader_t *reader, const ipm_boot_types_t *ty
 	for (size_t i = 0; i < count; i++) {
 		uint64_t type;
 		if (!read_type_index(reader, types, &type) || type <= previous ||
-		    !types->kind[type]) return false;
+		    (!types->kind[type] && type != types->memory_resource)) return false;
 		if (declared) *declared |= 1u << types->kind[type];
 		required &= ~(1u << types->kind[type]);
 		previous = type;
@@ -547,7 +557,7 @@ static bool query_entry(ipm_cbor_reader_t *reader, const ipm_boot_types_t *types
 	const ipm_boot_function_t *check = &functions[auth], *read = &functions[action];
 	entry->reads = 0;
 	if (!query_signature(check, request) || check->result != PolicyResult ||
-	    check->writes || !declared_reads(reader, types, check->reads | read->reads, &entry->reads)) return false;
+	    check->writes || ((check->reads | read->reads) & 1u) || !declared_reads(reader, types, check->reads | read->reads, &entry->reads)) return false;
 	entry->writes = 0;
 	entry->modes = (uint8_t)modes;
 	entry->effect = kind == 0;
@@ -687,7 +697,8 @@ static bool constraint_table(ipm_boot_module_t *module, struct registry *registr
 		    ipm_cbor_read_text(reader, &target) != IpmCborOk ||
 		    ipm_cbor_read_uint(reader, &index) != IpmCborOk || index >= count) return false;
 
-		if (!bind_constraint(registry, types, &functions[index], kind, target, &targets[i]) ||
+		if ((kind && (functions[index].reads & 1u)) ||
+		    !bind_constraint(registry, types, &functions[index], kind, target, &targets[i]) ||
 		    !declared_reads(reader, types, functions[index].reads, NULL)) return false;
 
 		previous = name;
@@ -746,6 +757,7 @@ static bool stage_module(ipm_boot_module_t *module, struct registry *registry,
 			return false;
 		previous = name;
 		registry->names[registry->rules] = name;
+		if (functions[index].reads & 1u) return false;
 		registry->program->reads[registry->rules] = functions[index].reads;
 		registry->program->rules[registry->rules++] = functions[index].entry;
 	}
@@ -912,6 +924,7 @@ static ipm_policy_result_t check_transition(const ipm_boot_rules_t *rules,
 		.before = before, .candidate = candidate, .remaining = InitialFuel,
 		.request = context ? context->request : NULL,
 		.mapping = context ? context->mapping : NULL,
+		.resources = context ? context->resources : NULL,
 		.logical_writes = context ? context->logical_writes : 0};
 	for (size_t i = 0; i < rules->resource_count; i++) {
 		if (!rules->constraints[i]) return IpmPolicyInvalid;

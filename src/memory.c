@@ -203,7 +203,7 @@ static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 		if (!project_charge(&candidate, charges[i])) return IpmEa01ReasonEvaluationError;
 	}
 
-	const ipm_observation_t context = {.request = submit, .mapping = mapping};
+	const ipm_observation_t context = {.request = submit, .mapping = mapping, .resources = policy};
 	const ipm_policy_result_t result = resume
 		? ipm_boot_check_reissue(policy->rules, &policy->registry, &candidate, &context)
 		: ipm_boot_check_request(policy->rules, &policy->registry, &candidate, &context);

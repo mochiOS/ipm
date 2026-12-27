@@ -5,7 +5,7 @@
 
 #include "boot_policy.h"
 #include "ea01_ref.h"
-#include "memory.h"
+#include "memory_claim.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -17,7 +17,7 @@ enum {
 	Jump = 0x30, JumpFalse, Call, Return, Host = 0x34
 };
 
-enum { Subject = 1, Mode, Before, After, Authority, RequestKey, RefCheck, RefErase, Count = 10, At, Exists, Read };
+enum { Subject = 1, Mode, Before, After, Authority, RequestKey, RefCheck, RefErase, Count = 10, At, Exists, Read, Overlap = 16 };
 
 enum { MaxCode = 256, MaxSlots = 256, MaxStack = 256, FrameWords = 512 };
 
@@ -154,6 +154,10 @@ bool ipm_boot_is_invariant(const ipm_boot_function_t *function) {
 	return function->arity == 1 && ipm_boot_first_param(function) == View && function->result == PolicyResult;
 }
 
+static bool resource(const ipm_boot_types_t *types, uint8_t type) {
+	return types && type >= CoreTypes && type == types->memory_resource;
+}
+
 static bool object(const ipm_boot_types_t *types, uint8_t type) {
 	return types && type < MaxBootTypes && types->kind[type];
 }
@@ -163,6 +167,7 @@ static bool record_type(const ipm_boot_types_t *types, uint8_t type) {
 }
 
 static uint8_t member_type(const ipm_boot_types_t *types, uint8_t type, uint8_t index) {
+	if (resource(types, type)) return U64;
 	if (type == BootRequestKey) return index ? U64 : BootObjectRef;
 	if (object(types, type)) {
 		if (!index) return U64;
@@ -173,7 +178,7 @@ static uint8_t member_type(const ipm_boot_types_t *types, uint8_t type, uint8_t 
 
 static bool local_type(const ipm_boot_types_t *types, uint8_t type) {
 	return ((type == BootRequestKey || type == BootObjectRef) && types && types->order.extended) ||
-	       scalar(type) || enum_type(types, type) || object(types, type) || record_type(types, type) ||
+	       scalar(type) || enum_type(types, type) || resource(types, type) || object(types, type) || record_type(types, type) ||
 	       (types && type < MaxBootTypes && types->is_reference[type]);
 }
 
@@ -241,10 +246,12 @@ static bool decode_member(ipm_cbor_reader_t *reader, const struct program *progr
 	const ipm_boot_types_t *types = program->types;
 	if (type == BootRequestKey) {
 		if (!types || !types->order.extended || ins->op != Field) return false;
+	} else if (resource(types, type)) {
+		if (ins->op != Field) return false;
 	} else if (!object(types, type) && !record_type(types, type)) return false;
 	if (types->is_array[type]) return false;
 	const uint8_t fields = type == BootRequestKey ? 2 :
-		object(types, type) ? program->words[type] : types->records[type].count;
+		(object(types, type) || resource(types, type)) ? program->words[type] : types->records[type].count;
 	ins->arity = fields;
 	ins->operand.value = program->words[type];
 	if (ins->op == Construct) {
@@ -292,8 +299,25 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 	const bool mutation = ins->arg >= BootCreate && ins->arg <= BootEdgeUpdate;
 	const bool conversion = ins->arg == RefCheck || ins->arg == RefErase;
 	if (conversion && !program->order.extended) return false;
-	if ((!mutation && !conversion && ins->arg != Authority && (ins->arg < Count || ins->arg > BootEdgeAt)) || count != 1 ||
-	    !read_type(reader, program->order, &type) || !object(program->types, type)) return false;
+	if (count != (ins->arg == Overlap ? 2u : 1u) || !read_type(reader, program->order, &type))
+		return false;
+
+	/* 実資源は読取り専用。依存マスクのビット0は固定台帳に割り当てる。 */
+	if (resource(program->types, type)) {
+		uint8_t other;
+		if (ins->arg == Overlap) {
+			if (!read_type(reader, program->order, &other) || other != type) return false;
+		} else if (ins->arg != Count && ins->arg != At && ins->arg != Read) return false;
+
+		ins->target = type;
+		ins->source = 0;
+		ins->arity = program->types->reference[type];
+		program->reads |= 1u;
+		return ins->arg == Count || (ins->arity && ins->arity < MaxBootTypes);
+	}
+
+	if ((!mutation && !conversion && ins->arg != Authority && (ins->arg < Count || ins->arg > BootEdgeAt)) ||
+	    !object(program->types, type)) return false;
 
 	ins->source = program->types->kind[type];
 	ins->operand.value = program->words[type];
@@ -572,6 +596,10 @@ static bool transfer(struct state *state, ipm_instruction_t *ins, const struct p
 		if (ipm_edge_kind(ins->source))
 			return edge_signature(state, ins, program->types);
 		const uint8_t reference = (uint8_t)ins->arity;
+		if (arg == Overlap)
+			return pop(state, U64) && pop(state, U64) && pop(state, reference) &&
+			       pop(state, U64) && pop(state, U64) && pop(state, reference) &&
+			       pop(state, View) && push(state, ApiStatus) && push(state, Bool);
 		if (arg == Authority)
 			return pop(state, U64) && pop(state, reference) &&
 			       pop(state, Context) && push(state, PolicyResult);
@@ -801,6 +829,65 @@ static bool host_authority(const ipm_instruction_t *ins, ipm_observation_t *view
 	return true;
 }
 
+/* 評価中は台帳を固定する。型付き参照には検査済みの位置を1始まりで保持する。 */
+static bool resource_table(ipm_observation_t *view) {
+	const ipm_memory_policy_t *policy = view->resources;
+	if (!policy || (policy->backing_count && !policy->backings)) return false;
+	const size_t count = policy->backing_count;
+	if (count > 32 || view->remaining < 16u + 8u * count) {
+		ipm_observation_fail(view, IpmLookupLimitExceeded);
+		return false;
+	}
+
+	view->remaining -= 16u + 8u * (uint32_t)count;
+	uint64_t previous = 0;
+	for (size_t i = 0; i < count; i++) {
+		const ipm_memory_backing_t *entry = &policy->backings[i];
+		if (entry->resource.id <= previous || !entry->resource.generation ||
+		    !entry->size || entry->base > UINT64_MAX - entry->size) return false;
+		previous = entry->resource.id;
+	}
+	view->resource_reads |= count == 32 ? UINT32_MAX : (UINT32_C(1) << count) - 1;
+	return true;
+}
+
+static bool resource_overlap(ipm_observation_t *view, const uint64_t *args, uint64_t *result) {
+	const ipm_memory_policy_t *policy = view->resources;
+	if (!args[0] || args[0] > policy->backing_count || !args[3] || args[3] > policy->backing_count)
+		return false;
+
+	const ipm_memory_range_t left = {policy->backings[args[0] - 1].resource, args[1], args[2]};
+	const ipm_memory_range_t right = {policy->backings[args[3] - 1].resource, args[4], args[5]};
+	bool overlap;
+	if (ipm_memory_overlap(view, left, right, &overlap) != IpmLookupOk) return false;
+	*result = overlap;
+	return true;
+}
+
+static bool host_resource(uint8_t arg, ipm_observation_t *view, uint64_t *stack, size_t *depth) {
+	const size_t inputs = arg == Overlap ? 6 : arg == Count ? 0 : 1;
+	const size_t base = *depth - inputs - 1;
+	if ((stack[base] ? !view->before : !view->candidate) || !resource_table(view)) return false;
+
+	const ipm_memory_policy_t *policy = view->resources;
+	uint64_t output = policy->backing_count;
+	if (arg == Overlap) {
+		if (!resource_overlap(view, stack + base + 1, &output)) return false;
+	} else if (arg == At) {
+		if (stack[base + 1] >= output) return false;
+		output = stack[base + 1] + 1;
+	} else if (arg == Read) {
+		const uint64_t ref = stack[base + 1];
+		if (!ref || ref > output) return false;
+		output = policy->backings[ref - 1].size;
+	} else if (arg != Count) return false;
+
+	stack[base] = IpmLookupOk;
+	stack[base + 1] = output;
+	*depth = base + 2;
+	return true;
+}
+
 static bool host_read(const ipm_instruction_t *ins, ipm_observation_t *view,
 		      uint64_t *stack, size_t *depth) {
 	const uint64_t generation = ins->arg == RefCheck ? stack[--*depth] : 0;
@@ -959,6 +1046,10 @@ static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observatio
 				if (arg == After && !view->before) return IpmPolicyError;
 				stack[depth - 1] = arg == Mode ? (view->request && view->request->delegated) :
 				                   (arg == Before && view->before);
+				break;
+			}
+			if (!ins->source) {
+				if (!host_resource(arg, view, stack, &depth)) return observation_error(view);
 				break;
 			}
 			if (ipm_edge_kind(ins->source)) {

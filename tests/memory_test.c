@@ -765,6 +765,42 @@ static bool mapping_rule(ipm_boot_rules_t *rules, struct fixture *test, uint8_t 
 	return true;
 }
 
+/* 読取り専用の実資源を列挙し、先頭の資源の長さが登録件数より大きいか検査する。 */
+static void mapping_reads_resource_extent(void) {
+	const uint8_t bytes[] = {
+		0x81, 2, 0x83, 16, 15, 12, 7, 0x98, 26,
+		0x82, 2, 0, 0x83, 0x18, 0x34, 3, 0x80,
+		0x83, 0x18, 0x34, 10, 0x81, 15, 0x82, 3, 3, 0x81, 7,
+		0x82, 2, 0, 0x83, 0x18, 0x34, 3, 0x80, 0x83, 1, 12, 0,
+		0x83, 0x18, 0x34, 11, 0x81, 15, 0x82, 3, 1, 0x81, 7,
+		0x82, 2, 0, 0x83, 0x18, 0x34, 4, 0x80, 0x82, 2, 1,
+		0x83, 0x18, 0x34, 13, 0x81, 15, 0x82, 3, 2, 0x81, 7,
+		0x82, 2, 3, 0x82, 2, 2, 0x83, 9, 15, 0, 0x82, 0x18, 0x21, 12,
+		0x82, 0x18, 0x31, 0x18, 24,
+		0x83, 1, 7, 0, 0x81, 0x18, 0x33,
+		0x83, 1, 7, 1, 0x81, 0x18, 0x33,
+	};
+	const ipm_boot_types_t types = {
+		.memory_resource = 15, .reference = {[15] = 16}, .is_reference = {[16] = true},
+	};
+	struct fixture test;
+	setup(&test);
+	ipm_boot_rules_t rules = {0};
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_function_t function;
+	if (!check_budget_rule(&rules, &test, IpmPolicyPass) || !ipm_boot_declare(&reader, &function) ||
+	    ipm_cbor_finish(&reader) != IpmCborOk ||
+	    !ipm_boot_verify_typed(&function, 1, &rules.code, &types)) {
+		Assert(false);
+		return;
+	}
+
+	rules.constraints[0] = function.entry;
+	rules.resource_count = 1;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(test.issued == 1);
+}
+
 static void mapping_authority_charges_only_on_issue(void) {
 	struct fixture test;
 	setup(&test);
@@ -1282,6 +1318,7 @@ int main(void) {
 	RunTest(recovery_rejects_restored_grants);
 	RunTest(failed_registry_closes_the_fixed_gate);
 	RunTest(invalid_authority_does_not_stop_the_gate);
+	RunTest(mapping_reads_resource_extent);
 	RunTest(mapping_authority_charges_only_on_issue);
 	RunTest(mapping_authority_rejects_extra_rights);
 	RunTest(candidate_failure_preserves_both_budgets);
