@@ -16,6 +16,7 @@ static void save_system_session(void) {
 	if (ipm_read_le64(system_session) != 1 || !ipm_read_le64(system_session + 8)) finish(2);
 }
 
+#ifdef IPM_TEST_SIGNED_QUERY
 /* 世代 0 を飛ばして巡回する。復旧後も停止照会は発行当時の世代を使う。 */
 static uint64_t system_generation(uint64_t local) {
 	const uint64_t epoch = ipm_read_le64(system_session + 8);
@@ -66,5 +67,15 @@ static size_t system_frame(uint16_t kind, uint64_t sequence, const uint8_t *body
 	memcpy(mailbox, system_session, MailboxPrefix);
 	return MailboxPrefix + IpmFrameHeaderSize + length;
 }
+#else
+static size_t memory_frame(uint16_t kind, uint64_t sequence, const uint8_t *body, size_t size) {
+	if (size > MailboxLimit - IpmFrameHeaderSize) finish(2);
+	memcpy(mailbox, system_session, MailboxPrefix);
+	uint8_t *frame = mailbox + MailboxPrefix;
+	ipm_write_frame_header(frame, '0', kind, (uint32_t)size, sequence);
+	memcpy(frame + IpmFrameHeaderSize, body, size);
+	return MailboxPrefix + IpmFrameHeaderSize + size;
+}
+#endif
 
 #endif

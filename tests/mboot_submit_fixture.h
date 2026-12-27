@@ -393,7 +393,7 @@ static void test_submit(void) {
 #endif
 }
 #else
-#if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
+#if IPM_MBOOT_DOMAIN == 1
 #include "mboot_system_wire.h"
 #endif
 
@@ -413,8 +413,11 @@ static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uin
 #if defined(IPM_TEST_SIGNED_QUERY) && IPM_MBOOT_DOMAIN == 1
 	const unsigned port = 17;
 	const size_t length = system_frame(kind, sequence, payload, size);
+#elif IPM_MBOOT_DOMAIN == 1
+	const unsigned port = 11;
+	const size_t length = memory_frame(kind, sequence, payload, size);
 #else
-	const unsigned port = IPM_MBOOT_DOMAIN == 1 ? 11u : 12u;
+	const unsigned port = 12;
 	const size_t length = IpmFrameHeaderSize + size;
 	ipm_write_frame_header(mailbox, '0', kind, (uint32_t)size, sequence);
 	memcpy(mailbox + IpmFrameHeaderSize, payload, size);
@@ -436,12 +439,11 @@ static const uint8_t *exchange_frame(uint16_t kind, uint64_t sequence, const uin
 #ifdef IPM_TEST_BUDGET_STOP
 /* 先の要求を IPM が取り込むまでポートは満杯。停止要求が受理されたら再送しない。 */
 static uint64_t queue_stop(const uint8_t *stop, size_t size) {
-	ipm_write_frame_header(mailbox, '0', IpmEa01ControlStop, (uint32_t)size, 2);
-	memcpy(mailbox + IpmFrameHeaderSize, stop, size);
+	const size_t length = memory_frame(IpmEa01ControlStop, 2, stop, size);
 
 	const uint64_t mask = UINT64_C(1) << 11;
 	for (unsigned attempt = 0; attempt < 4096; attempt++) {
-		const uint64_t ready = call3(SendWait, 11, IpmFrameHeaderSize + size, mask);
+		const uint64_t ready = call3(SendWait, 11, length, mask);
 		if (ready == InvalidArgument) {
 			call(Yield, 0, 0);
 			continue;
@@ -565,8 +567,9 @@ static bool notify_stream(uint64_t first, unsigned count, bool registers) {
 	if (registers)
 		return call3(IpmStreamNotify, 11, ipm_read_le64(notice), ipm_read_le64(notice + 8)) == 0;
 
-	memcpy(mailbox, notice, sizeof(notice));
-	return call(Send, 11, sizeof(notice)) == 0;
+	memcpy(mailbox, system_session, MailboxPrefix);
+	memcpy(mailbox + MailboxPrefix, notice, sizeof(notice));
+	return call(Send, 11, MailboxPrefix + sizeof(notice)) == 0;
 }
 
 static void measure_stream(const uint8_t *control, const uint8_t *stopped) {
@@ -1425,9 +1428,8 @@ static void test_submit(void) {
 	const uint8_t rejected[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 0, 2, IPM_EXPECT_POLICY_REASON, 0xf6};
 	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
 #ifdef IPM_TEST_BUDGET_STOP
-	ipm_write_frame_header(mailbox, '0', IpmEa01Submit, sizeof(submit), 1);
-	memcpy(mailbox + IpmFrameHeaderSize, submit, sizeof(submit));
-	if (call(Send, 11, IpmFrameHeaderSize + sizeof(submit)) != 0) finish(2);
+	const size_t length = memory_frame(IpmEa01Submit, 1, submit, sizeof(submit));
+	if (call(Send, 11, length) != 0) finish(2);
 	uint64_t received = queue_stop(stop, sizeof(stop));
 	if (memcmp(checked_reply(received, 1, sizeof(rejected)), rejected, sizeof(rejected))) finish(4);
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(5);
@@ -1527,12 +1529,24 @@ static void test_submit(void) {
 	const uint8_t control[] = {0x81, 0x82, 9, 1};
 	const uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
+
+	/* 現在の要求と同じ本文・通番を、異なる起動番号で先に送る。 */
+	const size_t stale_length = memory_frame(IpmEa01Submit, 1, submit, sizeof(submit));
+	mailbox[MailboxPrefix - 1] ^= 0x80;
+	if (call(Send, 11, stale_length) != InvalidArgument) finish(7);
+#ifdef IPM_MBOOT_SERVICE
+	if (call3(SendWait, 11, stale_length, UINT64_C(1) << 11) != InvalidArgument) finish(7);
+#endif
+	report("EA01 MAP: stale boot rejected\n");
+
 	if (call(Send, 12, 1) != InvalidArgument || call(Control, 1, 0) != InvalidArgument)
 		finish(7);
 #ifdef IPM_MBOOT_SERVICE
-	if (call3(SendWait, 11, 1, UINT64_C(1) << 12) != InvalidArgument ||
+	/* 待機条件の試験では起動番号も本文も有効な要求に戻す。 */
+	memcpy(mailbox, system_session, MailboxPrefix);
+	if (call3(SendWait, 11, stale_length, UINT64_C(1) << 12) != InvalidArgument ||
 	    call3(SendWait, 11, 0, UINT64_C(1) << 11) != InvalidArgument ||
-	    call3(SendWait, 11, 1, UINT64_C(1) << MailboxSizeShift) != InvalidArgument)
+	    call3(SendWait, 11, stale_length, UINT64_C(1) << MailboxSizeShift) != InvalidArgument)
 		finish(7);
 #endif
 	request(IpmEa01Submit, 1, submit, sizeof(submit), done, sizeof(done));
