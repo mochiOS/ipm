@@ -14,6 +14,10 @@
 
 enum { SystemQueryPort = 17, ReceiptWithdrawn = 2 };
 
+#if defined(IPM_TEST_QUERY_FAULT) || defined(IPM_TEST_PRIOR_QUERY)
+#include "../tests/query_replay_fixture.h"
+#endif
+
 struct system_queries {
 	ipm_ea01_scope_t scope;
 	ipm_ea01_control_record_t control;
@@ -156,7 +160,15 @@ static ipm_query_delivery_t deliver_system_query(void *context, const ipm_query_
 	/* 送出枠を消費した時点を数える。受渡しの拒否や結果不明でも番号を戻さない。 */
 	if (!ipm_issue_record(&query_control(queries)->boundary)) return IpmQueryNotDelivered;
 	/* キュー登録時に消費し、受信ページへの転送は mBoot の記録だけで確認する。 */
+#ifdef IPM_TEST_PRIOR_QUERY
+	reject_prior_response(unit->epoch);
+#endif
 	const uint64_t ticket = send_query_frame(queries->contract.limit, frame, unit->epoch);
+#ifdef IPM_TEST_QUERY_FAULT
+	record_query_transfer(unit->epoch, ticket, frame);
+#elif defined(IPM_TEST_PRIOR_QUERY)
+	reject_prior_receipt(unit->epoch, ticket);
+#endif
 	if (ticket == InvalidArgument) return IpmQueryNotDelivered;
 	if (ticket && ticket <= INT64_MAX) {
 		queries->ticket = ticket;
