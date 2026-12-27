@@ -45,7 +45,7 @@ Requester ID を保持したまま隔離し、汎用機器の返却完了通知�
 
 AMD-Vi を使う保護起動では mBoot が IOMMU ごとに 8 KiB のイベント記録領域を確保する。
 先頭の記録は消費せず、機器用の時計が動作している間、実行ループで先頭 16 バイトを読む。
-レジスタは最初の実行前、前回から 1 秒以上経過した実行ループ、表示・入力の再検査、
+変換表・コマンド領域の設定、イベントの記録先と動作状態を示すレジスタは最初の実行前、前回から 1 秒以上経過した実行ループ、表示・入力の再検査、
 隔離確認時に照合する。1 秒は検出遅延の保証値ではない。
 
 記録の一部、あふれ、記録停止、書き込み先や位置の不一致があれば、対象を推測せず
@@ -131,7 +131,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T25 | 動的評価単位 | 直列評価で確認（invariant_test）。対象がゼロになった後も集合変更を監視し、削除した対象の依存・費用・参照を消去。同じ ID の次世代、新規 ID、同数の入替えを再評価。集合変更時は全件検査。並列評価は対象外 |
 | T26 | アプリの隔離 | 部分（service、write、execute） |
 | T27 | 観測に伴う保守的遮断 | 部分（memory_test）。固定メモリ構成で登録状態の再検査に失敗すると観測値を残し、証票を破棄して索引に依存しない停止を要求。応答消失後は受信待ちの前に再試行し、停止成功後も隔離を継続。modules-alias-change で停止通知を一度失った後の停止確認と非公開ページの維持を検査。modules-alias-request-loss、modules-alias-reply-loss で再試行も失敗した場合の保護対象の停止を検査。modules-recovery-backing で通知後の私有ページの移動と復元後の隔離継続を確認。封印・公開直前の実体喪失は modules-recovery-seal、modules-recovery-publication で確認。一般の観測入力と隔離解除は未接続。recovery で発行前障害の通知、復旧専用ドメインからの申請、消費済み権限の拒否を確認 |
-| T28 | 観測と世代の照合 | 部分（mBoot）。別の操作・世代の解除証拠を拒否。共有解除前に全ページのアドレス、権限と書き込み履歴の不一致を検査。data_volume_test で機器の組み替え後の失効と遅れた成功報告の拒否を確認。AMD-Vi の異常記録と監視停止を模擬レジスタで検査。実機での範囲逸脱は未確認 |
+| T28 | 観測と世代の照合 | 部分（mBoot）。別の操作・世代の解除証拠を拒否。共有解除前に全ページのアドレス、権限と書き込み履歴の不一致を検査。data_volume_test で機器の組み替え後の失効と遅れた成功報告の拒否を確認。AMD-Vi の異常記録と監視停止を模擬レジスタで検査。system-window-event-test で異常検出から隔離確認までを検査。実機での範囲逸脱は未確認 |
 | T29–T30 | EAM、署名と信頼 | 部分（modules、modules-import、modules-reject、modules-replaced、modules-invalid-signature）。VM で別の鍵による一式の差し替えを拒否。複数モジュールの改変・欠落・余剰をホストと KVM で確認。固定メモリと別名について、正しく署名された外部の型定義を拒否。その他の提供元と権限は未確認 |
 | T31 | CBOR | 部分。非最短表現・長さ過大・末尾余剰・型違いを EA01 の6種で拒否し、受付・停止・委任の状態を維持。IPM の EAP1 応答処理は8種の要求で不正な応答を拒否し、通番と出力を維持。mBoot の8種の要求で正しい同番号の再送だけを1回受理。任意値9か所で深さ32と33の境界を確認。全応答経路の組合せは未確認 |
 | T32 | 命令と制御フロー | 部分（boot_policy_test）。未知命令、分岐先、型の不一致、未初期化の読み取りを拒否 |
@@ -140,7 +140,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
 | T39–T40 | 変換の無効化、他主体からのアクセス | 部分（range、revoke、service）。Intel EPT は未確認 |
-| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。実機での遅延 DMA は未確認 |
+| T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。実機での遅延 DMA は未確認 |
 | T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限および IPM 応答途絶での停止を確認（system-window-timeout-test、system-window-stall-test）。AMD-Vi の設定やコード除外の不一致による更新拒否はホスト試験。実時刻の上界は未証明 |
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。実機の電源断と通常起動でのファイル操作は未検証 |
 | T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
@@ -1719,6 +1719,12 @@ IPM は起動時の予約を 0 ms として、前回の検査開始から 5,000 
   入力と表示の共有解除、DMA の停止、通番 2 の応答期限切れの記録、隔離未確認での停止を順に確認する。
   署名期限の判定には解除処理を始める前の時刻を使う。
   この試験では隔離記録の成功や署名期限への到達を認めない。
+- `make system-window-event-test` は表示・入力が準備完了を報告し、IPM が Data の読み取りを
+  確認した後、AMD-Vi のイベント記録を読む際に 1 ビットを加える。試験専用のビルドでのみ
+  有効で、実際の記録領域は変更しない。入力と表示の共有解除、3 台の DMA 遮断と
+  再割り当て禁止、IPM による両グループと Data の隔離確認、異常を原因とする停止を順に検査する。
+  模擬後の再認可と Data 操作の成功は認めない。IOMMU 自身のイベント生成と物理媒体の
+  消去はこの試験の対象外である。
 - `make system-window-idle-test` は両機器を予約したまま全 VM の実行を保留し、
   機器の有効化前に mBoot が割り込み待ちから復帰した回数が正であることを確認する。
   IPM の初回更新が成功してから起動時の実行対象を戻し、両機器の有効化と
@@ -2051,6 +2057,7 @@ done
 
 ```sh
 EA_EVIDENCE_DIR=output/evidence make system-peer-failure-test
+EA_EVIDENCE_DIR=output/evidence make system-window-event-test
 EA_EVIDENCE_DIR=output/evidence make system-window-idle-test
 EA_EVIDENCE_DIR=output/evidence make system-window-timeout-test
 EA_EVIDENCE_DIR=output/evidence make system-window-stall-test
