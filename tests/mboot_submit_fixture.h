@@ -1474,6 +1474,10 @@ static void test_submit(void) {
 	finish(8);
 #endif
 	request(IpmEa01Submit, 2, submit, sizeof(submit), done, sizeof(done));
+#ifdef IPM_TEST_ALIAS_CHANGE
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(90);
+	report("EA MAP: original result replayed with private pages restored\n");
+#endif
 	submit[38] = 4;
 	request(IpmEa01Submit, 3, submit, sizeof(submit), denied, sizeof(denied));
 	submit[38] = 1;

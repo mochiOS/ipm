@@ -173,6 +173,15 @@ typedef struct ipm_memory_limit {
 	ipm_eap1_deadline_t window;
 } ipm_memory_limit_t;
 
+/* 固定台帳では変更を観測した時点で全体を停止する。停止前の対応も残す。 */
+enum { IpmMemoryBackingCapacity = 32 };
+typedef struct ipm_memory_registration {
+	ipm_memory_backing_t initial[IpmMemoryBackingCapacity];
+	ipm_memory_backing_t conflict[IpmMemoryBackingCapacity];
+	size_t initial_count, conflict_count;
+	bool changed, unknown;
+} ipm_memory_registration_t;
+
 /* 起動時に登録した一つの操作に対し、受理と遮断を直列化する。 */
 typedef struct ipm_memory_policy {
 	ipm_memory_object_t *objects;
@@ -204,7 +213,12 @@ typedef struct ipm_memory_policy {
 	ipm_memory_range_t fixed_claim;
 	ipm_memory_limit_t limits[IpmInvariantCapacity];
 	size_t limit_count;
+	ipm_memory_registration_t *registration;
 } ipm_memory_policy_t;
+
+/* 保護された提供元が、発行と直列化して新しい台帳を通知する。 */
+bool ipm_memory_observe_backings(ipm_memory_policy_t *policy, const ipm_memory_backing_t *entries,
+				 size_t count);
 
 bool ipm_memory_certify(ipm_memory_policy_t *policy);
 bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mapping_t *previous,

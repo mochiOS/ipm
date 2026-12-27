@@ -8,6 +8,18 @@
 #include "frame_access.h"
 #include "ea01_ref.h"
 
+bool ipm_valid_backings(const ipm_memory_backing_t *entries, size_t count) {
+	if ((!entries && count) || count > IpmMemoryBackingCapacity) return false;
+	uint64_t previous = 0;
+	for (size_t i = 0; i < count; i++) {
+		const ipm_memory_backing_t *entry = &entries[i];
+		if (entry->resource.id <= previous || !entry->resource.generation || !entry->size ||
+		    entry->base > UINT64_MAX - entry->size) return false;
+		previous = entry->resource.id;
+	}
+	return true;
+}
+
 static const ipm_memory_backing_t *resolve(const ipm_memory_policy_t *policy,
 					    ipm_resource_ref_t resource) {
 	if (policy->backings == NULL || resource.id == 0 || resource.generation == 0)
@@ -69,7 +81,7 @@ ipm_lookup_status_t ipm_memory_overlap(ipm_observation_t *view, ipm_memory_range
 
 	/* 台帳の走査を二回、各範囲の検査と比較を固定費として先に課金する。 */
 	const size_t count = view->resources->backing_count;
-	if (count > 32) return ipm_observation_fail(view, IpmLookupLimitExceeded);
+	if (count > IpmMemoryBackingCapacity) return ipm_observation_fail(view, IpmLookupLimitExceeded);
 	const uint32_t cost = 32u + 8u * (uint32_t)count;
 	if (view->remaining < cost) return ipm_observation_fail(view, IpmLookupLimitExceeded);
 	view->remaining -= cost;
@@ -100,7 +112,7 @@ bool ipm_memory_aliases(ipm_observation_t *view, uint64_t source, uint64_t targe
 	if (!view || view->fault || !view->resources || !count) return false;
 	const ipm_memory_policy_t *policy = view->resources;
 	const size_t n = policy->backing_count;
-	if (n > 32 || (n && !policy->backings) || source > n || target > n) {
+	if (n > IpmMemoryBackingCapacity || (n && !policy->backings) || source > n || target > n) {
 		ipm_observation_fail(view, IpmLookupInvalid);
 		return false;
 	}

@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-#include "memory.h"
+#include "memory_claim.h"
 #include "boot_policy.h"
 #include "ea01_ref.h"
+
+#include <string.h>
 
 static bool same_range(ipm_memory_range_t a, ipm_memory_range_t b) {
 	return a.resource.id == b.resource.id && a.resource.generation == b.resource.generation &&
@@ -167,17 +169,65 @@ static bool certify_current(ipm_memory_policy_t *policy) {
 	return ipm_certify(&policy->registry, facts, policy->count, consistent);
 }
 
-bool ipm_memory_certify(ipm_memory_policy_t *policy) {
-	if (!policy) return false;
-	if (!policy->quarantined && certify_current(policy)) return true;
-
+static bool quarantine(ipm_memory_policy_t *policy) {
 	/* 検査対象は現在の事実。候補の棄却と異なり、以前の証票へ戻せない。 */
 	ipm_invalidate(&policy->registry);
-	if (!valid_ref(policy->fallback)) return false;
+	if (!policy->registration && !valid_ref(policy->fallback)) return false;
 
 	policy->quarantined = true;
 	if (policy->batch) policy->batch->closed = true;
-	if (!policy->gate_closed && policy->close)
+	if (!policy->gate_closed && policy->close && valid_ref(policy->fallback))
 		policy->gate_closed = policy->close(policy->context, policy->fallback);
 	return false;
+}
+
+static bool same_backings(const ipm_memory_backing_t *left, const ipm_memory_backing_t *right, size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		if (left[i].resource.id != right[i].resource.id ||
+		    left[i].resource.generation != right[i].resource.generation ||
+		    left[i].base != right[i].base || left[i].size != right[i].size) return false;
+	}
+	return true;
+}
+
+bool ipm_memory_observe_backings(ipm_memory_policy_t *policy, const ipm_memory_backing_t *entries,
+				 size_t count) {
+	if (!policy || !policy->registration) return false;
+	ipm_memory_registration_t *record = policy->registration;
+	const bool readable = entries && count && count <= IpmMemoryBackingCapacity;
+	if (!record->changed && readable && count == record->initial_count &&
+	    same_backings(entries, record->initial, count)) return !policy->quarantined;
+
+	/* 範囲の計算ができない登録も、読み取れた事実は停止前に保存する。 */
+	if (!readable) {
+		record->unknown = true;
+	} else if (!record->changed) {
+		memcpy(record->conflict, entries, count * sizeof(*entries));
+		record->conflict_count = count;
+		record->unknown = !ipm_valid_backings(record->conflict, count);
+	} else if (count != record->conflict_count || !same_backings(entries, record->conflict, count)) {
+		/* 最初の矛盾を上書きせず、追加の訂正があれば全範囲を不明とする。 */
+		record->unknown = true;
+	}
+
+	record->changed = true;
+	return quarantine(policy);
+}
+
+bool ipm_memory_certify(ipm_memory_policy_t *policy) {
+	if (!policy) return false;
+	ipm_memory_registration_t *record = policy->registration;
+	if (policy->quarantined || (record && record->changed)) return quarantine(policy);
+	if (record && record->initial_count &&
+	    !ipm_memory_observe_backings(policy, policy->backings, policy->backing_count)) return false;
+	if (!certify_current(policy)) return quarantine(policy);
+
+	/* 初回の検査が通った台帳だけを固定する。再認可で基準を更新しない。 */
+	if (record && !record->initial_count) {
+		if (!policy->backing_count || !ipm_valid_backings(policy->backings, policy->backing_count))
+			return quarantine(policy);
+		memcpy(record->initial, policy->backings, policy->backing_count * sizeof(*policy->backings));
+		record->initial_count = policy->backing_count;
+	}
+	return true;
 }

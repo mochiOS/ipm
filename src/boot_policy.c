@@ -850,7 +850,7 @@ static bool resource_table(ipm_observation_t *view, bool *checked) {
 	const ipm_memory_policy_t *policy = view->resources;
 	if (!policy || (policy->backing_count && !policy->backings)) return false;
 	const size_t count = policy->backing_count;
-	if (count > 32 || view->remaining < 16u + 8u * count) {
+	if (count > IpmMemoryBackingCapacity || view->remaining < 16u + 8u * count) {
 		ipm_observation_fail(view, IpmLookupLimitExceeded);
 		return false;
 	}
@@ -859,13 +859,7 @@ static bool resource_table(ipm_observation_t *view, bool *checked) {
 	view->remaining -= 16u + 8u * (uint32_t)count;
 	if (*checked) return true;
 
-	uint64_t previous = 0;
-	for (size_t i = 0; i < count; i++) {
-		const ipm_memory_backing_t *entry = &policy->backings[i];
-		if (entry->resource.id <= previous || !entry->resource.generation ||
-		    !entry->size || entry->base > UINT64_MAX - entry->size) return false;
-		previous = entry->resource.id;
-	}
+	if (!ipm_valid_backings(policy->backings, count)) return false;
 	view->resource_reads |= count == 32 ? UINT32_MAX : (UINT32_C(1) << count) - 1;
 	*checked = true;
 	return true;

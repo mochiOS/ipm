@@ -501,7 +501,9 @@ static ipm_memory_capability_t serve(
 	ipm_memory_object_t objects[sizeof(registered) / sizeof(registered[0])];
 	memcpy(objects, registered, sizeof(objects));
 
+	ipm_memory_registration_t registration = {0};
 	ipm_memory_policy_t policy = {
+		.registration = &registration,
 		.registered = registered, .registered_count = sizeof(registered) / sizeof(registered[0]),
 		.backings = backings, .backing_count = sizeof(backings) / sizeof(backings[0]),
 		.objects = objects, .count = sizeof(objects) / sizeof(objects[0]),
@@ -736,6 +738,18 @@ static ipm_memory_capability_t serve(
 				receive_receipt(size, (connected & (UINT64_C(1) << SystemQueryPort)) != 0,
 						&queries.store, &logical);
 				continue;
+			}
+#endif
+#ifdef IPM_TEST_ALIAS_CHANGE
+			/* 共有の確認後、再送の処理前に提供元が別名を1バイト訂正する。 */
+			if (port == 11 && policy.plan_size && !registration.changed) {
+				ipm_memory_backing_t observed[] = {backings[0], backings[1]};
+				observed[1].base--;
+				if (ipm_memory_observe_backings(&policy, observed, 2) || !policy.quarantined ||
+				    !policy.gate_closed || policy.registry.rule || registration.conflict_count != 2 ||
+				    observe_mapping(&policy, control.target) != IpmEa01ControlStopped) finish(90);
+				static const char changed[] = "EA MAP: alias changed; original access stopped\n";
+				call(Console, (uintptr_t)changed, sizeof(changed) - 1);
 			}
 #endif
 			const ipm_ea01_ref_t sender = {ipm_read_le64(mailbox),

@@ -876,6 +876,68 @@ static void permits_exhausting_only_the_parent(void) {
 	Assert(test.policy.registry.facts[4].exhausted && !test.policy.registry.facts[5].exhausted);
 }
 
+static void changed_alias_preserves_first_observation(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_memory_registration_t registration = {0};
+	test.policy.registration = &registration;
+	test.policy.fallback = test.objects[4].ref;
+	test.policy.backing_count = 2;
+	test.objects[4].value.capability.remaining = 2;
+	test.expected_remaining = 1;
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01Completed);
+	Assert(ipm_memory_observe_backings(&test.policy, test.backings, 2));
+	Assert(!test.closes && registration.initial_count == 2);
+
+	/* 計画本体は変えず、別名だけを訂正する。初回の停止応答は失われる。 */
+	test.backings[1].base--;
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(test.policy.quarantined && !test.policy.gate_closed && test.closes == 1);
+	Assert(registration.changed && !registration.unknown && registration.conflict_count == 2);
+	Assert(registration.conflict[1].base == registration.initial[1].base - 1);
+	Assert(!test.policy.registry.rule && test.policy.plan_size);
+
+	/* 元に戻っても矛盾を消さず、停止だけを再試行する。 */
+	test.backings[1].base++;
+	Assert(!ipm_memory_observe_backings(&test.policy, test.backings, 2));
+	Assert(registration.unknown && registration.conflict[1].base == test.backings[1].base - 1);
+	Assert(test.policy.gate_closed && test.closes == 2);
+	Assert(ipm_memory_issue(&test.policy, &request).phase == IpmEa01NotIssued);
+	Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
+	Assert(test.issued == 1 && test.closes == 2 && test.objects[4].value.capability.remaining == 1);
+}
+
+static void changed_registrations_close_the_batch(void) {
+	for (unsigned change = 0; change < 6; change++) {
+		struct fixture test;
+		setup(&test);
+		ipm_memory_registration_t registration = {0};
+		ipm_memory_batch_t batch = {0};
+		test.policy.registration = &registration;
+		test.policy.fallback = test.objects[4].ref;
+		test.policy.batch = &batch;
+		Assert(ipm_memory_certify(&test.policy));
+
+		const ipm_memory_backing_t *entries = test.backings;
+		size_t count = 1;
+		switch (change) {
+		case 0: test.backings[0].resource.generation++; break;
+		case 1: test.backings[0].size--; break;
+		case 2: count = 2; break;
+		case 3: entries = NULL; break;
+		case 4: count = IpmMemoryBackingCapacity + 1; break;
+		case 5: test.backings[0].base = UINT64_MAX; break;
+		}
+		Assert(!ipm_memory_observe_backings(&test.policy, entries, count));
+		Assert(registration.changed && registration.unknown == (change >= 3));
+		if (change == 5) Assert(registration.conflict_count == 1 && registration.conflict[0].base == UINT64_MAX);
+		if (change == 3 || change == 4) Assert(!registration.conflict_count);
+		Assert(batch.closed && test.closes == 1 && test.policy.quarantined);
+		denied(&test);
+		Assert(test.policy.gate_closed && test.closes == 2);
+	}
+}
+
 static void failed_registry_closes_the_fixed_gate(void) {
 	struct fixture test;
 	setup(&test);
@@ -1316,6 +1378,8 @@ int main(void) {
 	RunTest(recovery_rechecks_the_consumed_authority);
 	RunTest(recovery_tracks_each_debit_by_identity);
 	RunTest(recovery_rejects_restored_grants);
+	RunTest(changed_alias_preserves_first_observation);
+	RunTest(changed_registrations_close_the_batch);
 	RunTest(failed_registry_closes_the_fixed_gate);
 	RunTest(invalid_authority_does_not_stop_the_gate);
 	RunTest(mapping_reads_resource_extent);
