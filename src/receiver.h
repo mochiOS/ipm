@@ -392,6 +392,9 @@ static uint64_t logical_global_epoch(const void *context) {
 
 #ifdef IPM_TEST_QUERY
 #include "../tests/query_fixture.h"
+#ifdef IPM_TEST_IPC
+#include "../tests/ipc_fixture.h"
+#endif
 #endif
 
 static const volatile ipm_clock_page_t clock_page __attribute__((section(".ea_clock"), used)) = {
@@ -736,6 +739,9 @@ static ipm_memory_capability_t serve(
 
 	/* mBoot の Ready 応答後に限り、初期準備からの遷移を観測できる。 */
 	session->activation_pending = true;
+#ifdef IPM_TEST_IPC
+	exercise_ipc(session->boot_epoch);
+#endif
 	enum block_phase phase = BlockAvailable;
 	const uint64_t client = UINT64_C(1) << BlockClient;
 	const uint64_t adapter = UINT64_C(1) << BlockAdapter;

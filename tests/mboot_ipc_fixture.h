@@ -1,0 +1,100 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#if IPM_MBOOT_DOMAIN == 3
+enum { IpcPort = 12, IpcAuthority = 8 };
+#else
+enum { IpcPort = 11, IpcAuthority = 9 };
+#endif
+
+static size_t ipc_ref(uint8_t *out, uint8_t id) {
+	out[0] = 0x82;
+	out[1] = id;
+	return 2 + ipm_write_cbor_uint(out + 2, system_generation(1));
+}
+
+static uint64_t ipc_exchange(size_t length) {
+	const uint64_t mask = UINT64_C(1) << IpcPort;
+	const uint64_t ready = call3(SendWait, IpcPort, length, mask);
+	if ((ready & MailboxPorts) != mask) finish(132);
+	const uint64_t direct = ready >> MailboxSizeShift;
+	const uint64_t size = direct ? direct : call(Receive, IpcPort, 0);
+	if (size > MailboxLimit || ipm_read_le64(mailbox) != 4 || ipm_read_le64(mailbox + 8) != 1)
+		finish(133);
+	return size;
+}
+
+static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size_t length,
+		       uint8_t fields, bool payload, bool denied) {
+	const uint8_t domain = IPM_MBOOT_DOMAIN;
+	const uint8_t scope = 10 + domain;
+	uint8_t body[MailboxLimit] = {0x8a, 0x82, scope, 1, serial, 0};
+	size_t pos = 6;
+	if (length < 24) body[pos++] = 0x60 + length;
+	else {
+		body[pos++] = 0x78;
+		body[pos++] = length;
+	}
+	memcpy(body + pos, name, length);
+	pos += length;
+	const uint8_t refs[] = {1, 0x82, domain, 1, 0x82, IpcAuthority, 1, 0xf6, 0x82, domain, 1};
+	memcpy(body + pos, refs, sizeof(refs));
+	pos += sizeof(refs);
+	body[pos++] = 0x80 + fields;
+	pos += ipc_ref(body + pos, fields == 2 ? 3 : 5);
+	if (fields == 2) pos += ipc_ref(body + pos, 1);
+	if (fields == 4) {
+		pos += ipc_ref(body + pos, 6);
+		body[pos++] = 1;
+		body[pos++] = 3;
+	}
+
+	uint64_t received = ipc_exchange(client_frame(IpmEa01Submit, sequence, body, pos));
+	if (payload) {
+		if (received != 3 || memcmp(mailbox + MailboxPrefix, "abc", 3)) finish(134);
+		for (unsigned i = 0; i < 4096; i++) {
+			received = call(Receive, IpcPort, 0);
+			if (received) break;
+			call(Yield, 0, 0);
+		}
+	}
+
+	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, scope, 1, serial,
+		denied ? IpmEa01NotIssued : IpmEa01Completed,
+		denied ? IpmEa01OutcomeFailure : IpmEa01OutcomeSuccess,
+		denied ? IpmEa01ReasonDenied : IpmEa01ReasonNone, 0xf6};
+	uint8_t expected[MailboxLimit];
+	const size_t size = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
+	if (memcmp(checked_reply(received, sequence, size), expected, size)) finish(135);
+}
+
+#if IPM_MBOOT_DOMAIN == 3
+static void ipc_buffer(const char *bytes, uint8_t version) {
+	memcpy(mailbox, client_session, MailboxPrefix);
+	memcpy(mailbox + MailboxPrefix, bytes, 5);
+	if (ipc_exchange(MailboxPrefix + 5) != 1 || mailbox[MailboxPrefix] != version) finish(136);
+}
+#endif
+
+static void test_ipc(void) {
+#if IPM_MBOOT_DOMAIN == 3
+	static const char connect[] = "::ea::core::ipc_connect", send[] = "::ea::core::ipc_send";
+	static const char disconnect[] = "::ea::core::ipc_disconnect";
+	ipc_submit(1, 1, connect, sizeof(connect) - 1, 2, false, false);
+	ipc_buffer("_abc_", 1);
+	ipc_submit(2, 2, send, sizeof(send) - 1, 4, false, false);
+	ipc_buffer("_xyz_", 2);
+	ipc_submit(2, 3, send, sizeof(send) - 1, 4, false, false);
+	ipc_submit(3, 4, send, sizeof(send) - 1, 4, false, false);
+	ipc_submit(4, 5, disconnect, sizeof(disconnect) - 1, 1, false, false);
+	report("EA IPC: buffer replaced, send repeated, channel disconnected\n");
+#else
+	static const char receive[] = "::ea::core::ipc_receive";
+	ipc_submit(1, 1, receive, sizeof(receive) - 1, 1, true, false);
+	ipc_submit(1, 2, receive, sizeof(receive) - 1, 1, false, false);
+	ipc_submit(2, 3, receive, sizeof(receive) - 1, 1, false, true);
+	report("EA IPC: original bytes once, no payload after disconnect\n");
+#endif
+}

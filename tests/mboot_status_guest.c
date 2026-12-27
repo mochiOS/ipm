@@ -22,6 +22,9 @@ static void report(const char *message) {
 
 #ifdef IPM_MBOOT_SUBMIT
 #include "mboot_submit_fixture.h"
+#ifdef IPM_TEST_IPC
+#include "mboot_ipc_fixture.h"
+#endif
 #elif IPM_MBOOT_DOMAIN == 4
 static ipm_eap1_peer_t reply_peer(void) {
 	return (ipm_eap1_peer_t){ipm_read_le64(page), ipm_read_le64(page + 8)};
@@ -89,6 +92,9 @@ void domain_entry(const struct boot_prefix *info) {
 #ifdef IPM_MBOOT_SUBMIT
 #if IPM_MBOOT_DOMAIN != 4
 	save_client_session();
+#ifdef IPM_TEST_IPC
+	test_ipc();
+#endif
 #endif
 	test_submit();
 #elif IPM_MBOOT_DOMAIN == 4

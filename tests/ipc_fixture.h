@@ -1,0 +1,116 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "../src/ipc.h"
+
+enum { AppPort = 12, SystemPort = 11 };
+
+struct ipc_side {
+	ipm_ea01_control_record_t control;
+	ipm_ea01_record_t records[4];
+	uint8_t envelopes[4 * MailboxLimit];
+};
+
+static ipm_ipc_t channel;
+static struct ipc_side app_side, system_side;
+static uint8_t buffer[5];
+
+static ipm_ea01_scope_config_t endpoint(struct ipc_side *side, uint64_t domain, uint64_t epoch) {
+	const ipm_ea01_ref_t owner = {domain, 1};
+	side->control = (ipm_ea01_control_record_t){
+		.target = {5, 1}, .id = {14 + domain, 1}, .stopper = owner, .observer = owner};
+	return (ipm_ea01_scope_config_t){
+		.scope = {10 + domain, 1}, .owner = owner, .recipient = owner, .reference_epoch = epoch,
+		.records = side->records, .count = 4, .envelopes = side->envelopes,
+		.envelope_capacity = sizeof(side->envelopes),
+		.controls = {.records = &side->control, .count = 1}};
+}
+
+static bool ipc_right(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority, uint32_t right,
+		      ipm_ea01_ref_t object, uint64_t offset, uint64_t length) {
+	(void)context;
+	if (holder.generation != 1 || authority.generation != 1 || object.generation != 1) return false;
+	if (right == IpmIpcReceive) return holder.id == 1 && authority.id == 9 && object.id == 5;
+	if (holder.id != 3 || authority.id != 8) return false;
+	if (right == IpmIpcLink) return object.id == 3 || object.id == 1;
+	if (right == IpmIpcRead) return object.id == 6 && offset == 1 && length == 3;
+	return (right == IpmIpcSend || right == IpmIpcUnlink) && object.id == 5;
+}
+
+/* 試験中は一件だけを転送し、受信ページへの複製を mBoot の受領票で確認する。 */
+static void copy_to_system(void *context, const ipm_ipc_message_t *message, const uint8_t *data) {
+	(void)context;
+	if (message->serial != 2 || message->version != 1 || message->length != 3 ||
+	    message->target.id != 1 || memcmp(buffer, "_xyz_", 5)) finish(121);
+
+	const uint64_t epoch = channel.target.config.reference_epoch;
+	memcpy(mailbox, data, message->length);
+	const uint64_t ticket = call3(TrackedSend, SystemPort, message->length, epoch);
+	if (ticket != 1) finish(122);
+	for (unsigned i = 0; i < 4096; i++) {
+		const uint64_t receipt = call3(TakeReceipt, SystemPort, ticket, epoch);
+		if (receipt == 1) return;
+		if (receipt) finish(123);
+		call(Yield, 0, 0);
+	}
+	finish(124);
+}
+
+static size_t ipc_input(unsigned port) {
+	const uint64_t bit = UINT64_C(1) << port;
+	if (call(WaitMailbox, bit, 0) != bit) finish(125);
+	const uint64_t size = call(Receive, port, 0);
+	if (!size || size > MailboxLimit || ipm_read_le64(mailbox + 8) != 1 ||
+	    ipm_read_le64(mailbox) != (port == AppPort ? 3u : 1u)) finish(126);
+	return size;
+}
+
+/* Buffer の登録用データと EA01 の要求は別の転送。更新はアプリ専用端点からだけ受ける。 */
+static void replace_buffer(void) {
+	if (ipc_input(AppPort) != sizeof(buffer)) finish(127);
+	memcpy(buffer, mailbox + MailboxPrefix, sizeof(buffer));
+	channel.version++;
+	mailbox[0] = (uint8_t)channel.version;
+	if (call(Send, AppPort, 1)) finish(128);
+}
+
+static void ipc_request(unsigned port) {
+	const size_t size = ipc_input(port);
+	const ipm_ea01_ref_t peer = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
+	const ipm_ea01_source_t source = {peer, peer};
+	ipm_ea01_scope_t *scope = port == AppPort ? &channel.source : &channel.target;
+	uint8_t reply[IpmEa01ReplyCapacity];
+	const size_t length = ipm_ea01_receive(scope, source, mailbox + MailboxPrefix, size, reply, sizeof(reply));
+	if (!length) finish(129);
+	memcpy(mailbox, reply, length);
+	if (call(Send, port, length)) finish(130);
+}
+
+static void exercise_ipc(uint64_t epoch) {
+	const ipm_ea01_scope_config_t app = endpoint(&app_side, 3, epoch);
+	const ipm_ea01_scope_config_t system = endpoint(&system_side, 1, epoch);
+	const ipm_ipc_policy_t policy = {
+		.channel = {5, 1}, .buffer = {6, 1}, .max_length = 3, .messages = 2, .bytes = 6,
+		.check = ipc_right, .deliver = copy_to_system};
+	if (!ipm_ipc_bind(&channel, &policy, &app, &system)) finish(120);
+	channel.input = (ipm_cbor_span_t){buffer, sizeof(buffer)};
+
+	ipc_request(AppPort);
+	replace_buffer();
+	ipc_request(AppPort);
+	replace_buffer();
+	ipc_request(AppPort);
+	ipc_request(SystemPort);
+	ipc_request(SystemPort);
+
+	/* 二件目は受信前に切断する。消費は戻さず、先の受領記録も保持する。 */
+	ipc_request(AppPort);
+	ipc_request(AppPort);
+	ipc_request(SystemPort);
+	if (!channel.closed || channel.pending.serial || channel.sent != 2 || channel.bytes != 6 ||
+	    channel.received != 1 || channel.last_delivery.serial != 2) finish(131);
+	static const char message[] = "IPM: two sends charged, one receipt, unread unit cancelled\n";
+	call(Console, (uintptr_t)message, sizeof(message) - 1);
+}
