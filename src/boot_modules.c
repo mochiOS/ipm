@@ -387,6 +387,13 @@ static bool ledger_type(ipm_cbor_span_t name) {
 	       named(name, "::ipm::ResourceAlias") || named(name, "::ipm::ResourceAliasRef");
 }
 
+/* 実資源の定義元が違う場合は、不変条件の評価失敗と区別する。 */
+static bool resource_descriptor(ipm_cbor_reader_t body) {
+	uint64_t tag;
+	return array(&body, 3) && ipm_cbor_read_uint(&body, &tag) == IpmCborOk &&
+	       (tag == 8 || tag == 9);
+}
+
 static bool module_type(ipm_cbor_reader_t *reader, ipm_boot_types_t *types, size_t index) {
 	const ipm_cbor_span_t name = types->names[index];
 	/* 実資源の提供元は固定し、物理アドレスは公開しない。 */
@@ -483,6 +490,7 @@ static ipm_boot_result_t boot_types(ipm_boot_module_t *module, ipm_boot_types_t 
 
 	if (!types->order.count || next + (types->order.extended ? 3 : 0) != count) return IpmBootPolicy;
 	for (size_t i = CoreTypes; i < next; i++) {
+		if (!system_type[i] && resource_descriptor(bodies[i])) return IpmBootDependency;
 		const bool valid = system_type[i]
 			? module_type(&bodies[i], types, i)
 			: value_type(&bodies[i], types, i);

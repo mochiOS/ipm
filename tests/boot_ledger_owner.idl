@@ -1,0 +1,16 @@
+#include <effect.idl>
+
+module ledger {
+    // 読取り側の署名は実資源の提供元を追加する権限を持たない。
+    @ea::resource_record(ea::RESOURCE_MEMORY_BYTES)
+    struct MemoryResource { uint64 extent; };
+
+    @ea::resource_reference("::ledger::MemoryResource")
+    struct MemoryResourceRef { ea::ResourceRef value; };
+
+    interface Rules {
+        @ea::invariant
+        @ea::reads("::ipm::MemoryResource,::ipm::ResourceAlias")
+        ea::PolicyResult layout();
+    };
+};

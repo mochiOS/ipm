@@ -1,0 +1,19 @@
+#include <effect.idl>
+
+module ledger {
+    // 正規のメモリ資源を参照しても、別名の定義元は追加できない。
+    @ea::resource_alias("::ipm::MemoryResource")
+    struct ResourceAlias {
+        ::ipm::MemoryResourceRef source_ref;
+        ::ipm::MemoryResourceRef target_ref;
+        uint64 source_offset;
+        uint64 target_offset;
+        uint64 length;
+    };
+
+    interface Rules {
+        @ea::invariant
+        @ea::reads("::ipm::MemoryResource,::ipm::ResourceAlias")
+        ea::PolicyResult layout();
+    };
+};
