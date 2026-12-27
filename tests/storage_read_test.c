@@ -329,11 +329,18 @@ static struct {
 } adapter;
 
 static uint64_t read_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
+	if (number == DataFileRejected) {
+		Assert(adapter.fault == 2 && adapter.step == 4 && a == 2 && b == 42 && c == 2);
+		adapter.step++;
+		return 1;
+	}
 	const unsigned step = adapter.step++;
 	const unsigned part = step / 2;
-	const uint8_t sectors = part ? 1 : 8;
-	const uint8_t lba = part ? 156 : 148;
-	Assert(step < 4);
+	const uint8_t expected[] = {157, 148, 148, 155};
+	const bool overlap = adapter.fault == 9;
+	Assert(part < (overlap ? 4 : 2));
+	const uint8_t sectors = overlap ? (part == 3 ? 3 : part == 1 ? 8 : 1) : (part ? 1 : 8);
+	const uint8_t lba = overlap ? expected[part] : (part ? 156 : 148);
 	if (!(step % 2)) {
 		Assert(number == DataFileRead && a == part + 1 && c == part);
 		Assert(b == ((uint64_t)sectors << 32 | lba));
@@ -348,10 +355,25 @@ static uint64_t read_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
 
 	Assert(number == DataDecide && b == 42 && c == part + 1);
 	Assert(a == !(part && adapter.fault == 1));
-	memcpy(adapter.page, adapter.media + part * IpmStorageLimit, sectors * IpmStorageBlock);
+	memcpy(adapter.page, adapter.media + (lba - 148) * IpmStorageBlock, sectors * IpmStorageBlock);
 	if (part && adapter.fault == 2) adapter.page[511] ^= 1;
 	if (!part && adapter.fault == 8) request_pending_stop(adapter.file);
 	return 0;
+}
+
+/* 末尾の先読みと先頭の重複では進まず、未確認部分を含む読み取りで初めて公開する。 */
+static void check_prefix(struct fixture *file) {
+	ipm_storage_t *storage = &file->storage;
+	Assert(!ipm_storage_visible(storage, storage->file, 1));
+	Assert(read_request(file, 1, 7, 9 * 512, 1, 1).outcome == IpmEa01OutcomeSuccess);
+	Assert(storage->unverified_blocks == 10);
+	Assert(read_request(file, 2, 7, 0, 4096, 1).outcome == IpmEa01OutcomeSuccess);
+	Assert(storage->unverified_blocks == 2);
+	Assert(read_request(file, 3, 7, 0, 1, 1).outcome == IpmEa01OutcomeSuccess);
+	Assert(storage->unverified_blocks == 2 && !ipm_storage_visible(storage, storage->file, 1));
+	Assert(read_request(file, 4, 7, 7 * 512, 3 * 512, 1).outcome == IpmEa01OutcomeSuccess);
+	Assert(!storage->unverified_blocks && ipm_storage_visible(storage, storage->file, 1));
+	Assert(submit(file, 5, 9, true, 0, 0).outcome == IpmEa01OutcomeSuccess && storage->sealed);
 }
 
 static void attached_read(unsigned fault) {
@@ -370,11 +392,15 @@ static void attached_read(unsigned fault) {
 	ipm_data_volume_t volume = {0};
 	const ipm_data_policy_t policy = {
 		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1}, .boot_epoch = 42,
-		.space = {1, 1}, .files = &test.file.registry, .first = 148, .sectors = fault == 3 ? 8 : 9,
+		.space = {1, 1}, .files = &test.file.registry, .first = 148, .sectors = fault == 3 ? 8 : fault == 9 ? 10 : 9,
 		.rights = fault == 4 ? IpmDataFlush : IpmDataRead,
 		.page = adapter.page, .call = fault == 5 ? NULL : read_call,
 	};
 	Assert(ipm_data_open(&volume, &policy, lease, 0));
+	if (fault == 9) {
+		check_prefix(&test.file);
+		return;
+	}
 	if (fault == 6) volume.exchange = UINT64_MAX - 1;
 	if (fault == 7) volume.issued = UINT64_MAX - 1;
 
@@ -392,17 +418,21 @@ static void attached_read(unsigned fault) {
 		return;
 	}
 
-	Assert(adapter.step == 4 && volume.stopped == (fault == 1));
+	Assert(adapter.step == (fault == 2 ? 5 : 4) && volume.stopped == (fault == 1 || fault == 2));
 	if (fault) {
 		Assert(!test.deliveries && result.outcome == IpmEa01OutcomeFailure);
 		return;
 	}
 	Assert(test.deliveries == 1 && result.outcome == IpmEa01OutcomeSuccess);
 	Assert(test.size == IpmStorageLimit && !memcmp(test.received, test.media + 511, test.size));
+	Assert(test.file.storage.unverified_blocks == 1 && !ipm_storage_visible(&test.file.storage, test.file.storage.file, 1));
+	Assert(submit(&test.file, 2, 8, false, 512, 512).phase == IpmEa01NotIssued);
+	Assert(submit(&test.file, 3, 9, true, 0, 0).phase == IpmEa01NotIssued);
+	Assert(!test.file.calls && !test.file.storage.sealed);
 }
 
 static void attached_reads_use_only_data(void) {
-	for (unsigned fault = 0; fault < 9; ++fault) attached_read(fault);
+	for (unsigned fault = 0; fault < 10; ++fault) attached_read(fault);
 }
 
 int main(void) {

@@ -5,6 +5,7 @@
 
 #include "storage_internal.h"
 #include "clock_page.h"
+#include "data_volume.h"
 #include "ea01_ref.h"
 
 #include <string.h>
@@ -75,6 +76,15 @@ static ipm_ea01_result_t deliver(ipm_storage_t *storage, const ipm_ea01_submit_t
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
 }
 
+/* 末尾だけの読み取りや重複分で、まだ見ていない区間を確認済みにしない。 */
+static void record_verified(ipm_storage_t *storage, const ipm_storage_ticket_t *ticket) {
+	if (!storage->unverified_blocks) return;
+	const uint64_t first = ticket->first_block - ticket->extent_start;
+	const uint64_t next = storage->blocks - storage->unverified_blocks;
+	if (first <= next && first + ticket->blocks > next)
+		storage->unverified_blocks = storage->blocks - first - ticket->blocks;
+}
+
 static ipm_ea01_result_t disclose(ipm_storage_t *storage, ipm_time_limit_t *limit,
 				  const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
 	const ipm_ea01_result_t denied = {IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
@@ -82,11 +92,13 @@ static ipm_ea01_result_t disclose(ipm_storage_t *storage, ipm_time_limit_t *limi
 	if (!matches(storage, ticket)) {
 		storage->closed = true;
 		storage->phase = IpmStorageQuarantined;
+		if (storage->registry->volume) ipm_data_reject_read(storage->registry->volume);
 		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
 	}
 
 	if (!permitted(storage, limit, IpmStorageDisclose, submit, ticket) ||
 	    !ipm_storage_begin_handoff(storage)) return denied;
+	record_verified(storage, ticket);
 	return deliver(storage, submit, ticket);
 }
 

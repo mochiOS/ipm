@@ -98,7 +98,12 @@ bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 	volume->last_time = now;
 	if (!fixed.files) return true;
 	fixed.files->volume = volume;
-	for (size_t i = 0; i < fixed.files->count; ++i) reserve_file(volume, &fixed.files->entries[i]);
+	for (size_t i = 0; i < fixed.files->count; ++i) {
+		const ipm_storage_extent_t *entry = &fixed.files->entries[i];
+		reserve_file(volume, entry);
+		if (entry->storage->version && entry->reader.digests)
+			entry->storage->unverified_blocks = entry->blocks;
+	}
 	return true;
 }
 
@@ -188,7 +193,7 @@ bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
 
 /* ファイル側は時刻を渡さない。通常起動の無期限の媒体契約に限定する。 */
 static bool begin_write(ipm_data_volume_t *volume, ipm_storage_t *file, const ipm_storage_ticket_t *ticket) {
-	if (volume->policy.files != file->registry || !ipm_storage_registered(file) ||
+	if (volume->policy.files != file->registry || file->unverified_blocks || !ipm_storage_registered(file) ||
 	    volume->original.contract.expires != UINT64_MAX ||
 	    volume->issued > UINT64_MAX - 2 || volume->exchange > UINT64_MAX - 2 ||
 	    !ipm_storage_current(file, ticket) || !ticket->blocks || ticket->blocks > 8 ||
@@ -218,6 +223,15 @@ void ipm_data_stop(ipm_data_volume_t *volume) {
 	if (!volume || __atomic_exchange_n(&volume->stopped, true, __ATOMIC_ACQ_REL)) return;
 	if (volume->policy.files && !changed(&volume->policy))
 		ipm_storage_observe_backing(volume->policy.files, SIZE_MAX, NULL);
+}
+
+/* 完了報告自体は正しい。内容が一致しないことを別に通知し、再発行は認めない。 */
+void ipm_data_reject_read(ipm_data_volume_t *volume) {
+	ipm_data_stop(volume);
+	if (!enter(volume)) return;
+	if (volume->policy.call && !volume->pending.serial && volume->issued)
+		volume->policy.call(DataFileRejected, volume->issued, volume->policy.boot_epoch, volume->exchange);
+	leave(volume);
 }
 
 static bool complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,

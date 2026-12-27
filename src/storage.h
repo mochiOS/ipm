@@ -117,6 +117,8 @@ typedef struct ipm_storage {
 	ipm_ea01_ref_t file, medium, adapter, buffer;
 	uint64_t first_block, blocks, version, input_version;
 	uint64_t initialized_blocks;
+	/* 起動時に照合が必要な既存版の末尾。先頭から連続して確認した分だけ減らす。 */
+	uint64_t unverified_blocks;
 	ipm_cbor_span_t input;
 	ipm_storage_authorize_fn authorize;
 	ipm_storage_handoff_fn handoff;

@@ -15,11 +15,11 @@ enum { DataTestFile = 0x45410136 };
 /* コピー上の試験ファイルだけを登録する。セクターはイメージ作成時に固定する。 */
 static struct {
 	ipm_ea01_scope_t scope;
-	ipm_ea01_record_t records[2];
+	ipm_ea01_record_t records[5];
 	ipm_storage_digest_t digest;
 	bool received;
 	ipm_ea01_control_record_t control;
-	uint8_t envelope[192], input[IpmStorageBlock];
+	uint8_t envelope[480], input[IpmStorageBlock];
 	ipm_storage_t file;
 	ipm_storage_extent_t extent;
 	ipm_storage_registry_t registry;
@@ -27,6 +27,8 @@ static struct {
 
 static bool permit_sample(void *context, ipm_storage_boundary_t boundary,
 			  const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
+	if (boundary == IpmStorageSeal)
+		return context == &sample.file && !ticket && submit->authority.id == 9 && submit->authority.generation == 1;
 	if (context != &sample.file || !ticket || ticket->first_block != IPM_TEST_FILE_SECTOR ||
 	    ticket->blocks != 1 || submit->authority.generation != 1) return false;
 	if (boundary == IpmStorageWrite || boundary == IpmStoragePublish) return submit->authority.id == 8;
@@ -45,8 +47,9 @@ static bool measure_sample(const uint8_t *bytes, size_t size, uint8_t *out) {
 
 static ipm_storage_delivery_t receive_sample(void *context, const ipm_storage_ticket_t *ticket,
 					     ipm_cbor_span_t bytes) {
-	if (context != &sample.file || ticket->version != 2 || ticket->offset != 5 ||
-	    bytes.len != 11 || memcmp(bytes.data, "BBBBBBBBBBB", 11)) return IpmStorageNotDelivered;
+	const char *expected = ticket->version == 1 ? "00000000000" : "BBBBBBBBBBB";
+	if (context != &sample.file || ticket->version != sample.file.version || ticket->offset != 5 ||
+	    bytes.len != 11 || memcmp(bytes.data, expected, 11)) return IpmStorageNotDelivered;
 	sample.received = true;
 	return IpmStorageDelivered;
 }
@@ -72,8 +75,8 @@ static bool register_data_file(ipm_data_policy_t *policy) {
 		.authorize = permit_sample, .handoff = transfer_sample, .context = &sample.file,
 	};
 	const ipm_ea01_scope_config_t config = {
-		.scope = {11, 1}, .owner = {1, 1}, .recipient = {17, 1},
-		.records = sample.records, .count = 2, .envelopes = sample.envelope,
+		.scope = {11, policy->boot_epoch}, .owner = {1, 1}, .recipient = {17, 1},
+		.records = sample.records, .count = 5, .envelopes = sample.envelope,
 		.envelope_capacity = sizeof(sample.envelope), .issue = ipm_storage_issue,
 		.context = &sample.file,
 		.controls = {&sample.control, 1, ipm_storage_close, ipm_storage_stop_status, &sample.file},
@@ -96,42 +99,63 @@ static void observe_data_file(void) {
 #endif
 }
 
-static bool read_data_file(void) {
-	const uint8_t payload[] = {
-		0x8a, 0x82, 11, 1, 2, 0, 0x75,
-		':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':', 'f', 'i', 'l', 'e', '_', 'r', 'e', 'a', 'd',
-		1, 0x82, 1, 1, 0x82, 7, 1, 0xf6, 0x82, 17, 1, 0x84, 0x82, 3, 1, 5, 11, 0x82, 17, 1,
-	};
-	uint8_t frame[IpmFrameHeaderSize + sizeof(payload)], reply[IpmEa01ReplyCapacity];
+/* 毎起動で異なるスコープを使い、内容版の検査と更新を別の権限で申請する。 */
+static bool file_request(uint8_t serial, uint8_t authority, const char *name, size_t length,
+			 const uint8_t *args, size_t count, uint8_t phase, uint8_t outcome) {
+	uint8_t frame[IpmFrameHeaderSize + 96] = {0}, reply[IpmEa01ReplyCapacity];
 	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
-	ipm_write_frame_header(frame, '0', IpmEa01Submit, sizeof(payload), 2);
-	memcpy(frame + IpmFrameHeaderSize, payload, sizeof(payload));
-	const size_t size = ipm_ea01_receive(&sample.scope, source, frame, sizeof(frame), reply, sizeof(reply));
-	return size == IpmFrameHeaderSize + 12 && reply[IpmFrameHeaderSize + 8] == IpmEa01Completed &&
-	       reply[IpmFrameHeaderSize + 9] == IpmEa01OutcomeSuccess && sample.received;
+	uint8_t *payload = frame + IpmFrameHeaderSize;
+	memcpy(payload, (const uint8_t[]){0x8a, 0x82, 11}, 3);
+	const size_t width = ipm_write_cbor_uint(payload + 3, sample.scope.config.scope.generation);
+	size_t at = 3 + width;
+	payload[at++] = serial;
+	payload[at++] = 0;
+	payload[at++] = (uint8_t)(0x60 + length);
+	const uint8_t refs[] = {1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 17, 1};
+	if (length > 23 || count > 96 - at - length - sizeof(refs)) return false;
+	memcpy(payload + at, name, length);
+	at += length;
+	memcpy(payload + at, refs, sizeof(refs));
+	at += sizeof(refs);
+	memcpy(payload + at, args, count);
+	at += count;
+
+	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)at, serial);
+	const size_t size = ipm_ea01_receive(&sample.scope, source, frame, IpmFrameHeaderSize + at, reply, sizeof(reply));
+	const uint8_t *body = reply + IpmFrameHeaderSize;
+	return size == IpmFrameHeaderSize + 11 + width && !memcmp(body + 6, payload + 3, width) &&
+	       body[6 + width] == serial && body[7 + width] == phase && body[8 + width] == outcome;
+}
+
+static bool read_data_file(uint8_t serial) {
+	static const char name[] = "::ea::core::file_read";
+	const uint8_t args[] = {0x84, 0x82, 3, 1, 5, 11, 0x82, 17, 1};
+	sample.received = false;
+	return file_request(serial, 7, name, sizeof(name) - 1, args, sizeof(args),
+			    IpmEa01Completed, IpmEa01OutcomeSuccess) && sample.received;
 }
 
 static bool write_data_file(void) {
-	/* file_write の通常の受付を通す。入力は一セクター、書き込み位置は先頭。 */
-	const uint8_t payload[] = {
-		0x8a, 0x82, 11, 1, 1, 0, 0x76,
-		':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':', 'f', 'i', 'l', 'e', '_', 'w', 'r', 'i', 't', 'e',
-		1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 17, 1, 0x84, 0x82, 3, 1, 0, 0x19, 2, 0, 0x82, 4, 1,
-	};
-	uint8_t frame[IpmFrameHeaderSize + sizeof(payload)], reply[IpmEa01ReplyCapacity];
-	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
-	/* 試験で作成した初期内容を使い、媒体からの読み取りを信頼の起点にしない。 */
-	memset(sample.input, '0', sizeof(sample.input));
-	if (!measure_sample(sample.input, sizeof(sample.input), sample.digest.bytes)) return false;
-	memset(sample.input, 'B', sizeof(sample.input));
-	ipm_write_frame_header(frame, '0', IpmEa01Submit, sizeof(payload), 1);
-	memcpy(frame + IpmFrameHeaderSize, payload, sizeof(payload));
-
+	static const char write[] = "::ea::core::file_write", seal[] = "::ea::core::file_seal";
+	const uint8_t args[] = {0x84, 0x82, 3, 1, 0, 0x19, 2, 0, 0x82, 4, 1};
+	const uint8_t target[] = {0x81, 0x82, 3, 1};
 	ipm_storage_t *file = &sample.file;
-	const size_t size = ipm_ea01_receive(&sample.scope, source, frame, sizeof(frame), reply, sizeof(reply));
-	return size == IpmFrameHeaderSize + 12 && reply[IpmFrameHeaderSize + 8] == IpmEa01InProgress &&
-	       ipm_storage_observe(file, file->adapter, &file->ticket, IpmStorageBlock, true) &&
-	       ipm_storage_publish(file) && ipm_storage_visible(file, file->file, 2) && read_data_file();
+
+	/* 初期内容を媒体から採用しない。前回の更新が残っていればここで止める。 */
+	memset(sample.input, '0', sizeof(sample.input));
+	if (!measure_sample(sample.input, sizeof(sample.input), sample.digest.bytes) ||
+	    ipm_storage_visible(file, file->file, 1) || !read_data_file(1) ||
+	    !ipm_storage_visible(file, file->file, 1)) return false;
+
+	memset(sample.input, 'B', sizeof(sample.input));
+	if (!file_request(2, 8, write, sizeof(write) - 1, args, sizeof(args), IpmEa01InProgress, IpmEa01OutcomeNone) ||
+	    !ipm_storage_observe(file, file->adapter, &file->ticket, IpmStorageBlock, true) ||
+	    !ipm_storage_publish(file) || !ipm_storage_visible(file, file->file, 2)) return false;
+
+	return file_request(3, 9, seal, sizeof(seal) - 1, target, sizeof(target),
+			    IpmEa01Completed, IpmEa01OutcomeSuccess) && file->sealed &&
+	       read_data_file(4) && file_request(5, 8, write, sizeof(write) - 1, args, sizeof(args),
+					       IpmEa01NotIssued, IpmEa01OutcomeFailure);
 }
 
 #endif

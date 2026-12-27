@@ -65,10 +65,12 @@ bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
 		       ipm_data_request_t report, bool success, uint64_t now);
 /* 呼出し元の識別子と世代は mBoot が確定する。要求本文からは取得しない。 */
 bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t size);
-enum { DataSubmit = 0x45410120, DataDecide = 0x45410121, DataFileWrite = 0x45410135, DataFileRead = 0x45410137 };
+enum { DataSubmit = 0x45410120, DataDecide = 0x45410121, DataFileWrite = 0x45410135, DataFileRead = 0x45410137,
+       DataFileRejected = 0x45410138 };
 
 /* 制御ページは最初に入力の写しを置き、以降は専用 VM の報告にだけ使う。 */
 bool ipm_data_transfer_file(struct ipm_storage *file);
+void ipm_data_reject_read(ipm_data_volume_t *volume);
 void ipm_data_stop(ipm_data_volume_t *volume);
 
 #endif

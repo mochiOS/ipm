@@ -162,7 +162,7 @@ bool ipm_storage_open(const ipm_storage_t *storage) {
 }
 
 bool ipm_storage_visible(const ipm_storage_t *storage, ipm_ea01_ref_t file, uint64_t version) {
-	return version && ipm_storage_open(storage) && storage->phase == IpmStorageReady &&
+	return version && ipm_storage_open(storage) && !storage->unverified_blocks && storage->phase == IpmStorageReady &&
 	       same_ref(storage->file, file) && version == storage->version;
 }
 
@@ -308,7 +308,7 @@ ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *subm
 	static const char read_name[] = "::ea::core::file_read";
 	if (count == 4 && operation(submit->operation, read_name, sizeof(read_name) - 1))
 		return ipm_storage_read(storage, submit, &reader, binding(storage));
-	if (storage->sealed) return denied;
+	if (storage->sealed || storage->unverified_blocks) return denied;
 
 	static const char bind_name[] = "::ea::core::file_bind_extent";
 	if (!storage->version) {
