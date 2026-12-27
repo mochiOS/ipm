@@ -42,6 +42,9 @@ typedef struct ipm_data_volume {
 	/* 同期キューのため、成功した書き込みと同期済みの末尾を別々に保持できる。 */
 	uint64_t last_write, flushed_write;
 	ipm_data_request_t pending;
+	/* ファイル経由では書き込みと直後の同期まで同じ受付枠を使う。 */
+	struct ipm_storage *writer;
+	bool busy;
 	/* 停止時に pending が残り、正当な失敗報告もなければ結果は不明。 */
 	bool stopped, reported_failure;
 	ipm_data_writes_t unflushed;

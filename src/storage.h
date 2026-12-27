@@ -92,6 +92,7 @@ typedef struct ipm_storage_extent {
 typedef struct ipm_storage_registry {
 	const ipm_storage_extent_t *entries;
 	size_t count;
+	struct ipm_data_volume *volume;
 
 	bool changed, conflict_ready, unknown;
 	size_t conflict_slot;
@@ -118,6 +119,8 @@ typedef struct ipm_storage {
 	struct ipm_time_limit *limit;
 
 	bool closed;
+	/* 同じファイルの前回の同期通知を次の書き込みに流用しない。 */
+	uint64_t data_serial, synced_serial;
 	uint64_t sealed;
 	ipm_storage_phase_t phase;
 	ipm_storage_ticket_t ticket;

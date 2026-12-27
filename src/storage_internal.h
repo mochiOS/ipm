@@ -15,6 +15,8 @@ static inline bool ipm_storage_begin_handoff(const ipm_storage_t *storage) {
 	       !__atomic_load_n(&storage->registry->changed, __ATOMIC_ACQUIRE);
 }
 
+/* ファイルの受付枠で認可と入力固定を終えた後にだけ呼ぶ。 */
+bool ipm_data_begin_write(ipm_storage_t *storage, const ipm_storage_ticket_t *ticket);
 bool ipm_storage_registered(const ipm_storage_t *storage);
 bool ipm_storage_open(const ipm_storage_t *storage);
 bool ipm_storage_current(const ipm_storage_t *storage, const ipm_storage_ticket_t *ticket);

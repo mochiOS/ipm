@@ -217,6 +217,7 @@ static bool operation(ipm_cbor_span_t name, const char *expected, size_t size) {
 static ipm_ea01_result_t handoff(ipm_storage_t *storage, const ipm_ea01_submit_t *submit,
 				 const ipm_storage_ticket_t *ticket, size_t size) {
 	if (!ipm_storage_begin_handoff(storage)) return denied;
+	if (storage->registry->volume && !ipm_data_begin_write(storage, ticket)) return denied;
 
 	storage->request = *submit;
 	storage->ticket = *ticket;
@@ -432,8 +433,16 @@ static bool observe_write(ipm_storage_t *storage, ipm_ea01_ref_t sender,
 	    !same_ref(sender, storage->ticket.adapter) || !same_ticket(ticket, &storage->ticket))
 		return false;
 
+	/* 媒体側の同期が届くまでは、先着した成功通知を完了の証拠にしない。 */
+	const bool attached = storage->registry && storage->registry->volume;
+	if (attached && durable && written == ticket->blocks * IpmStorageBlock &&
+	    __atomic_load_n(&storage->synced_serial, __ATOMIC_ACQUIRE) != storage->data_serial &&
+	    ipm_storage_registered(storage))
+		return false;
+
 	ipm_ea01_record_t *record = issued(storage);
-	if (!record || !ipm_storage_registered(storage) || !ipm_storage_current(storage, ticket) ||
+	if (!record || attached != (storage->data_serial != 0) ||
+	    !ipm_storage_registered(storage) || !ipm_storage_current(storage, ticket) ||
 	    !durable || written != ticket->blocks * IpmStorageBlock || !record_contents(storage, ticket))
 		return quarantine(storage, record);
 

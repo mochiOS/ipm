@@ -22,12 +22,15 @@ static ipm_data_policy_t raw_policy(ipm_storage_registry_t *files) {
 }
 
 static void reject_raw(ipm_data_volume_t *disk, uint64_t lba, uint32_t sectors) {
+	const ipm_data_request_t pending = disk->pending;
 	const uint64_t serial = disk->issued + 1;
 	ipm_data_request_t request = {serial, lba, sectors, IpmDataRead};
 	Assert(!ipm_data_issue(disk, disk->policy.client, request, 0));
 	request.operation = IpmDataWrite;
 	Assert(!ipm_data_issue(disk, disk->policy.client, request, 0));
-	Assert(disk->issued == serial - 1 && !disk->pending.serial && !disk->stopped);
+	Assert(disk->issued == serial - 1 && !disk->stopped);
+	Assert(disk->pending.serial == pending.serial && disk->pending.operation == pending.operation &&
+	       disk->pending.lba == pending.lba && disk->pending.sectors == pending.sectors);
 }
 
 /* Data の通信では拒否した要求の通信番号だけを消費し、媒体の発行番号は残す。 */
@@ -106,6 +109,140 @@ static void reserved_partition_aliases(void) {
 	Assert(!ipm_storage_observe_backing(&first.registry, 1, &moved));
 	Assert(!ipm_data_complete(&disk, policy.adapter, read, true, 0));
 	Assert(disk.stopped && disk.pending.serial == 5 && first.storage.closed && last.storage.closed);
+}
+
+static void finish_data_write(ipm_data_volume_t *disk, struct fixture *file, int fd) {
+	const ipm_data_request_t write = disk->pending;
+	const size_t size = write.sectors * IpmStorageBlock;
+	Assert(write.operation == IpmDataWrite && write.serial == file->storage.data_serial);
+	Assert(write.lba == file->ticket.first_block && write.sectors == file->ticket.blocks);
+	Assert(!complete(file, size, true));
+	Assert(ipm_data_complete(disk, disk->policy.adapter, write, true, 0));
+	Assert(!complete(file, size, true) && !ipm_storage_publish(&file->storage));
+
+	const ipm_data_request_t flush = disk->pending;
+	Assert(flush.operation == IpmDataFlush && flush.serial == write.serial + 1);
+	Assert(!flush.sectors && !flush.lba && disk->unflushed.groups);
+	reject_raw(disk, 0, 1);
+#ifdef IPM_TEST_POSIX
+	if (fd >= 0) Assert(fsync(fd) == 0);
+#else
+	(void)fd;
+#endif
+	Assert(ipm_data_complete(disk, disk->policy.adapter, flush, true, 0));
+	Assert(!disk->writer && !disk->unflushed.groups && disk->flushed_write == write.serial);
+}
+
+static void final_file_reports(void) {
+	struct fixture file;
+	prepare(&file, 11, 3);
+	register_file(&file);
+	ipm_device_table_t table = {0};
+	ipm_data_volume_t disk = {0};
+	const ipm_data_policy_t policy = raw_policy(&file.registry);
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	ipm_data_volume_t duplicate = {0};
+	Assert(!ipm_data_open(&duplicate, &policy, lease, 0));
+
+	disk.exchange = UINT64_MAX - 2;
+	disk.issued = UINT64_MAX - 2;
+	Assert(submit(&file, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	uint8_t frame[IpmDataFrameSize] = {
+		2, 1, [4] = 1, [8] = 1, [24] = 21, [32] = 1, [36] = 2, [40] = 42,
+	};
+	memset(frame + 16, 0xff, 8);
+	memset(frame + 48, 0xff, 8);
+	frame[16] = frame[48] = 0xfe;
+	Assert(!ipm_data_dispatch(&disk, frame, sizeof(frame)));
+	Assert(disk.exchange == UINT64_MAX - 2 && disk.pending.operation == IpmDataWrite);
+
+	frame[1] = frame[4] = 2;
+	frame[2] = 1;
+	Assert(ipm_data_dispatch(&disk, frame, sizeof(frame)));
+	Assert(disk.pending.serial == UINT64_MAX && disk.pending.operation == IpmDataFlush);
+	Assert(!complete(&file, 512, true));
+	frame[16] = frame[48] = 0xff;
+	frame[24] = frame[32] = 0;
+	frame[36] = 4;
+	Assert(ipm_data_dispatch(&disk, frame, sizeof(frame)));
+	Assert(complete(&file, 512, true) && ipm_storage_publish(&file.storage));
+	Assert(submit(&file, 2, 8, false, 512, 512).phase == IpmEa01NotIssued);
+	Assert(file.calls == 1 && disk.exchange == UINT64_MAX && disk.issued == UINT64_MAX);
+}
+
+#ifdef IPM_TEST_CONCURRENCY
+#include <pthread.h>
+
+struct file_sender {
+	struct fixture *file;
+	pthread_barrier_t *start;
+	ipm_ea01_result_t result;
+};
+
+static void *send_file_write(void *context) {
+	struct file_sender *sender = context;
+	pthread_barrier_wait(sender->start);
+	sender->result = submit(sender->file, 1, 8, false, 512, 512);
+	return NULL;
+}
+
+static void competing_file_writes(void) {
+	struct fixture a, b;
+	prepare(&a, 11, 3);
+	prepare(&b, 13, 5);
+	partition(&b, 128, 128);
+	ipm_storage_extent_t entries[] = {{.storage = &a.storage}, {.storage = &b.storage}};
+	Assert(ipm_storage_register(&a.registry, entries, 2));
+
+	ipm_device_table_t table = {0};
+	ipm_data_volume_t disk = {0};
+	const ipm_data_policy_t policy = raw_policy(&a.registry);
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	pthread_barrier_t start;
+	pthread_t thread;
+	Assert(!pthread_barrier_init(&start, NULL, 2));
+	struct file_sender left = {&a, &start, {0}}, right = {&b, &start, {0}};
+	Assert(!pthread_create(&thread, NULL, send_file_write, &left));
+	send_file_write(&right);
+	Assert(!pthread_join(thread, NULL));
+	Assert(!pthread_barrier_destroy(&start));
+
+	struct file_sender *first = a.calls ? &left : &right;
+	struct file_sender *second = a.calls ? &right : &left;
+	Assert(a.calls + b.calls == 1 && first->result.phase == IpmEa01InProgress);
+	Assert(second->result.phase == IpmEa01NotIssued && disk.writer == &first->file->storage);
+	finish_data_write(&disk, first->file, -1);
+	Assert(submit(second->file, 2, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(!complete(second->file, 512, true));
+	Assert(complete(first->file, 512, true) && ipm_storage_publish(&first->file->storage));
+	finish_data_write(&disk, second->file, -1);
+	Assert(complete(second->file, 512, true) && ipm_storage_publish(&second->file->storage));
+	Assert(a.calls == 1 && b.calls == 1 && disk.flushed_write == 3);
+}
+#endif
+
+static void failed_file_sync(void) {
+	struct fixture file;
+	prepare(&file, 11, 3);
+	register_file(&file);
+	ipm_device_table_t table = {0};
+	ipm_data_volume_t disk = {0};
+	const ipm_data_policy_t policy = raw_policy(&file.registry);
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+	Assert(ipm_data_open(&disk, &policy, lease, 0));
+	Assert(submit(&file, 1, 8, false, 512, 512).phase == IpmEa01InProgress);
+	Assert(ipm_data_complete(&disk, policy.adapter, disk.pending, true, 0));
+	Assert(!complete(&file, 512, true) && disk.pending.operation == IpmDataFlush);
+	Assert(!ipm_data_complete(&disk, policy.adapter, disk.pending, false, 0));
+	Assert(!ipm_data_complete(&disk, policy.adapter, disk.pending, true, 0));
+	Assert(disk.stopped && disk.reported_failure && !disk.flushed_write);
+	Assert(ipm_data_unflushed_word(&disk, 0) == (UINT64_C(1) << 21));
+	Assert(!complete(&file, 512, true) && !ipm_storage_publish(&file.storage));
+	Assert(file.storage.phase == IpmStorageQuarantined && file.storage.version == 1);
+	Assert(submit(&file, 2, 9, true, 0, 0).phase == IpmEa01NotIssued);
+	Assert(!file.storage.sealed && file.calls == 1);
 }
 
 static void data_registration_and_stop(void) {

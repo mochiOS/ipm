@@ -210,6 +210,7 @@ static void initialize_before_publication(void) {
 	reject_raw(&disk, 28, 2);
 	Assert(!change_name(&test, 2, false));
 	Assert(!ipm_storage_initialize_next(file) && !ipm_storage_publish(file));
+	finish_data_write(&disk, request, -1);
 	Assert(complete(request, 4096, true));
 	Assert(!ipm_storage_publish(file) && !test.entries[0].bound && !file->version);
 	Assert(test.media[9 * IpmStorageBlock] == 0x5a);
@@ -217,6 +218,7 @@ static void initialize_before_publication(void) {
 	Assert(request->ticket.first_block == 28 && request->ticket.blocks == 1);
 	Assert(!ipm_storage_observe(file, file->adapter, &first, 4096, true));
 	Assert(bind_request(request, 3, 2, 20, 9).phase == IpmEa01InProgress && request->calls == 2);
+	finish_data_write(&disk, request, -1);
 	Assert(complete(request, 512, true));
 	Assert(!ipm_storage_initialize_next(file) && !ipm_storage_visible(file, file->file, 1));
 	Assert(ipm_storage_publish(file) && test.entries[0].bound && ipm_storage_visible(file, file->file, 1));
@@ -228,6 +230,7 @@ static void initialize_before_publication(void) {
 	memset(expected + 10 * IpmStorageBlock, 0x5a, IpmStorageBlock);
 	Assert(!memcmp(test.media, expected, sizeof(expected)));
 	Assert(submit(request, 5, 8, false, 512, 512).phase == IpmEa01InProgress);
+	finish_data_write(&disk, request, -1);
 	Assert(complete(request, 512, true) && ipm_storage_publish(file) && file->version == 2);
 	Assert(submit(request, 6, 9, true, 0, 0).outcome == IpmEa01OutcomeSuccess);
 	reject_raw(&disk, 21, 1);
@@ -389,11 +392,11 @@ static void incomplete_initialization_stays_private(void) {
 }
 
 #ifdef IPM_TEST_POSIX
-static bool sync_extent(void *context, const ipm_storage_ticket_t *ticket, const uint8_t *bytes, size_t size) {
+static bool write_extent(void *context, const ipm_storage_ticket_t *ticket, const uint8_t *bytes, size_t size) {
 	struct named_file *test = context;
 	test->file.ticket = *ticket;
 	const off_t offset = (off_t)(ticket->first_block * IpmStorageBlock);
-	return pwrite(test->fd, bytes, size, offset) == (ssize_t)size && fsync(test->fd) == 0;
+	return pwrite(test->fd, bytes, size, offset) == (ssize_t)size;
 }
 
 static void verify_old_blocks(struct named_file *test, size_t cleared) {
@@ -416,13 +419,20 @@ static void initialize_temporary_file(void) {
 	Assert(fsync(test.fd) == 0);
 
 	ipm_storage_t *storage = &test.file.storage;
-	storage->handoff = sync_extent;
+	storage->handoff = write_extent;
 	register_file(&test.file);
+	ipm_device_table_t table = {0};
+	ipm_data_volume_t volume = {0};
+	const ipm_data_policy_t policy = raw_policy(&test.file.registry);
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &data_contract, &data_contract, 0);
+	Assert(ipm_data_open(&volume, &policy, lease, 0));
 	Assert(bind_request(&test.file, 1, 2, 20, 9).phase == IpmEa01InProgress);
+	finish_data_write(&volume, &test.file, test.fd);
 	Assert(complete(&test.file, 4096, true));
 	verify_old_blocks(&test, 8);
 	Assert(!ipm_storage_publish(storage));
 	Assert(ipm_storage_initialize_next(storage));
+	finish_data_write(&volume, &test.file, test.fd);
 	Assert(complete(&test.file, 512, true));
 	verify_old_blocks(&test, 9);
 	Assert(ipm_storage_publish(storage) && test.entries[0].bound);
@@ -436,6 +446,7 @@ static void initialize_temporary_file(void) {
 
 int main(void) {
 #ifdef IPM_TEST_CONCURRENCY
+	RunTest(competing_file_writes);
 	RunTest(write_and_unlink_are_exclusive);
 #endif
 #ifdef IPM_TEST_POSIX
@@ -444,6 +455,8 @@ int main(void) {
 	RunTest(reserved_frames);
 	RunTest(reserved_partition_aliases);
 	RunTest(data_registration_and_stop);
+	RunTest(final_file_reports);
+	RunTest(failed_file_sync);
 	RunTest(reservation_needs_owner_and_exclusivity);
 	RunTest(binding_requires_both_rights_and_exact_range);
 	RunTest(stop_before_initialization_commit);

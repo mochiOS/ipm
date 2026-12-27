@@ -29,7 +29,7 @@ static bool changed(const ipm_data_policy_t *policy) {
 
 /* 時計と割当の観測は単調に進める。後から古い対応が戻っても再開しない。 */
 static bool active(ipm_data_volume_t *volume, uint64_t now) {
-	if (volume->stopped || !volume->lease) return false;
+	if (__atomic_load_n(&volume->stopped, __ATOMIC_ACQUIRE) || !volume->lease) return false;
 	if (now < volume->last_time || changed(&volume->policy) ||
 	    !assigned(&volume->policy, &volume->original, volume->lease, now)) {
 		ipm_data_stop(volume);
@@ -44,12 +44,13 @@ static bool active(ipm_data_volume_t *volume, uint64_t now) {
 static bool valid_files(const ipm_data_policy_t *policy) {
 	const ipm_storage_registry_t *files = policy->files;
 	if (!files) return !policy->space.id && !policy->space.generation;
-	if (!files->entries || !files->count || changed(policy)) return false;
+	if (files->volume || !files->entries || !files->count || changed(policy)) return false;
 
 	for (size_t i = 0; i < files->count; ++i) {
 		const ipm_storage_extent_t *entry = &files->entries[i];
 		const ipm_storage_t *file = entry->storage;
-		if (!file || file->registry != files || file->slot != i || !ipm_storage_registered(file) ||
+		if (!file || file->phase != IpmStorageReady || file->registry != files || file->slot != i ||
+		    !ipm_storage_registered(file) ||
 		    !same(entry->backing.space, policy->space) || entry->adapter.id != policy->adapter.id ||
 		    entry->adapter.generation != policy->adapter.generation ||
 		    entry->backing.base >= IpmDataSectors ||
@@ -95,6 +96,7 @@ bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 	volume->lease = lease;
 	volume->last_time = now;
 	if (!fixed.files) return true;
+	fixed.files->volume = volume;
 	for (size_t i = 0; i < fixed.files->count; ++i) reserve_file(volume, &fixed.files->entries[i]);
 	return true;
 }
@@ -133,7 +135,7 @@ static void mark_word(ipm_data_volume_t *volume, size_t word, uint64_t mask) {
 }
 
 /* 検査済みの転送は最大 8 セクター。両端の予約を照合してから未同期範囲を記録する。 */
-static bool accept_transfer(ipm_data_volume_t *volume, ipm_data_request_t request) {
+static bool accept_transfer(ipm_data_volume_t *volume, ipm_data_request_t request, bool file) {
 	if (request.operation == IpmDataFlush) return true;
 
 	const size_t word = request.lba / 64;
@@ -141,9 +143,11 @@ static bool accept_transfer(ipm_data_volume_t *volume, ipm_data_request_t reques
 	const uint64_t mask = (UINT64_C(1) << request.sectors) - 1;
 	const uint64_t first = mask << start;
 	const uint64_t next = start + request.sectors > 64 ? mask >> (64 - start) : 0;
-	if (volume->policy.files &&
-	    ((volume->reserved[word] & first) || (next && (volume->reserved[word + 1] & next))))
-		return false;
+	if (volume->policy.files) {
+		const uint64_t low = volume->reserved[word] & first;
+		const uint64_t high = next ? volume->reserved[word + 1] & next : 0;
+		if (low != (file ? first : 0) || high != (file ? next : 0)) return false;
+	}
 
 	if (request.operation == IpmDataWrite) {
 		mark_word(volume, word, first);
@@ -152,12 +156,20 @@ static bool accept_transfer(ipm_data_volume_t *volume, ipm_data_request_t reques
 	return true;
 }
 
-bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
-		    ipm_data_request_t request, uint64_t now) {
-	if (!volume || !active(volume, now) || !same(client, volume->policy.client) ||
+/* 通常の Data 通信は単一の受付担当。ファイルの受付先が加わる場合だけ排他する。 */
+static bool enter(ipm_data_volume_t *volume) {
+	return volume && (!volume->policy.files || !__atomic_test_and_set(&volume->busy, __ATOMIC_ACQUIRE));
+}
+
+static void leave(ipm_data_volume_t *volume) {
+	if (volume->policy.files) __atomic_clear(&volume->busy, __ATOMIC_RELEASE);
+}
+
+static bool issue(ipm_data_volume_t *volume, ipm_data_request_t request, uint64_t now, bool file) {
+	if (!active(volume, now) ||
 	    volume->pending.serial || volume->issued == UINT64_MAX ||
 	    request.serial != volume->issued + 1 || !permitted(&volume->policy, request) ||
-	    !accept_transfer(volume, request))
+	    !accept_transfer(volume, request, file))
 		return false;
 
 	volume->pending = request;
@@ -165,14 +177,49 @@ bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
 	return true;
 }
 
+bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
+		    ipm_data_request_t request, uint64_t now) {
+	if (!enter(volume)) return false;
+	const bool accepted = same(client, volume->policy.client) && issue(volume, request, now, false);
+	leave(volume);
+	return accepted;
+}
+
+/* ファイル側は時刻を渡さない。通常起動の無期限の媒体契約に限定する。 */
+static bool begin_write(ipm_data_volume_t *volume, ipm_storage_t *file, const ipm_storage_ticket_t *ticket) {
+	if (volume->policy.files != file->registry || !ipm_storage_registered(file) ||
+	    volume->original.contract.expires != UINT64_MAX ||
+	    volume->issued > UINT64_MAX - 2 || volume->exchange > UINT64_MAX - 2 ||
+	    !ipm_storage_current(file, ticket) || !ticket->blocks || ticket->blocks > 8 ||
+	    ticket->first_block < ticket->extent_start || ticket->extent_blocks < ticket->blocks ||
+	    ticket->first_block - ticket->extent_start > ticket->extent_blocks - ticket->blocks)
+		return false;
+
+	const ipm_data_request_t request = {
+		.serial = volume->issued + 1, .lba = ticket->first_block,
+		.sectors = (uint32_t)ticket->blocks, .operation = IpmDataWrite,
+	};
+	if (!issue(volume, request, volume->last_time, true)) return false;
+	volume->writer = file;
+	file->data_serial = request.serial;
+	return true;
+}
+
+bool ipm_data_begin_write(ipm_storage_t *file, const ipm_storage_ticket_t *ticket) {
+	ipm_data_volume_t *volume = file->registry->volume;
+	if (!enter(volume)) return false;
+	const bool accepted = begin_write(volume, file, ticket);
+	leave(volume);
+	return accepted;
+}
+
 void ipm_data_stop(ipm_data_volume_t *volume) {
-	if (!volume || volume->stopped) return;
-	volume->stopped = true;
+	if (!volume || __atomic_exchange_n(&volume->stopped, true, __ATOMIC_ACQ_REL)) return;
 	if (volume->policy.files && !changed(&volume->policy))
 		ipm_storage_observe_backing(volume->policy.files, SIZE_MAX, NULL);
 }
 
-bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
+static bool complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
 		       ipm_data_request_t report, bool success, uint64_t now) {
 	if (!volume || !volume->pending.serial || !same(adapter, volume->policy.adapter)) return false;
 
@@ -192,16 +239,35 @@ bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
 		return false;
 	}
 
-	if (expected.operation == IpmDataWrite) volume->last_write = expected.serial;
+	if (expected.operation == IpmDataWrite) {
+		volume->last_write = expected.serial;
+		if (volume->writer) {
+			/* 次の発行番号は受付時に確保済み。同期の間に別の要求を挟まない。 */
+			volume->pending = (ipm_data_request_t){.serial = ++volume->issued, .operation = IpmDataFlush};
+			return true;
+		}
+	}
 	if (expected.operation == IpmDataFlush) {
 		volume->flushed_write = volume->last_write;
 		volume->unflushed.groups = 0;
+		if (volume->writer) {
+			__atomic_store_n(&volume->writer->synced_serial, volume->flushed_write, __ATOMIC_RELEASE);
+			volume->writer = NULL;
+		}
 	}
 	volume->pending = (ipm_data_request_t){0};
 	return true;
 }
 
-bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t size) {
+bool ipm_data_complete(ipm_data_volume_t *volume, ipm_resource_ref_t adapter,
+		       ipm_data_request_t report, bool success, uint64_t now) {
+	if (!enter(volume)) return false;
+	const bool accepted = complete(volume, adapter, report, success, now);
+	leave(volume);
+	return accepted;
+}
+
+static bool dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t size) {
 	/* この通信路は期限なしの起動時契約専用。時限契約には保護時計が必要。 */
 	if (!volume || !volume->lease || volume->original.contract.expires != UINT64_MAX ||
 	    !frame || size != IpmDataFrameSize || frame[0] != 2 || frame[3] || ipm_read_le32(frame + 12) ||
@@ -210,8 +276,9 @@ bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t s
 		return false;
 
 	const ipm_resource_ref_t sender = {ipm_read_le32(frame + 4), ipm_read_le32(frame + 8)};
-	/* 最後の通番は、発行済みの要求に対する専用 VM の報告だけに使う。 */
-	if (volume->exchange == UINT64_MAX - 1 &&
+	/* ファイルの書き込みには同期の報告枠も残す。 */
+	const uint64_t remaining = volume->writer && volume->pending.operation == IpmDataWrite ? 2 : 1;
+	if (volume->exchange >= UINT64_MAX - remaining &&
 	    (frame[1] != 2 || !volume->pending.serial || !same(sender, volume->policy.adapter)))
 		return false;
 
@@ -221,11 +288,19 @@ bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t s
 		.serial = ipm_read_le64(frame + 16), .lba = ipm_read_le64(frame + 24),
 		.sectors = ipm_read_le32(frame + 32), .operation = ipm_read_le32(frame + 36),
 	};
-	if (frame[1] == 1 && !frame[2]) return ipm_data_issue(volume, sender, request, 0);
+	if (frame[1] == 1 && !frame[2])
+		return same(sender, volume->policy.client) && issue(volume, request, 0, false);
 	if (frame[1] != 2) return false;
 	if (frame[2] > 1) {
 		if (volume->pending.serial && same(sender, volume->policy.adapter)) ipm_data_stop(volume);
 		return false;
 	}
-	return ipm_data_complete(volume, sender, request, frame[2] == 1, 0);
+	return complete(volume, sender, request, frame[2] == 1, 0);
+}
+
+bool ipm_data_dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t size) {
+	if (!enter(volume)) return false;
+	const bool accepted = dispatch(volume, frame, size);
+	leave(volume);
+	return accepted;
 }
