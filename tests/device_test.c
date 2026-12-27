@@ -294,6 +294,79 @@ static void test_late_write_during_use(void) {
 	Assert(table.leases[1].phase == IpmDeviceQuarantined);
 }
 
+static void clear_pair(ipm_device_table_t *table, uint64_t id, uint64_t members) {
+	ipm_device_contract_t pair = disk;
+	pair.group.id = id;
+	pair.members = (ipm_device_set_t){{members}};
+	Assert(ipm_device_issue(table, &pair, &pair, 1));
+	Assert(ipm_device_stop(table, pair.group, 1));
+	Assert(ipm_device_retire(table, pair.group, 1, true, true, true));
+}
+
+static void test_invalidation_crosses_current_and_retired_groups(void) {
+	/* 消去済みの B-C、D-E を稼働中の A-B、C-D がつなぐ。F は独立。 */
+	enum { A = 1, B = 2, C = 4, D = 8, E = 16, F = 32 };
+	const uint64_t affected = A | B | C | D | E;
+	for (unsigned order = 0; order < 2; order++) {
+		ipm_device_table_t table = {0};
+		clear_pair(&table, 1, B | C);
+		clear_pair(&table, 2, D | E);
+
+		ipm_device_contract_t first = disk, second = disk, separate = disk;
+		first.group = (ipm_resource_ref_t){1 + order, 2};
+		first.members = (ipm_device_set_t){{A | B}};
+		second.group = (ipm_resource_ref_t){2 - order, 2};
+		second.driver.id++;
+		second.members = (ipm_device_set_t){{C | D}};
+		separate.group.id = 3;
+		separate.driver.id += 2;
+		separate.members = (ipm_device_set_t){{F}};
+		Assert(ipm_device_issue(&table, &first, &first, 2));
+		Assert(ipm_device_issue(&table, &second, &second, 2));
+		Assert(ipm_device_issue(&table, &separate, &separate, 2));
+		if (order) Assert(ipm_device_stop(&table, first.group, 2));
+
+		const ipm_device_set_t delayed = {{A}};
+		ipm_device_invalidate(&table, &delayed);
+		Assert(table.invalidated.words[0] == affected);
+		Assert(table.leases[0].phase == IpmDeviceStopping);
+		Assert(table.leases[1].phase == IpmDeviceStopping);
+		Assert(table.leases[2].phase == IpmDeviceIssued);
+
+		/* 停止完了前でも E は再割当不可。旧世代の完了は現世代を解放しない。 */
+		ipm_device_contract_t next = disk;
+		next.group.id = 4;
+		next.driver.id += 3;
+		next.members = (ipm_device_set_t){{E}};
+		Assert(!ipm_device_issue(&table, &next, &next, 3));
+		reject_old_control(&table, disk.group, 1);
+		Assert(!ipm_device_retire(&table, first.group, 2, true, true, true));
+		Assert(!ipm_device_retire(&table, second.group, 2, true, true, true));
+		Assert(table.occupied.words[0] == (A | B | C | D | F) && table.invalidated.words[0] == affected);
+		Assert(table.leases[2].phase == IpmDeviceIssued);
+	}
+}
+
+static void test_group_links_only_after_acceptance(void) {
+	ipm_device_table_t table = {0};
+	ipm_device_contract_t first = disk, next = disk;
+	first.members = (ipm_device_set_t){{1, 1}};
+	Assert(ipm_device_issue(&table, &first, &first, 1));
+
+	/* 同じ利用者への重複発行を拒否した場合、候補の機能同士を結び付けない。 */
+	next.group.id = 2;
+	next.members = (ipm_device_set_t){{0, 0, 1, 1}};
+	Assert(!ipm_device_issue(&table, &next, &next, 1));
+	const ipm_device_set_t affected = {{0, 1, 1, 0}};
+	ipm_device_invalidate(&table, &affected);
+	Assert(table.invalidated.words[0] == 1 && table.invalidated.words[1] == 1);
+	Assert(table.invalidated.words[2] == 1 && !table.invalidated.words[3]);
+	Assert(table.leases[0].phase == IpmDeviceStopping);
+	next.driver.id++;
+	next.members.words[2] = 0;
+	Assert(ipm_device_issue(&table, &next, &next, 2));
+}
+
 static void test_failed_inventory_preserves_invalidation(void) {
 	ipm_device_table_t table = {0};
 	ipm_nvme_batch_t batch = {0};
@@ -308,6 +381,8 @@ static void test_failed_inventory_preserves_invalidation(void) {
 int main(void) {
 	RunTest(test_late_write_after_clear);
 	RunTest(test_regrouped_clearance);
+	RunTest(test_invalidation_crosses_current_and_retired_groups);
+	RunTest(test_group_links_only_after_acceptance);
 	RunTest(test_late_write_during_use);
 	RunTest(test_failed_inventory_preserves_invalidation);
 	RunTest(test_isolated_pair);

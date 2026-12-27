@@ -25,6 +25,8 @@ static ipm_device_lease_t *lookup(ipm_device_table_t *table, ipm_resource_ref_t 
 	return &table->leases[group.id - 1];
 }
 
+static void link_group(ipm_device_table_t *table, const ipm_device_set_t *members);
+
 static const ipm_device_lease_t *issue(ipm_device_table_t *table,
 		const ipm_device_contract_t *registered, const ipm_device_contract_t *observed,
 		uint64_t now, uint16_t requester) {
@@ -40,13 +42,16 @@ static const ipm_device_lease_t *issue(ipm_device_table_t *table,
 	    registered->group.generation <= lease->contract.group.generation)
 		return NULL;
 
-	uint64_t present = 0;
+	bool present = false;
+	bool multiple = false;
 	for (unsigned i = 0; i < IpmDeviceWords; ++i) {
 		const uint64_t members = registered->members.words[i];
 		const uint64_t unavailable = table->occupied.words[i] | table->invalidated.words[i];
 		if (members != observed->members.words[i] || (members & unavailable))
 			return NULL;
-		present |= members;
+		if (!members) continue;
+		multiple |= present || (members & (members - 1)) != 0;
+		present = true;
 	}
 	if (!present) return NULL;
 
@@ -59,6 +64,8 @@ static const ipm_device_lease_t *issue(ipm_device_table_t *table,
 			return NULL;
 	}
 
+	/* 停止完了前の遅延書き込みにも備え、受理した時点で過去の消去範囲と結ぶ。 */
+	if (multiple) link_group(table, &registered->members);
 	if (registered->group.id > table->high_water)
 		table->high_water = (unsigned)registered->group.id;
 	lease->contract = *registered;
@@ -300,8 +307,8 @@ static unsigned representative(const ipm_device_table_t *table, unsigned index) 
 	return label ? label - 1u : index;
 }
 
-/* 消去を共有した履歴をグループの再編後も保持する。入出力ごとの走査は不要。 */
-static ipm_device_set_t clearance_scope(const ipm_device_table_t *table,
+/* 現在の停止単位と過去の消去単位を同じ代表番号で追跡する。 */
+static ipm_device_set_t affected_functions(const ipm_device_table_t *table,
 					const ipm_device_set_t *members) {
 	ipm_device_set_t labels = {0};
 	ipm_device_set_t scope = {0};
@@ -319,8 +326,8 @@ static ipm_device_set_t clearance_scope(const ipm_device_table_t *table,
 	return scope;
 }
 
-static void remember_clearance(ipm_device_table_t *table, const ipm_device_set_t *members) {
-	const ipm_device_set_t scope = clearance_scope(table, members);
+static void link_group(ipm_device_table_t *table, const ipm_device_set_t *members) {
+	const ipm_device_set_t scope = affected_functions(table, members);
 	uint16_t label = 0;
 
 	for (unsigned i = 0; i < IpmDeviceGroups; i++) {
@@ -336,7 +343,7 @@ void ipm_device_invalidate(ipm_device_table_t *table, const ipm_device_set_t *af
 	/* 世代やグループ番号が変わっても同じ機能の消去証拠を再利用させない。 */
 	const bool unknown = !affected || !intersects(affected, affected);
 	const ipm_device_set_t scope = unknown ? (ipm_device_set_t){0} :
-		clearance_scope(table, affected);
+		affected_functions(table, affected);
 	for (unsigned i = 0; i < IpmDeviceWords; i++)
 		table->invalidated.words[i] |= unknown ? UINT64_MAX : scope.words[i];
 
@@ -368,7 +375,6 @@ bool ipm_device_retire(ipm_device_table_t *table, ipm_resource_ref_t group, uint
 		return false;
 	}
 
-	remember_clearance(table, &lease->contract.members);
 	for (unsigned i = 0; i < IpmDeviceWords; ++i)
 		table->occupied.words[i] &= ~lease->contract.members.words[i];
 	lease->phase = IpmDeviceIdle;

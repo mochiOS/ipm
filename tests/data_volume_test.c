@@ -114,6 +114,41 @@ static void uncertain_result(void) {
 	Assert(volume.stopped);
 }
 
+static void delayed_completion_after_regrouping(void) {
+	table = (ipm_device_table_t){0};
+	volume = (ipm_data_volume_t){0};
+
+	/* 旧機器の消去範囲は機能0と1。機能1と2を別の所有者がまとめて使用する。 */
+	ipm_device_contract_t previous = contract;
+	previous.group.generation = 1;
+	previous.members.words[0] = 3;
+	Assert(ipm_device_issue(&table, &previous, &previous, 1));
+	Assert(ipm_device_stop(&table, previous.group, 1));
+	Assert(ipm_device_retire(&table, previous.group, 1, true, true, true));
+
+	ipm_device_contract_t peer = contract;
+	peer.group.id++;
+	peer.driver.id++;
+	peer.members.words[0] = 6;
+	Assert(ipm_device_issue(&table, &peer, &peer, 2));
+	const ipm_device_lease_t *lease = ipm_device_issue(&table, &contract, &contract, 2);
+	Assert(ipm_data_open(&volume, &policy, lease, 2));
+	Assert(ipm_data_issue(&volume, policy.client, write_last, 3));
+
+	/* 機能2の遅延書き込みで機能0も失効する。通知順に関係なく元の要求を残す。 */
+	const ipm_device_set_t delayed = {{4}};
+	ipm_device_invalidate(&table, &delayed);
+	Assert(lease->phase == IpmDeviceStopping);
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 4));
+	Assert(volume.stopped && volume.pending.serial == write_last.serial);
+	Assert(!ipm_device_retire(&table, previous.group, 1, true, true, true));
+	Assert(ipm_device_quarantine(&table, policy.group, volume.sequence));
+	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 5));
+	Assert(!ipm_data_issue(&volume, policy.client, write_last, 6));
+	Assert(volume.issued == 1 && volume.pending.lba == write_last.lba &&
+	       volume.pending.sectors == write_last.sectors && volume.pending.operation == write_last.operation);
+}
+
 static void lease_lifetime(void) {
 	setup();
 	Assert(!ipm_data_issue(&volume, policy.client, write_last, 100));
@@ -159,6 +194,7 @@ int main(void) {
 	RunTest(owner_and_sequence);
 	RunTest(uncertain_result);
 	RunTest(lease_lifetime);
+	RunTest(delayed_completion_after_regrouping);
 #ifdef IPM_TEST_POSIX
 	RunTest(file_round_trip);
 #endif

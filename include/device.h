@@ -60,7 +60,7 @@ enum { IpmDeviceGroups = IpmDeviceWords * 64 };
 typedef struct ipm_device_table {
 	ipm_device_set_t occupied;
 	ipm_device_set_t invalidated;
-	/* 同時に消去した機能の代表番号。0 は独立、他は番号に1を加えた値。 */
+	/* 同じ停止・消去範囲に属した機能の代表番号。0 は独立、他は番号に1を加えた値。 */
 	uint16_t cleared_with[IpmDeviceGroups];
 	unsigned high_water;
 	ipm_device_lease_t leases[IpmDeviceGroups];
