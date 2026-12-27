@@ -256,6 +256,11 @@ if (NOT IPM_MNU_QUERIES STREQUAL "" OR NOT IPM_MNU_EFFECTS STREQUAL "" OR repair
     endif ()
 endif ()
 
+option(IPM_TEST_NVME_STALL "Stall before acknowledging isolated NVMe quarantine" OFF)
+if (IPM_TEST_NVME_STALL)
+    target_compile_definitions(ipm_domain PRIVATE IPM_TEST_NVME_STALL)
+endif()
+
 option(IPM_TEST_WINDOW_STALL "Stall the IPM during the second device review" OFF)
 if (IPM_TEST_WINDOW_STALL)
     target_compile_definitions(ipm_domain PRIVATE IPM_TEST_WINDOW_STALL)

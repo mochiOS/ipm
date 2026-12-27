@@ -325,6 +325,10 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 		if (result != lease->sequence || !quarantine_device(lease)) return false;
 
 		const ipm_resource_ref_t group = lease->contract.group;
+#ifdef IPM_TEST_NVME_STALL
+		/* 隔離の記録後に応答だけを止め、mBoot の確認期限を検査する。 */
+		for (;;) __asm__ volatile("pause");
+#endif
 		result = call3(DeviceQuarantined, group.id, group.generation, result);
 	}
 	return false; /* The single-use domain must never be resumed again. */
