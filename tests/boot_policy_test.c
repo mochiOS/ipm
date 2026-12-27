@@ -405,6 +405,51 @@ static void test_typed_host_failures(void) {
 	Assert(ipm_boot_evaluate(pool.instructions, 20, &view) == IpmPolicyError);
 }
 
+static void test_subject_context(void) {
+	const uint8_t bytes[] = {
+		0x81, 2, 0x80, 8, 0x89,
+		Load(0), 0x83, 0x18, 0x34, 3, 0x80,
+		Load(0), 0x83, 0x18, 0x34, 1, 0x80,
+		HostRead(7, 18), DropValue, DropValue, Const(8, 0), Return,
+	};
+	ipm_boot_types_t types = exposed_types;
+	types.order = (ipm_boot_order_t){0, 22, true};
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	ipm_boot_function_t function;
+	ipm_boot_code_t pool;
+	pool.count = 0;
+	if (!ipm_boot_declare_in(&reader, &function, types.order) ||
+	    !ipm_boot_verify_typed(&function, 1, &pool, &types)) {
+		Assert(false);
+		return;
+	}
+	Assert(function.reads == 2);
+
+	/* 同じ型の事実が複数あっても、委任元の世代だけを参照する。 */
+	const ipm_certificates_t registry = {.count = 2, .facts = {
+		{.ref = {1, 1}, .kind = 1}, {.ref = {3, 2}, .kind = 1}}};
+	const ipm_ea01_submit_t request = {
+		.principal = {3, 2}, .authority = {1, 1}, .scope = {15, 1}, .serial = 7, .delegated = true};
+	ipm_observation_t view = {.candidate = &registry, .request = &request, .remaining = 50};
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyPass);
+	Assert(view.reads == 2 && !view.fault);
+
+	view = (ipm_observation_t){.candidate = &registry, .remaining = 50};
+	Assert(ipm_boot_call(function.entry, &view, NULL, NULL) == IpmPolicyError);
+	Assert(view.fault == IpmLookupInvalid && !view.reads);
+
+	/* View から主体を取得する命令列は読み込み時に拒否する。 */
+	const uint8_t wrong_view[] = {
+		0x81, 17, 0x80, 8, 0x85,
+		Load(0), 0x83, 0x18, 0x34, 1, 0x80, DropValue, Const(8, 0), Return,
+	};
+	reader = (ipm_cbor_reader_t){wrong_view, sizeof(wrong_view), 0};
+	pool.count = 0;
+	Assert(ipm_boot_declare_in(&reader, &function, types.order));
+	Assert(!ipm_boot_verify_typed(&function, 1, &pool, &types));
+	Assert(!pool.count);
+}
+
 static void test_reference_conversion(void) {
 	/* 変更前の参照から型を消し、変更後のビューで再照合する。 */
 	const uint8_t bytes[] = {
@@ -535,6 +580,7 @@ static void test_distinct_enums(void) {
 }
 
 int main(void) {
+	RunTest(test_subject_context);
 	RunTest(test_reference_conversion);
 	RunTest(test_request_core_types);
 	RunTest(test_shifted_core_types);

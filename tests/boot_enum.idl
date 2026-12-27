@@ -3,6 +3,15 @@
 module ipm {
     enum Choice { Read, Write, Stop };
 
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Principal {
+        uint64 state;
+    };
+
+    @ea::reference("::ipm::Principal")
+    struct PrincipalRef { ea::ObjectRef value; };
+
     struct Request {
         Choice choice;
     };
@@ -22,6 +31,7 @@ module ipm {
     interface Options {
         @ea::query
         @ea::return_budget(deliveries = 1, bytes = 32)
+        @ea::reads("::ipm::Principal")
         Report reverse(in Report request);
 
         @ea::query

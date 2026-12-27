@@ -120,6 +120,18 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T59 | 並行確定 | 部分（boot_registry_test）。同じ集合を読んだ2件の候補を交差させ、旧版の拒否、再評価後の直列結果との一致、同一対象の競合、停止後の拒否を検査。Linux ホストで2スレッドの更新競合128回、停止との競合64回を検査。VM の受信は単一 vCPU。別名の実区間の競合と隣接を計128回検査。独立した2表に同一番号の異なる値を並行追加し、候補の取り違えを拒否して各表の直列結果と128回照合。委任ごとに独立した受付記録・消費と共有の論理状態について、同一番号と別番号の作成が競合しても確定した側だけが消費し、再送で二重更新しないことを確認（concurrent_delegated_creation）。確定前の停止・期限到来・認可情報変更でも未消費。任意の複数表の一括確定は未検証。同一表は版が変われば再評価する基準方式 |
 | T60 | 射影の寿命と復帰 | 部分（mBoot の replacement_closes_old_grants_without_erasing_their_status）。射影を差し替えた後の完了通知と解除証拠を区別し、固定した旧状態を維持。固定メモリは再開候補の封印後も閉鎖を維持し、公開直前に停止原因・読取り枠・世代を再検査。公開成功時だけ新世代に切り替える（successor_is_visible_only_after_verified_publication）。固定メモリの発行前停止（recovery-next）と引き渡し後の解除（modules-recovery-issued）で次世代の新規要求と失効を確認。停止後も結果不明なら再発行せず記録を保持（modules-recovery-unknown）。再開候補の封印時の閉鎖と、次世代の公開直後に再遮断して応答を失った場合の再送・照会を検証。再登録・実行はなく、元の非共有メモリを維持（recovery-close）。VM（recovery-next、modules-recovery、recovery-batch、modules-recovery-batch）で新許可の予約時と発行後に新しい通番で旧計画・旧許可・旧制御IDを再提示し、発行世代だけを置換した場合も含め mBoot の明示的拒否と新許可の状態維持を確認。複数割り当ての2件目で登録失敗と実行結果の照会応答喪失を試験。全件停止後に最終行だけを再申請し、残枠なしでは拒否（recovery-batch、recovery-batch-issued、recovery-batch-budget）。再照会でも結果が不明なら両ページを戻し、未確定記録を保持（recovery-batch-unknown）。一般の機器は未確認 |
 
+## 権限行使主体（第27.3節）
+
+`HOST 1` は `ea_context_subject(ctx)` から権限行使主体の識別子と世代を
+汎用参照として返す。直接要求では信頼端点の主体、代理要求では保存済みの委任元と
+申告値を照合する。代理人の確認と委任内容の照合も引き続き行う。
+主体の取得だけでは対象を読み取れない。型付き参照への変換には別途読み取り宣言が必要。
+
+`modules-query-grid` では直接要求の認可関数が主体を `Principal` として照合し、
+有効な状態を確認してから開示する。`boot_registry_test` は主体の欠落と世代違いを拒否する。
+代理要求では `delegation_test` が受信処理から委任元を渡すことを検査し、
+`boot_policy_test` が評価時の主体と読み取り依存を検査する。この二つはホストでの個別試験。
+
 ## 要求キー（第27.3、32.1節）
 
 `HOST 6` は受信端点で照合したスコープの識別子・世代と、受理した要求の通番を

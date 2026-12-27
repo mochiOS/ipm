@@ -31,6 +31,17 @@ ea_policy_result_t ea_ipm_Options_reverse_authorize(
 	const ea_request_key_t key = ea_context_request_key(ctx);
 	if (key.serial != 7u)
 		return Reject;
+
+	const ea_object_ref_t subject = ea_context_subject(ctx);
+	ea_ipm_PrincipalRef_t ref;
+	if (ea_ipm_Principal_ref_check(ea_context_before(ctx), subject, &ref) != Ok)
+		return Error;
+
+	ea_ipm_Principal_t principal = {0u};
+	if (ea_ipm_Principal_read(ea_context_before(ctx), ref, &principal) != Ok)
+		return Error;
+	if (principal.state != 1u)
+		return Reject;
 	return Pass;
 }
 

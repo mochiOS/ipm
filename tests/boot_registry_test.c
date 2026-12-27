@@ -989,25 +989,38 @@ static void nested_array_query(void) {
 	ipm_ea01_submit_t request = {
 		.operation = {name, sizeof(name) - 1}, .arguments = {args, sizeof(args)}, .version = 1};
 	ipm_query_value_t out = {0};
-	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+	const ipm_fact_t principal = {.ref = {1, 2}, .kind = IpmPrincipal, .state = IpmActive};
+	ipm_certificates_t registry;
+	Assert(ipm_certify(&registry, &principal, 1, active));
+	request.principal = principal.ref;
+	Assert(ipm_check_boot_modules(image, size, &registry, &rules) == IpmBootOk);
 	request.serial = 7;
-	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonEvaluationError);
+	Assert(ipm_boot_query_read(&rules, &registry, &request, &out) == IpmEa01ReasonEvaluationError);
 	Assert(!out.size);
 	request.scope = (ipm_ea01_ref_t){21, 1};
-	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonNone);
+
+	/* 通番が同じでも、主体が不明または旧世代なら開示しない。 */
+	request.principal = (ipm_ea01_ref_t){0};
+	Assert(ipm_boot_query_read(&rules, &registry, &request, &out) == IpmEa01ReasonEvaluationError);
+	Assert(!out.size);
+	request.principal = (ipm_ea01_ref_t){1, 1};
+	Assert(ipm_boot_query_read(&rules, &registry, &request, &out) == IpmEa01ReasonEvaluationError);
+	Assert(!out.size);
+	request.principal = principal.ref;
+	Assert(ipm_boot_query_read(&rules, &registry, &request, &out) == IpmEa01ReasonNone);
 	Assert(out.size == sizeof(expected) && !memcmp(out.bytes, expected, sizeof(expected)));
 	request.serial = 8;
-	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonDenied);
+	Assert(ipm_boot_query_read(&rules, &registry, &request, &out) == IpmEa01ReasonDenied);
 	Assert(!out.size);
 	request.serial = 7;
 
 	/* 内側の要素数と列挙値も照合する。 */
 	args[2] = 0x81;
-	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonInvalid);
+	Assert(ipm_boot_query_read(&rules, &registry, &request, &out) == IpmEa01ReasonInvalid);
 	Assert(!out.size);
 	args[2] = 0x82;
 	args[7] = 3;
-	Assert(ipm_boot_query_read(&rules, &initial, &request, &out) == IpmEa01ReasonInvalid);
+	Assert(ipm_boot_query_read(&rules, &registry, &request, &out) == IpmEa01ReasonInvalid);
 	Assert(!out.size);
 }
 

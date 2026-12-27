@@ -4,6 +4,7 @@
  */
 
 #include "boot_policy.h"
+#include "ea01_ref.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -15,7 +16,7 @@ enum {
 	Jump = 0x30, JumpFalse, Call, Return, Host = 0x34
 };
 
-enum { Mode = 2, Before, After, RequestKey = 6, RefCheck, RefErase, Count = 10, At, Exists, Read };
+enum { Subject = 1, Mode, Before, After, RequestKey = 6, RefCheck, RefErase, Count = 10, At, Exists, Read };
 
 enum { MaxCode = 256, MaxSlots = 256, MaxStack = 256, FrameWords = 512 };
 
@@ -282,8 +283,8 @@ static bool decode_host(ipm_cbor_reader_t *reader, struct program *program, ipm_
 	uint8_t type;
 	if (!read_byte(reader, &ins->arg) || ipm_cbor_read_array(reader, &count) != IpmCborOk)
 		return false;
-	if (ins->arg == RequestKey) {
-		copy_cost(ins, program->words[BootRequestKey]);
+	if (ins->arg == Subject || ins->arg == RequestKey) {
+		copy_cost(ins, program->words[ins->arg == Subject ? BootObjectRef : BootRequestKey]);
 		return count == 0 && program->order.extended;
 	}
 	if (ins->arg == Mode || ins->arg == Before || ins->arg == After) return count == 0;
@@ -563,6 +564,7 @@ static bool transfer(struct state *state, ipm_instruction_t *ins, const struct p
 		}
 		return push(state, arg);
 	case Host: {
+		if (arg == Subject) return pop(state, Context) && push(state, BootObjectRef);
 		if (arg == RequestKey) return pop(state, Context) && push(state, BootRequestKey);
 		if (arg == Mode || arg == Before || arg == After)
 			return pop(state, Context) && push(state, arg == Mode ? RequestMode : View);
@@ -902,13 +904,14 @@ static ipm_policy_result_t execute(const ipm_instruction_t *code, ipm_observatio
 				stack[depth++] = source->ref.generation;
 				break;
 			}
-			if (arg == RequestKey) {
+			if (arg == Subject || arg == RequestKey) {
 				const ipm_ea01_submit_t *request = view->request;
-				if (!request || !request->scope.id || !request->scope.generation || !request->serial)
-					return IpmPolicyError;
-				stack[depth - 1] = request->scope.id;
-				stack[depth++] = request->scope.generation;
-				stack[depth++] = request->serial;
+				if (!request || (arg == RequestKey && !request->serial)) return IpmPolicyError;
+				const ipm_ea01_ref_t ref = arg == Subject ? request->principal : request->scope;
+				if (!valid_ref(ref)) return IpmPolicyError;
+				stack[depth - 1] = ref.id;
+				stack[depth++] = ref.generation;
+				if (arg == RequestKey) stack[depth++] = request->serial;
 				break;
 			}
 			/* 候補のない認可や照会本体から変更後の状態は参照できない。 */

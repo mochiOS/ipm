@@ -232,11 +232,11 @@ static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
 			ipm_ea01_source_t source, const ipm_delegation_t *grant) {
 	uint64_t mode;
 	uint64_t version;
-	ipm_ea01_ref_t recipient;
+	ipm_ea01_ref_t claimed, recipient;
 	if (ipm_cbor_read_uint(reader, &mode) != IpmCborOk || mode != (grant ? 1u : 0u) ||
 	    ipm_cbor_read_text(reader, &submit->operation) != IpmCborOk ||
 	    ipm_cbor_read_uint(reader, &version) != IpmCborOk || version > UINT32_MAX ||
-	    !read_ref(reader, &submit->principal) || !read_ref(reader, &submit->authority))
+	    !read_ref(reader, &claimed) || !read_ref(reader, &submit->authority))
 		return false;
 
 	if (grant != NULL) {
@@ -245,10 +245,13 @@ static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
 		if (!read_ref(reader, &ref) || !same_ref(ref, grant->ref)) return false;
 		const ipm_cbor_span_t suffix = {reader->buf + reader->offset, reader->len - reader->offset};
 		if (!ipm_delegation_matches(grant, source, prefix, suffix)) return false;
-	} else if (!same_ref(submit->principal, source.principal) ||
-		   ipm_cbor_read_null(reader) != IpmCborOk) {
+	} else if (ipm_cbor_read_null(reader) != IpmCborOk) {
 		return false;
 	}
+
+	/* 代理要求で権限を行使するのは、提出した代理人ではなく委任元。 */
+	const ipm_ea01_ref_t subject = grant ? grant->request.principal : source.principal;
+	if (!same_ref(claimed, subject)) return false;
 	if (!read_ref(reader, &recipient) || !same_ref(recipient, source.reply_endpoint))
 		return false;
 
@@ -256,6 +259,7 @@ static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
 	if (ipm_cbor_skip_value(reader) != IpmCborOk ||
 	    ipm_cbor_finish(reader) != IpmCborOk)
 		return false;
+	submit->principal = subject;
 	submit->delegated = grant != NULL;
 	submit->version = (uint32_t)version;
 	submit->arguments = (ipm_cbor_span_t){reader->buf + start, reader->offset - start};
