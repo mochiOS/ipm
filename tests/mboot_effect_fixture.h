@@ -94,6 +94,52 @@ static void queue_change(uint64_t sequence, uint8_t serial, uint8_t state) {
 	enqueue_query(1);
 }
 
+/* 照会と変更の記録を同時に保持し、通常枠を回収せず両方の制御を止める。 */
+static void stop_full_scopes(uint8_t *query, size_t size) {
+	uint8_t change[] = {
+		0x8a, 0x82, 22, 1, 14, 0, 0x6f, ':', ':', 'i', 'p', 'm', ':', ':',
+		'O', 'p', 's', ':', ':', 's', 'e', 't',
+		1, 0x82, 1, 1, 0x82, 23, 1, 0xf6, 0x82, 1, 1, 0x82, 0, 7};
+	const uint8_t applied[] = {0x83, 0, 1, 0x86, 0x82, 22, 1, 14, 2, 1, 0, 0xf6};
+	uint8_t value[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 5, 2, 1, 0, 7};
+	query[4] = 5;
+	request(IpmEa01Submit, 59, change, sizeof(change), applied, sizeof(applied));
+	request(IpmEa01Submit, 60, query, size, value, sizeof(value));
+
+	const uint8_t hidden[] = {0x83, 1, 0, 0xf6};
+	query[4] = 6;
+	change[4] = 15;
+	request(IpmEa01Submit, 61, query, size, hidden, sizeof(hidden));
+	request(IpmEa01Submit, 62, change, sizeof(change), hidden, sizeof(hidden));
+
+	const uint8_t read[] = {0x81, 0x82, 19, 1}, write[] = {0x81, 0x82, 23, 1};
+	const uint8_t closed[] = {0x83, 0, 2, 0x82, 0x82, 20, 1, 2};
+	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 0x18, 24, 1, 2};
+	request(IpmEa01ControlStop, 63, read, sizeof(read), closed, sizeof(closed));
+	request(IpmEa01ControlStop, 64, write, sizeof(write), stopped, sizeof(stopped));
+
+	/* 同じ要求の結果だけを返す。停止した照会の本文は再送しない。 */
+	query[4] = 5;
+	change[4] = 14;
+	value[11] = 0xf6;
+	request(IpmEa01Submit, 65, query, size, value, sizeof(value));
+	request(IpmEa01Submit, 66, change, sizeof(change), applied, sizeof(applied));
+
+	const uint8_t release[] = {0x82, 0x82, 21, 1, 5}, retire[] = {0x82, 0x82, 22, 1, 14};
+	const uint8_t ack[] = {0x83, 0, 3, 0};
+	request(IpmEa01Ack, 67, release, sizeof(release), ack, sizeof(ack));
+	request(IpmEa01Ack, 68, retire, sizeof(retire), ack, sizeof(ack));
+
+	const uint8_t reader[] = {0x81, 0x82, 20, 1}, writer[] = {0x81, 0x82, 0x18, 24, 1};
+	request(IpmEa01ControlStatus, 69, reader, sizeof(reader), closed, sizeof(closed));
+	request(IpmEa01ControlStatus, 70, writer, sizeof(writer), stopped, sizeof(stopped));
+	query[4] = 6;
+	change[4] = 15;
+	request(IpmEa01Submit, 71, query, size, hidden, sizeof(hidden));
+	request(IpmEa01Submit, 72, change, sizeof(change), hidden, sizeof(hidden));
+	report("EA01 EFFECT: full query and effect scopes stopped before ACK and stayed closed\n");
+}
+
 static void test_pending_change(uint8_t *submit, size_t size, const uint8_t *value, size_t length) {
 	uint8_t release[] = {0x82, 0x82, 21, 1, 1};
 	const uint8_t released[] = {0x83, 0, 3, 0};
@@ -143,6 +189,7 @@ static void test_pending_change(uint8_t *submit, size_t size, const uint8_t *val
 	submit[4] = release[4] = 4;
 	request(IpmEa01Submit, 57, submit, size, unchanged, sizeof(unchanged));
 	request(IpmEa01Ack, 58, release, sizeof(release), released, sizeof(released));
+	stop_full_scopes(submit, size);
 	report("EA01 EFFECT: independent setting and audit relation enforced both ways\n");
 }
 #endif

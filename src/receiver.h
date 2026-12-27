@@ -374,6 +374,9 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool ac
 
 #ifdef IPM_SYSTEM_QUERY
 #include "system_query.h"
+#ifdef IPM_TEST_EFFECT_PENDING
+#include "../tests/system_effect_stop.h"
+#endif
 
 #ifdef IPM_LOGICAL_REPAIR
 static uint64_t logical_global_epoch(const void *context) {
@@ -877,6 +880,9 @@ static ipm_memory_capability_t serve(
 				if (queries.store.limit && queries.store.limit->closed)
 					ipm_issue_cutoff(&effect_control(&queries)->boundary, IpmStopClock);
 			}
+#endif
+#ifdef IPM_TEST_EFFECT_PENDING
+			if (port == SystemQueryPort) check_effect_stop(&queries);
 #endif
 #ifdef IPM_TEST_QUERY_BUSY
 			if (port == SystemQueryPort && delivered) received_with_wait = true;
