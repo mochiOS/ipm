@@ -65,6 +65,20 @@ static bool bind_process_ipc(const struct process_root *root, uint64_t messages,
 	return ipm_ipc_bind(&process_ipc, &policy, &from, &to);
 }
 
+/* 非公開のキューを先に閉じる。論理破棄の可否は通信の失効に影響しない。 */
+static bool stop_process_ipc(void) {
+	ipm_ipc_t *ipc = &process_ipc;
+	if (!ipc->bound) return true;
+	const bool queued = ipc->pending.serial != 0;
+	const uint64_t sent = ipc->sent, bytes = ipc->bytes, received = ipc->received;
+	if (!ipm_ipc_stop(ipc) || ipc->sent != sent || ipc->bytes != bytes) return false;
+	if (queued && !received && !ipc->received && !ipc->last_delivery.serial) {
+		static const char cancelled[] = "IPM queued application message cancelled\n";
+		call(Console, (uintptr_t)cancelled, sizeof(cancelled) - 1);
+	}
+	return true;
+}
+
 static void serve_process_ipc(const struct process_root *root, unsigned port, ipm_ea01_ref_t peer,
 			      const uint8_t *frame, size_t size) {
 	ipm_ipc_t *ipc = &process_ipc;
@@ -72,7 +86,10 @@ static void serve_process_ipc(const struct process_root *root, unsigned port, ip
 	ipm_ea01_scope_t *scope = child ? &ipc->source : &ipc->target;
 	if (!ipc->bound || (!child && port != ParentPort) || !same_ref(peer, scope->config.recipient))
 		return;
-	if (root->phase != ProcessRunning || root->control.closed) {
+	/* 閉鎖後も親は結果照会と ACK を行える。新規送受信は閉鎖済みの通信路で拒否する。 */
+	const bool settled = !child && ipc->closed && !ipc->awaiting &&
+			     (root->phase == ProcessRequested || root->phase == ProcessDestroyed);
+	if (!settled && (root->phase != ProcessRunning || root->control.closed)) {
 		mailbox[0] = 0;
 		call(Send, port, 1);
 		return;

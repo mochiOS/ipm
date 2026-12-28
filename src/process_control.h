@@ -55,11 +55,11 @@ static ipm_ea01_result_t control_process(struct process_root *root, const ipm_ea
 
 /* 終了要求とは独立に、IPM 自身が停止と依存解消を確認して論理寿命を閉じる。 */
 static void retire_process(struct process_root *root) {
-	if (root->phase != ProcessRequested || root->rights || root->thread_rights || root->control_rights ||
+	if (root->phase != ProcessRequested || !stop_process_ipc()) return;
+	if (root->rights || root->thread_rights || root->control_rights ||
 	    root->destroy_rights != ProcessDestroy || root->destroy_holder.id != 4 ||
 	    root->destroy_holder.generation != 1 || !root->state.count ||
 	    (root->rules->no_destroy & (1u << IpmPrincipal))) return;
-	if (process_ipc.bound && !ipm_ipc_stop(&process_ipc)) return;
 	const size_t last = root->state.count - 1;
 	const ipm_fact_t *child = &root->state.facts[last];
 	if (child->ref.id != ApplicationPrincipal || child->ref.generation != 1 ||
