@@ -38,6 +38,7 @@ set(IPM_CORE_SOURCES
         src/input.c
         src/ipc.c
         src/network.c
+        src/network_open.c
         src/network_receive.c
         src/memory.c
         src/memory_claim.c
@@ -62,7 +63,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian device exec_review frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network network_receive repair invariant stream)
+foreach (test_name IN ITEMS endian device exec_review frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network network_open network_receive repair invariant stream)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c

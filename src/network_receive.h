@@ -44,12 +44,15 @@ typedef struct ipm_receive_policy {
 typedef struct ipm_network_receiver {
 	ipm_ea01_scope_t scope;
 	ipm_receive_policy_t policy;
+	ipm_network_registration_t registration;
 	uint64_t version;
 	size_t length;
 	bool bound, closed;
 	uint8_t snapshot[IpmDatagramLimit];
 } ipm_network_receiver_t;
 
+bool ipm_network_reserve_receiver(ipm_network_receiver_t *, const ipm_receive_policy_t *,
+				  const ipm_ea01_scope_config_t *, const ipm_network_open_policy_t *);
 bool ipm_network_bind_receiver(ipm_network_receiver_t *, const ipm_receive_policy_t *,
 			       const ipm_ea01_scope_config_t *);
 bool ipm_network_arrive(ipm_network_receiver_t *, ipm_ea01_ref_t adapter, const ipm_datagram_t *);

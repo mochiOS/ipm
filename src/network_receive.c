@@ -48,9 +48,25 @@ static ipm_ea01_control_phase_t stopped(void *context, ipm_ea01_ref_t endpoint) 
 	return IpmEa01ControlStopped;
 }
 
+static bool receiver_current(const void *context) {
+	const ipm_network_receiver_t *receiver = context;
+	const ipm_network_route_t *route = &receiver->registration.route;
+	const ipm_receive_policy_t *policy = &receiver->policy;
+	return !receiver->closed && same_ref(route->endpoint, policy->endpoint) &&
+	       same_ref(route->adapter, policy->adapter) && route->port == policy->port &&
+	       !memcmp(route->address, policy->address, sizeof(route->address)) &&
+	       policy->packets <= route->packets && policy->bytes <= route->bytes;
+}
+
+static ipm_ea01_ref_t created(void *context, const ipm_ea01_submit_t *request, ipm_ea01_source_t source) {
+	ipm_network_receiver_t *receiver = context;
+	return ipm_network_created(&receiver->registration, &receiver->scope, request, source);
+}
+
 static bool available(const ipm_network_receiver_t *receiver, size_t length) {
 	const ipm_ea01_control_record_t *control = receiver->scope.config.controls.records;
-	return !receiver->closed && !control->closed && same_ref(control->target, receiver->policy.endpoint) &&
+	return receiver->registration.active && receiver_current(receiver) &&
+	       !control->closed && same_ref(control->target, receiver->policy.endpoint) &&
 	       receiver->policy.packets && length && length <= IpmDatagramLimit && length <= receiver->policy.bytes;
 }
 
@@ -120,8 +136,10 @@ static ipm_ea01_result_t receive(void *context, const ipm_ea01_submit_t *request
 	ipm_receive_policy_t *policy = &receiver->policy;
 	const ipm_ea01_scope_config_t *config = &receiver->scope.config;
 	if (!same_ref(request->principal, config->owner) || !same_ref(request->scope, config->scope) ||
-	    !ipm_ea01_pending(&receiver->scope, request) ||
-	    !targets_receiver(request, policy->endpoint, config->reference_epoch)) return denied;
+	    !ipm_ea01_pending(&receiver->scope, request)) return denied;
+	if (!receiver->registration.active)
+		return ipm_network_open(&receiver->registration, &receiver->scope, request);
+	if (!targets_receiver(request, policy->endpoint, config->reference_epoch)) return denied;
 
 	const ipm_cbor_span_t name = request->operation;
 	if (name.len == sizeof(close_name) - 1 && !memcmp(name.data, close_name, name.len))
@@ -151,10 +169,10 @@ static ipm_ea01_result_t receive(void *context, const ipm_ea01_submit_t *request
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
-bool ipm_network_bind_receiver(ipm_network_receiver_t *receiver, const ipm_receive_policy_t *policy,
-			       const ipm_ea01_scope_config_t *registration) {
+static bool bind_receiver(ipm_network_receiver_t *receiver, const ipm_receive_policy_t *policy,
+				  const ipm_ea01_scope_config_t *registration, const ipm_network_open_policy_t *opening) {
 	if (!receiver || receiver->bound || receiver->closed || receiver->version || receiver->length ||
-	    !policy || !valid_ref(policy->adapter) || !valid_ref(policy->endpoint) || !valid_ref(policy->buffer) ||
+	    !policy || !ipm_network_valid_open(opening, policy->endpoint) || !valid_ref(policy->adapter) || !valid_ref(policy->endpoint) || !valid_ref(policy->buffer) ||
 	    !policy->port || !policy->address[0] || policy->address[0] >= 224 || !policy->bytes || !policy->packets ||
 	    !policy->authorize || !policy->deliver || !registration || registration->query || registration->delegation ||
 	    registration->controls.count != 1 || !registration->controls.records || registration->controls.records->closed ||
@@ -173,6 +191,28 @@ bool ipm_network_bind_receiver(ipm_network_receiver_t *receiver, const ipm_recei
 	if (!ipm_ea01_bind(&receiver->scope, &config)) return false;
 	receiver->scope.ordered_stop = true;
 	receiver->policy = fixed;
+	ipm_network_registration_t *slot = &receiver->registration;
+	slot->route = (ipm_network_route_t){
+		.scope = config.scope, .owner = config.owner, .recipient = config.recipient,
+		.reference_epoch = config.reference_epoch, .endpoint = fixed.endpoint, .adapter = fixed.adapter,
+		.direction = IpmInbound, .port = fixed.port, .bytes = fixed.bytes, .packets = fixed.packets};
+	memcpy(slot->route.address, fixed.address, sizeof(fixed.address));
+	slot->current = receiver_current;
+	slot->active = !opening;
+	if (opening) {
+		slot->policy = *opening;
+		receiver->scope.created = created;
+	}
 	receiver->bound = true;
 	return true;
+}
+
+bool ipm_network_bind_receiver(ipm_network_receiver_t *receiver, const ipm_receive_policy_t *policy,
+			       const ipm_ea01_scope_config_t *registration) {
+	return bind_receiver(receiver, policy, registration, NULL);
+}
+
+bool ipm_network_reserve_receiver(ipm_network_receiver_t *receiver, const ipm_receive_policy_t *policy,
+				  const ipm_ea01_scope_config_t *registration, const ipm_network_open_policy_t *opening) {
+	return opening && bind_receiver(receiver, policy, registration, opening);
 }

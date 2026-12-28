@@ -6,9 +6,7 @@
 #ifndef IPM_NETWORK_H
 #define IPM_NETWORK_H
 
-#include "ea01_dispatch.h"
-
-enum { IpmDatagramLimit = 1200, IpmUdp = 17 };
+#include "network_open.h"
 
 typedef struct ipm_send_ticket {
 	ipm_ea01_ref_t scope, principal, endpoint, buffer, adapter;
@@ -23,14 +21,6 @@ typedef enum ipm_network_result {
 	IpmNetworkAccepted,
 	IpmNetworkRefused,
 } ipm_network_result_t;
-
-/* 一つの登録に属する送信経路。バッファの版と残量は要求ごとに検査する。 */
-typedef struct ipm_network_route {
-	ipm_ea01_ref_t scope, owner, recipient, endpoint, adapter;
-	uint64_t reference_epoch;
-	uint8_t address[4];
-	uint16_t port;
-} ipm_network_route_t;
 
 /* 送信専用の登録。宛先は名前解決後の IPv4 アドレスとポートに固定する。
  * 一つの受信処理が直列化し、アダプターは戻る前に値を自身の領域に写す。 */
@@ -50,13 +40,14 @@ typedef struct ipm_network {
 	bool (*authorize_close)(void *, const ipm_ea01_submit_t *, ipm_ea01_ref_t);
 	struct ipm_time_limit *close_limit;
 
-	ipm_network_route_t route;
+	ipm_network_registration_t registration;
 	bool closed, uncertain;
 	ipm_send_ticket_t ticket;
 	ipm_ea01_submit_t request;
 	uint8_t snapshot[IpmDatagramLimit];
 } ipm_network_t;
 
+bool ipm_network_reserve(ipm_ea01_scope_t *, const ipm_ea01_scope_config_t *, const ipm_network_open_policy_t *);
 bool ipm_network_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config);
 ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *submit);
 bool ipm_network_observe(ipm_network_t *network, ipm_ea01_ref_t sender,

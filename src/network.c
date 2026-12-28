@@ -26,29 +26,13 @@ static bool valid_binding(const ipm_network_t *net, const ipm_ea01_scope_config_
 	       same_ref(controls->records[0].target, net->endpoint);
 }
 
-bool ipm_network_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config) {
-	if (!config || config->query || config->issue != ipm_network_issue) return false;
-	ipm_network_t *net = config->context;
-	if (!valid_binding(net, config) || net->scope != scope || net->route.endpoint.id ||
-	    !ipm_ea01_bind(scope, config))
-		return false;
-
-	net->route = (ipm_network_route_t){
-		.scope = config->scope, .owner = config->owner, .recipient = config->recipient,
-		.reference_epoch = config->reference_epoch, .endpoint = net->endpoint,
-		.adapter = net->adapter, .port = net->port};
-	memcpy(net->route.address, net->address, sizeof(net->address));
-	scope->ordered_stop = true;
-	return true;
-}
-
 static bool bound(const ipm_network_t *net) {
 	return net && net->scope && net->scope->ordered_stop && valid_binding(net, &net->scope->config);
 }
 
 /* 旧経路の停止と完了通知は引き続き受ける。新しい発行だけを登録時の経路に限定する。 */
 static bool registered_route(const ipm_network_t *net) {
-	const ipm_network_route_t *route = &net->route;
+	const ipm_network_route_t *route = &net->registration.route;
 	const ipm_ea01_scope_config_t *config = &net->scope->config;
 	return same_ref(route->scope, config->scope) && same_ref(route->owner, config->owner) &&
 	       same_ref(route->recipient, config->recipient) && route->reference_epoch == config->reference_epoch &&
@@ -56,12 +40,60 @@ static bool registered_route(const ipm_network_t *net) {
 	       route->port == net->port && !memcmp(route->address, net->address, sizeof(route->address));
 }
 
+static bool sender_current(const void *context) {
+	const ipm_network_t *net = context;
+	const ipm_network_route_t *route = &net->registration.route;
+	return !net->closed && !net->uncertain && registered_route(net) &&
+	       net->packets == route->packets && net->bytes == route->bytes;
+}
+
+static ipm_ea01_ref_t created(void *context, const ipm_ea01_submit_t *request, ipm_ea01_source_t source) {
+	ipm_network_t *net = context;
+	return ipm_network_created(&net->registration, net->scope, request, source);
+}
+
+static bool bind_sender(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config,
+			 const ipm_network_open_policy_t *opening) {
+	if (!config || config->query || config->issue != ipm_network_issue) return false;
+	ipm_network_t *net = config->context;
+	if (!valid_binding(net, config) || net->scope != scope || net->registration.route.endpoint.id ||
+	    !ipm_network_valid_open(opening, net->endpoint) ||
+	    (opening && (config->delegation || net->closed || net->uncertain || !net->packets || !net->bytes ||
+			 config->controls.records->closed)) || !ipm_ea01_bind(scope, config)) return false;
+
+	ipm_network_registration_t *registration = &net->registration;
+	registration->route = (ipm_network_route_t){
+		.scope = config->scope, .owner = config->owner, .recipient = config->recipient,
+		.reference_epoch = config->reference_epoch, .endpoint = net->endpoint,
+		.adapter = net->adapter, .port = net->port, .direction = IpmOutbound,
+		.packets = net->packets, .bytes = net->bytes};
+	memcpy(registration->route.address, net->address, sizeof(net->address));
+	registration->active = !opening;
+	registration->current = sender_current;
+	if (opening) {
+		registration->policy = *opening;
+		scope->created = created;
+	}
+	scope->ordered_stop = true;
+	return true;
+}
+
+bool ipm_network_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config) {
+	return bind_sender(scope, config, NULL);
+}
+
+bool ipm_network_reserve(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config,
+			 const ipm_network_open_policy_t *opening) {
+	return opening && bind_sender(scope, config, opening);
+}
+
 static bool prepare(const ipm_network_t *net, const ipm_ea01_submit_t *submit, ipm_send_ticket_t *ticket) {
 	ipm_cbor_reader_t reader = {submit->arguments.data, submit->arguments.len, 0};
 	uint64_t count;
+	const uint64_t epoch = net->scope->config.reference_epoch;
 	if (ipm_cbor_read_array(&reader, &count) != IpmCborOk || count != 4 ||
-	    !read_ref(&reader, &ticket->endpoint) || !same_ref(ticket->endpoint, net->endpoint) ||
-	    !read_ref(&reader, &ticket->buffer) || !same_ref(ticket->buffer, net->buffer) ||
+	    !read_ref(&reader, &ticket->endpoint) || !same_ref(ticket->endpoint, wire_ref(net->endpoint, epoch)) ||
+	    !read_ref(&reader, &ticket->buffer) || !same_ref(ticket->buffer, wire_ref(net->buffer, epoch)) ||
 	    ipm_cbor_read_uint(&reader, &ticket->offset) != IpmCborOk ||
 	    ipm_cbor_read_uint(&reader, &ticket->length) != IpmCborOk || ipm_cbor_finish(&reader) != IpmCborOk)
 		return false;
@@ -70,6 +102,8 @@ static bool prepare(const ipm_network_t *net, const ipm_ea01_submit_t *submit, i
 	    ticket->length > net->input.len || ticket->offset > net->input.len - ticket->length)
 		return false;
 
+	ticket->endpoint = net->endpoint;
+	ticket->buffer = net->buffer;
 	ticket->adapter = net->adapter;
 	ticket->scope = net->scope->config.scope;
 	ticket->principal = submit->principal;
@@ -104,10 +138,11 @@ static ipm_ea01_result_t close_endpoint(ipm_network_t *net, const ipm_ea01_submi
 	ipm_ea01_ref_t endpoint;
 	uint64_t count;
 	if (net->closed || !net->authorize_close || ipm_cbor_read_array(&reader, &count) != IpmCborOk || count != 1 ||
-	    !read_ref(&reader, &endpoint) || !same_ref(endpoint, net->endpoint) ||
+	    !read_ref(&reader, &endpoint) || !same_ref(endpoint, wire_ref(net->endpoint, net->scope->config.reference_epoch)) ||
 	    ipm_cbor_finish(&reader) != IpmCborOk)
 		return denied;
 
+	endpoint = net->endpoint;
 	ipm_ea01_control_record_t *control = net->scope->config.controls.records;
 	const ipm_ea01_ref_t scope = net->scope->config.scope;
 	if (!net->authorize_close(net->context, submit, endpoint) || !bound(net) ||
@@ -130,6 +165,9 @@ ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *subm
 	    !submit->arguments.data || !submit->operation.data ||
 	    !same_ref(submit->principal, net->scope->config.owner) || !ipm_ea01_pending(net->scope, submit))
 		return denied;
+
+	if (!net->registration.active)
+		return ipm_network_open(&net->registration, net->scope, submit);
 
 	const ipm_cbor_span_t name = submit->operation;
 	if (name.len == sizeof(close_name) - 1 && !memcmp(name.data, close_name, name.len))
