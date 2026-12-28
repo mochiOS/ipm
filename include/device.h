@@ -106,6 +106,8 @@ const ipm_device_lease_t *ipm_device_bind_data(ipm_device_table_t *table,
 
 /* 起動署名を確認した契約原本と mBoot が実測した資源を別々に受け取る。 */
 enum { IpmDeviceWindowBytes = 48, IpmDeviceMaxInterrupts = 2 };
+/* 機器 VM のアドレス空間の上限。実際の DMA 許可範囲は変換表でさらに絞る。 */
+enum { IpmDeviceMaxDmaBytes = 512 * 1024 * 1024, IpmDeviceMaxMmioBytes = 256 * 1024 };
 enum { IpmDisplayProfile = 4, IpmInputProfile = 5 };
 const ipm_device_lease_t *ipm_device_bind_input(ipm_device_table_t *table,
                                                const uint8_t *policy, size_t policy_size,

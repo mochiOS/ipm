@@ -193,6 +193,14 @@ static void invalid_contract(void) {
 		Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
 		policy[fields[i]] = 0;
 	}
+	/* DMA とレジスタの各上限から 1 ページだけはみ出す契約を拒否する。 */
+	policy[25] = 0x10;
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	policy[25] = 0;
+	policy[34] = 4;
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	policy[34] = 0;
+
 	/* mBoot の割り込み表に収まらない本数は、署名済みでも受け付けない。 */
 	policy[41] = 0;
 	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));

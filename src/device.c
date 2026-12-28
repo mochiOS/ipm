@@ -197,7 +197,8 @@ static ipm_device_access_t observed_access(const uint8_t *frame) {
 
 /* 起動中に再割り当てしない、単一機能の PCI 資源窓。 */
 static bool valid_window(const ipm_device_access_t *access) {
-	return access->dma_bytes && access->mmio_bytes && access->bar < 6 &&
+	return access->dma_bytes && access->dma_bytes <= IpmDeviceMaxDmaBytes &&
+	       access->mmio_bytes && access->mmio_bytes <= IpmDeviceMaxMmioBytes && access->bar < 6 &&
 	       !(access->dma_bytes & 4095) && !(access->mmio_bytes & 4095) &&
 	       !(access->mmio_offset & 4095) &&
 	       access->interrupts >= 1 && access->interrupts <= IpmDeviceMaxInterrupts &&
@@ -292,7 +293,7 @@ static const ipm_device_lease_t *bind_nvme(ipm_device_table_t *table, uint32_t o
 		.group = {(requester >> 3) - 2, 1},
 		.driver = {owner, 1}, .profile = {2, 1}, .expires = 10000,
 		.access = {
-			.dma_bytes = 512 * 1024 * 1024, .mmio_bytes = 8192,
+			.dma_bytes = IpmDeviceMaxDmaBytes, .mmio_bytes = 8192,
 			.interrupts = 2, .dma_permissions = 3, .reset = 1,
 		},
 	};

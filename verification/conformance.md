@@ -2760,6 +2760,9 @@ BAR 番号の固定値を持たせない。保護起動では割り当てた機�
 - mBoot の `Window::authenticate` は固定した公開鍵で PCI 資源の署名を検査する。
   `observe` は単独の DMA 要求元であることを確認し、所有者、グループ、
   DMA サイズ、レジスタ範囲と割り込み本数を照合する。
+  表示・入力の署名形式では DMA 空間を最大 512 MiB、レジスタ窓を最大 256 KiB とし、
+  mBoot の契約読込時と IPM の初回認可・更新時にそれぞれ照合する。通常起動ではさらに
+  DMA 空間と機器 VM のサイズの一致を要求し、コードなどの保護領域を DMA から除外する。
 - `restrict_window` は 1 個の BAR 内のページ整列された範囲だけを対象とし、
   MSI-X テーブルと保留ビットがあるページや他の BAR と重なる窓を拒否する。
 - IPM の `ipm_device_bind_window` は mBoot が検証した契約と機器の観測値を照合する。
@@ -2783,6 +2786,11 @@ mBoot が署名検証の後に `UnsupportedDomainConfig` を返すこと、
 ゲスト起動や機器割り当ての記録がないこと、Data 全体の SHA-256 が変わらないことを確認する。
 `make system-input-profile-reject-test` では表示の契約を維持し、2 件目の入力だけを
 未登録の 255 として署名する。片方だけの起動も許さず、同じ拒否理由と Data の不変を検査する。
+同じ環境で `make system-input-dma-reject-test` と `make system-input-mmio-reject-test` は、
+入力の DMA 上限（512 MiB）またはレジスタ窓の上限（256 KiB）を 4 KiB だけ超える設定に署名する。
+mBoot が PCI 契約を `InvalidManifest` で拒否し、ゲスト起動と機器の有効化に進まず、
+Data 全体の SHA-256 が変わらないことを検査する。
+
 IPM の `display_test` は表示の登録番号 4 と入力の登録番号 5 に対し、
 それぞれ他の 255 通りで発行を拒否し、予約枠が消費されないことを検査する。
 
