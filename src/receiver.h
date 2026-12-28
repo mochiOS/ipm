@@ -241,7 +241,6 @@ static void test_logical_stop(ipm_effect_store_t *store, ipm_logical_repair_t *c
 
 #ifdef IPM_RECOVERY
 #include "recovery.h"
-#include "ea01_ref.h"
 
 static const ipm_memory_permit_t permit;
 static const ipm_memory_permit_t successor;
@@ -289,6 +288,26 @@ static bool read_recovery_stop(ipm_memory_policy_t *policy, ipm_memory_stop_t *s
 	*stop = (ipm_memory_stop_t){.control = permit.reservation, .epoch = permit.epoch};
 	memcpy(stop->digest, page, sizeof(stop->digest));
 	return true;
+}
+
+/* 引き渡し結果が確定した後にだけ、障害で閉じた表を復旧候補にする。 */
+static void check_mapping_recovery(ipm_memory_policy_t *policy) {
+	recovery_check_due = false;
+	if (recovery_notified && policy->permit == &successor) {
+		/* 再遮断後は引き渡しが成功扱いでも解除できない。元の停止証拠は保持する。 */
+		ipm_mapping_closing(policy);
+		ipm_memory_stop_t current;
+		read_recovery_stop(policy, &current);
+		return;
+	}
+
+	const ipm_mapping_release_t *release = policy->release;
+	if (recovery_notified || recovery_pending || !release || release->released ||
+	    (release->phase != IpmMappingUnused && release->phase != IpmMappingLive)) return;
+
+	/* 復旧の判断中は旧参照での解除を受け付けない。 */
+	policy->release = NULL;
+	recovery_pending = read_recovery_stop(policy, &stopped_mapping);
 }
 
 #ifdef IPM_TEST_DIRTY_WINDOW
@@ -358,7 +377,11 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy,
 		/* 旧表を閉じたまま、障害対象だけを単一の新規計画として再検査する。 */
 		policy->batch = NULL;
 		policy->permit = &successor;
-		/* 旧参照を引き継がない。新しい割り当ての引き渡しが確定するまで解除は拒否する。 */
+
+		/* 停止を確認した旧表を再利用せず、再発行する一件だけに新しい参照を与える。 */
+		*release = (ipm_mapping_release_t){
+			.mapping = wire_ref((ipm_ea01_ref_t){21, successor.epoch}, release->mapping.generation),
+			.scope = release->scope, .control = release->control, .observe = release->observe};
 		policy->release = release;
 		static const char pending[] = "EA recovery: new plan required; mapping remains blocked\n";
 		call(Console, (uintptr_t)pending, sizeof(pending) - 1);
@@ -531,7 +554,7 @@ static bool shorten_parent(void *context, ipm_ea01_ref_t target) {
 }
 #endif
 
-#if IPM_MAPPING_LIMIT > 1 && !defined(IPM_RECOVERY)
+#if IPM_MAPPING_LIMIT > 1
 static bool release_mapping_row(void *context, size_t index, uint64_t epoch) {
 	const ipm_eap1_status_session_t *session = context;
 	return call3(ReleaseMapping, index, session->boot_epoch, epoch) == 0;
@@ -724,19 +747,17 @@ static ipm_memory_capability_t serve(
 	session->boot_epoch = boot_clock.boot_epoch;
 	if (!session->boot_epoch) finish(49);
 	config.reference_epoch = session->boot_epoch;
-	/* メモリ窓の既存の停止資格を使う。復旧契約では再認可後に新世代を登録する。 */
+	/* 復旧の有無にかかわらず、最初の割り当ては起動番号を世代とする。 */
 	ipm_mapping_release_t release = {
 		.mapping = {21, session->boot_epoch}, .scope = config.scope,
 		.control = &control, .observe = observe_mapping};
-#ifdef IPM_RECOVERY
-	recovery_epoch = boot_clock.recovery_epoch;
-	if (!recovery_epoch) finish(49);
-	release.mapping = wire_ref((ipm_ea01_ref_t){21, successor.epoch}, session->boot_epoch);
-#else
 #if IPM_MAPPING_LIMIT > 1
 	release.release_row = release_mapping_row;
 #endif
 	policy.release = &release;
+#ifdef IPM_RECOVERY
+	recovery_epoch = boot_clock.recovery_epoch;
+	if (!recovery_epoch) finish(49);
 #endif
 
 #ifdef IPM_TEST_QUERY
@@ -1035,18 +1056,7 @@ static ipm_memory_capability_t serve(
 #endif
 			recipient = port;
 #ifdef IPM_RECOVERY
-			/* 引き渡し結果の記録を終えてから、必要なら隔離する。 */
-			if (recovery_check_due) {
-				recovery_check_due = false;
-				if (recovery_notified && policy.permit == &successor) {
-					/* 引き渡しが成功扱いでも、再遮断した割り当ての解除は受け付けない。 */
-					ipm_mapping_closing(&policy);
-					ipm_memory_stop_t current;
-					read_recovery_stop(&policy, &current);
-				} else if (!recovery_notified && !recovery_pending) {
-					recovery_pending = read_recovery_stop(&policy, &stopped_mapping);
-				}
-			}
+			if (recovery_check_due) check_mapping_recovery(&policy);
 			if (recovery_pending && recovery_subscribed && !recovery_notified) {
 				if (reply) call(Send, port, reply);
 				reply = 0;

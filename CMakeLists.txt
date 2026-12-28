@@ -541,9 +541,12 @@ if (IPM_BUILD_MBOOT_STATUS_GUESTS)
     endif ()
     if (IPM_TEST_WINDOW_UNMAP)
         # 本体のビルド条件を変えずに、System だけが解除を要求する。
-        if (NOT IPM_MBOOT_TEST STREQUAL "service" OR IPM_RECOVERY OR IPM_TEST_SHARE_MAP OR
-                unmap_definitions OR IPM_MAPPING_LIMIT EQUAL 2)
+        if (NOT IPM_MBOOT_TEST STREQUAL "service" OR IPM_TEST_SHARE_MAP OR
+                (IPM_RECOVERY AND NOT memory_recovery) OR unmap_definitions OR IPM_MAPPING_LIMIT EQUAL 2)
             message(FATAL_ERROR "Window release needs the ordinary one- or three-mapping service")
+        endif ()
+        if (memory_recovery)
+            target_compile_definitions(ipm_recovery PRIVATE IPM_TEST_QUIET_RECOVERY)
         endif ()
         if (IPM_MAPPING_LIMIT EQUAL 1)
             set(unmap_definitions IPM_TEST_UNMAP)

@@ -13,8 +13,13 @@ static uint64_t receive_reply(const uint8_t *request, size_t length) {
 
 	const uint64_t delivered = ready >> MailboxSizeShift;
 	const uint64_t size = delivered ? delivered : call(Receive, RecoveryPort, 0);
-	if (request == subscribe &&
-	    recovery_message(4, size, subscription_closed, sizeof(subscription_closed))) finish(0);
+	if (request == subscribe && recovery_message(4, size, subscription_closed, sizeof(subscription_closed))) {
+#ifdef IPM_TEST_QUIET_RECOVERY
+		static const char closed[] = "EA recovery: subscription closed without a fault notice\n";
+		call(Console, (uintptr_t)closed, sizeof(closed) - 1);
+#endif
+		finish(0);
+	}
 	return size;
 }
 
