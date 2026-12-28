@@ -18,6 +18,7 @@ enum {
 	IpmMemoryRead = 1u << 0,
 	IpmMemoryWrite = 1u << 1,
 	IpmMemoryExecute = 1u << 2,
+	IpmMemoryUnlink = 1u << 7,
 	IpmMemoryMap = 1u << 8,
 	IpmMemoryDelegate = 1u << 9,
 	IpmMemoryTransfer = 1u << 16,

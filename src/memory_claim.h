@@ -81,6 +81,8 @@ typedef struct ipm_mapping_release {
 	/* 確定した発行順の各行を区別し、解除済みの位置は再利用しない。 */
 	bool (*release_row)(void *, size_t, uint64_t);
 	unsigned released;
+	/* 単一割り当てには発行表がないため、解除まで元の範囲と系統を保存する。 */
+	ipm_memory_mapping_t single;
 } ipm_mapping_release_t;
 
 /* 強制停止では通常解除を待たない。閉鎖要求だけでは停止済みにしない。 */

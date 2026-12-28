@@ -1211,13 +1211,20 @@ static bool release_first_row(void *context, size_t index, uint64_t epoch) {
 }
 
 static ipm_ea01_submit_t setup_release_policy(struct fixture *test, ipm_mapping_release_t *release,
-					    ipm_memory_batch_t *batch) {
+					    ipm_memory_batch_t *batch, bool unlink) {
 	static const ipm_ea01_control_record_t control = {
 		.target = {5, 1}, .id = {9, 1}, .stopper = {1, 1}, .observer = {1, 1}};
 	setup(test);
 	*release = (ipm_mapping_release_t){
 		.mapping = {21, 3}, .scope = {11, 1}, .control = &control, .observe = stopped_mapping};
 	test->policy.release = release;
+	if (unlink) {
+		for (size_t i = 4; i < 7; ++i) {
+			test->objects[i].value.capability.rights |= IpmMemoryUnlink;
+		}
+		test->objects[4].value.capability.remaining = 2;
+		test->expected_remaining = 1;
+	}
 	if (batch) {
 		test->policy.batch = batch;
 		release->release_row = release_first_row;
@@ -1239,7 +1246,7 @@ static ipm_ea01_submit_t setup_release_policy(struct fixture *test, ipm_mapping_
 }
 
 static ipm_ea01_submit_t setup_release(struct fixture *test, ipm_mapping_release_t *release) {
-	return setup_release_policy(test, release, NULL);
+	return setup_release_policy(test, release, NULL, false);
 }
 
 static void unmap_before_capacity_requires_a_confirmed_row(void) {
@@ -1247,7 +1254,7 @@ static void unmap_before_capacity_requires_a_confirmed_row(void) {
 		struct fixture test;
 		ipm_mapping_release_t release;
 		ipm_memory_batch_t batch = {.limit = 3};
-		const ipm_ea01_submit_t valid = setup_release_policy(&test, &release, &batch);
+		const ipm_ea01_submit_t valid = setup_release_policy(&test, &release, &batch, false);
 		const uint8_t absent[] = {0x81, 0x82, 22, 3};
 		ipm_ea01_submit_t wrong = valid;
 		wrong.arguments.data = absent;
@@ -1262,6 +1269,42 @@ static void unmap_before_capacity_requires_a_confirmed_row(void) {
 		Assert(ipm_memory_issue(&test.policy, &valid).phase == IpmEa01NotIssued);
 		Assert(test.closes == confirmed + 1 && test.issued == 1);
 		Assert(test.objects[4].value.capability.remaining == 2);
+	}
+}
+
+static void unmap_checks_both_rights_and_original_lineage(void) {
+	for (unsigned i = 0; i < 6; ++i) {
+		struct fixture test;
+		ipm_mapping_release_t release;
+		ipm_ea01_submit_t unmap = setup_release_policy(&test, &release, NULL, true);
+		unmap.authority = request.authority;
+		ipm_memory_capability_t *child = &test.objects[5].value.capability;
+		ipm_memory_capability_t *parent = &test.objects[4].value.capability;
+		switch (i) {
+		case 0: child->mask &= ~IpmMemoryUnlink; break;
+		case 1: child->mask &= ~IpmMemoryMap; break;
+		case 2: parent->mask &= ~IpmMemoryUnlink; break;
+		case 3: parent->mask &= ~IpmMemoryDelegate; break;
+		case 4: unmap.authority = test.objects[6].ref; break;
+		case 5: test.objects[5].version++; break;
+		}
+		Assert(ipm_memory_issue(&test.policy, &unmap).phase == IpmEa01NotIssued);
+		Assert(!test.closes && release.phase == IpmMappingLive && parent->remaining == 1);
+	}
+}
+
+static void unmap_spends_once_even_when_confirmation_is_lost(void) {
+	for (unsigned confirmed = 0; confirmed < 2; ++confirmed) {
+		struct fixture test;
+		ipm_mapping_release_t release;
+		ipm_ea01_submit_t unmap = setup_release_policy(&test, &release, NULL, true);
+		unmap.authority = request.authority;
+		test.closes = confirmed;
+		const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &unmap);
+		Assert(result.phase == (confirmed ? IpmEa01Completed : IpmEa01IssuedUnknown));
+		Assert(test.policy.quarantined == !confirmed);
+		Assert(ipm_memory_issue(&test.policy, &unmap).phase == IpmEa01NotIssued);
+		Assert(!test.objects[4].value.capability.remaining && test.closes == confirmed + 1);
 	}
 }
 
@@ -2086,6 +2129,8 @@ int main(void) {
 	RunTest(commits_share_once);
 	RunTest(maps_only_current_share);
 	RunTest(unmap_before_capacity_requires_a_confirmed_row);
+	RunTest(unmap_checks_both_rights_and_original_lineage);
+	RunTest(unmap_spends_once_even_when_confirmation_is_lost);
 	RunTest(unmap_requires_current_stop_credential);
 	RunTest(unmap_needs_stop_evidence);
 	RunTest(unmap_constraint_cannot_block_forced_stop);

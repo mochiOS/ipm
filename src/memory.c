@@ -14,7 +14,7 @@
 
 #define PageSize UINT64_C(4096)
 #define MemoryRights (IpmMemoryRead | IpmMemoryWrite | IpmMemoryExecute | \
-		      IpmMemoryMap | IpmMemoryDelegate)
+		      IpmMemoryUnlink | IpmMemoryMap | IpmMemoryDelegate)
 
 static ipm_memory_object_t *lookup(const ipm_memory_policy_t *policy,
 				   ipm_ea01_ref_t ref, ipm_object_type_t type) {
@@ -283,14 +283,12 @@ static ipm_ea01_reason_t policy_reason(ipm_policy_result_t result) {
 
 static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 					 const ipm_ea01_submit_t *submit, const ipm_memory_mapping_t *mapping,
-					 ipm_memory_object_t *const *charges, bool resume) {
+					 ipm_memory_object_t *const *charges, uint64_t operation, bool resume) {
 	ipm_certificates_t candidate = policy->registry;
 	for (size_t i = 0; i < mapping->count; i++) {
 		if (!project_charge(&candidate, charges[i])) return IpmEa01ReasonEvaluationError;
 	}
 
-	const bool sharing = policy->share && same_ref(submit->scope, policy->share->scope);
-	const uint64_t operation = sharing ? IpmMemoryTransfer | IpmMemoryDelegate : IpmMemoryMap;
 	const ipm_observation_t context = {
 		.request = submit, .mapping = mapping, .resources = policy,
 		.memory_rights = operation | mapping->rights};
@@ -318,7 +316,7 @@ bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mappin
 		!requires_timed_cpu(policy, charges, current.count) &&
 		current.count == previous->count && previous->extent.length == current.extent.length &&
 		covers(previous->extent, current.extent) &&
-		(!policy->rules || check_candidate(policy, &request, &current, charges, true) == IpmEa01ReasonNone);
+		(!policy->rules || check_candidate(policy, &request, &current, charges, IpmMemoryMap, true) == IpmEa01ReasonNone);
 	ipm_invalidate(&policy->registry);
 	if (!permitted) return false;
 
@@ -421,7 +419,8 @@ static ipm_ea01_result_t accept_share(ipm_memory_policy_t *policy, const ipm_ea0
 		return refuse(IpmEa01ReasonDenied);
 
 	if (policy->rules) {
-		const ipm_ea01_reason_t reason = check_candidate(policy, submit, &access, charges, false);
+		const ipm_ea01_reason_t reason = check_candidate(policy, submit, &access, charges,
+							       IpmMemoryTransfer | IpmMemoryDelegate, false);
 		if (reason != IpmEa01ReasonNone) return refuse(reason);
 	}
 
@@ -455,7 +454,7 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 					  const ipm_memory_mapping_t *mapping,
 					  ipm_memory_object_t *const *charges) {
 	if (policy->rules) {
-		const ipm_ea01_reason_t reason = check_candidate(policy, submit, mapping, charges,
+		const ipm_ea01_reason_t reason = check_candidate(policy, submit, mapping, charges, IpmMemoryMap,
 							       policy->permit && policy->permit->epoch > 1);
 		if (reason != IpmEa01ReasonNone) return refuse(reason);
 	}
@@ -497,8 +496,10 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 	const ipm_ea01_result_t result = ipm_accepted_result(policy->publish(policy->context, submit, mapping, plan));
 	if (batch && (result.phase != IpmEa01Completed || result.outcome != IpmEa01OutcomeSuccess))
 		batch->closed = true;
-	if (policy->release && result.phase == IpmEa01Completed && result.outcome == IpmEa01OutcomeSuccess)
+	if (policy->release && result.phase == IpmEa01Completed && result.outcome == IpmEa01OutcomeSuccess) {
+		if (!batch) policy->release->single = *mapping;
 		policy->release->phase = IpmMappingLive;
+	}
 	return result;
 }
 
@@ -558,12 +559,39 @@ static bool release_selected(ipm_memory_policy_t *policy, size_t index) {
 	return true;
 }
 
+/* 通常の解除には発行時と同じ権限系統を要求する。停止資格とは残高を区別する。 */
+static ipm_ea01_reason_t authorize_unmap(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
+					size_t index) {
+	const ipm_memory_mapping_t *issued = policy->batch
+		? &policy->batch->rows[index].mapping : &policy->release->single;
+	ipm_memory_mapping_t current = *issued;
+	if (!same_ref(issued->principal, submit->principal) || !resolve_mapping(policy, submit->principal, &current) ||
+	    current.extent.length != issued->extent.length || !covers(issued->extent, current.extent))
+		return IpmEa01ReasonDenied;
+
+	/* 解除は読み取りを新たに許可しない。規則にも解除に使う権限だけを渡す。 */
+	const uint64_t required = IpmMemoryUnlink | IpmMemoryMap;
+	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
+	current.rights = 0;
+	current.count = 0;
+	if (!authorize(policy, submit, &current, charges, required) || requires_timed_cpu(policy, charges, current.count) ||
+	    current.count != issued->count ||
+	    memcmp(current.lineage, issued->lineage, current.count * sizeof(current.lineage[0])))
+		return IpmEa01ReasonDenied;
+
+	if (policy->rules) {
+		const ipm_ea01_reason_t reason = check_candidate(policy, submit, &current, charges, required, false);
+		if (reason != IpmEa01ReasonNone) return reason;
+	}
+	return spend_budget(policy, current.count, charges);
+}
+
 static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit) {
 	ipm_mapping_release_t *release = policy->release;
 	const ipm_ea01_control_record_t *control = release->control;
 	if (!control || !release->observe || control->closed || policy->gate_closed ||
 	    !policy->plan_size || release->phase != IpmMappingLive || !submit->serial || submit->delegated ||
-	    !same_ref(release->scope, submit->scope) || !same_ref(control->target, submit->authority) ||
+	    !same_ref(release->scope, submit->scope) ||
 	    !same_ref(control->stopper, submit->principal) || !same_ref(control->observer, submit->principal))
 		return refuse(IpmEa01ReasonDenied);
 
@@ -578,8 +606,11 @@ static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submi
 	    !active(policy, submit->principal, IpmPrincipal))
 		return refuse(IpmEa01ReasonDenied);
 
-	/* 通常の解除要求だけを規則に通す。強制停止は独立した制御経路で受ける。 */
-	if (policy->rules) {
+	/* 強制停止は独立した制御経路で受ける。停止資格による解除では残高を消費しない。 */
+	if (!same_ref(control->target, submit->authority)) {
+		const ipm_ea01_reason_t reason = authorize_unmap(policy, submit, index);
+		if (reason != IpmEa01ReasonNone) return refuse(reason);
+	} else if (policy->rules) {
 		const ipm_observation_t view = {.request = submit, .resources = policy};
 		const ipm_policy_result_t result = ipm_boot_check_request(
 			policy->rules, &policy->registry, &policy->registry, &view);

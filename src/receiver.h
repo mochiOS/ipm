@@ -556,6 +556,9 @@ static ipm_memory_capability_t serve(
 #elif defined(IPM_TEST_SHARE_MAP)
 	enum { WindowOwner = 4, WindowRights = IpmMemoryRead | IpmMemoryMap,
 	       ParentRights = WindowRights | IpmMemoryDelegate | IpmMemoryTransfer };
+#elif defined(IPM_TEST_UNMAP_RIGHTS)
+	enum { WindowOwner = 1, WindowRights = IpmMemoryRead | IpmMemoryMap | IpmMemoryUnlink,
+	       ParentRights = WindowRights | IpmMemoryDelegate };
 #else
 	enum { WindowOwner = 1, WindowRights = IpmMemoryRead | IpmMemoryMap,
 	       ParentRights = WindowRights | IpmMemoryDelegate };
@@ -1159,10 +1162,23 @@ static ipm_memory_capability_t serve(
 	call(Console, (uintptr_t)revoked, sizeof(revoked) - 1);
 #endif
 #ifdef IPM_TEST_MULTI_UNMAP
-#ifdef IPM_TEST_EARLY_UNMAP
+#if defined(IPM_TEST_UNMAP_REJECT)
+	enum { ReleasedMask = 0 };
+#elif defined(IPM_TEST_UNMAP_ALL)
+	enum { ReleasedMask = (1u << IPM_MAPPING_LIMIT) - 1 };
+#elif defined(IPM_TEST_EARLY_UNMAP)
 	enum { ReleasedMask = 1 };
 #else
 	enum { ReleasedMask = 2 };
+#endif
+#if defined(IPM_TEST_UNMAP_RIGHTS) && !defined(IPM_TEST_UNMAP_REJECT)
+	if (objects[5].value.capability.remaining != MappingUses - 2) finish(127);
+	static const char charged[] = "EA unmap: UNLINK and MAP charged once\n";
+	call(Console, (uintptr_t)charged, sizeof(charged) - 1);
+#elif defined(IPM_TEST_EARLY_UNMAP)
+	if (objects[5].value.capability.remaining != MappingUses - 1) finish(128);
+	static const char preserved[] = "EA unmap: denial and stop preserved budget\n";
+	call(Console, (uintptr_t)preserved, sizeof(preserved) - 1);
 #endif
 	if (release.released != ReleasedMask || !control.closed || control.phase != IpmEa01ControlStopped)
 		finish(126);
