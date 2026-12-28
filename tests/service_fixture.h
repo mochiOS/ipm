@@ -229,6 +229,40 @@ static void reuse_service_storage(uint64_t epoch) {
 	if (buffer[0] != 0x71 || !ipm_service_unregister(&service, ref)) finish(180);
 }
 
+/* 再登録の申請は旧通信路の受信要求と異なる受付・権限で処理する。 */
+static void request_renewal(void) {
+	static ipm_service_renewal_t renewal;
+	const ipm_service_rule_t rule = {
+		.epoch = service.epoch, .previous = first_service, .holder = {1, 1}, .authority = {22, 1},
+		.scope = {21, 1}, .control = {23, 1}, .supervisor = {4, 1}};
+	ipm_service_rule_t other = rule;
+	other.epoch ^= 1;
+	if (ipm_service_bind_renewal(&renewal, &service, &other)) finish(190);
+	other = rule;
+	other.scope = channel.receiver.scope;
+	if (ipm_service_bind_renewal(&renewal, &service, &other)) finish(190);
+	other = rule;
+	other.authority = channel.receive_authority;
+	if (ipm_service_bind_renewal(&renewal, &service, &other) ||
+	    !ipm_service_bind_renewal(&renewal, &service, &rule)) finish(190);
+
+	for (unsigned i = 0; i < 5; ++i) {
+		const size_t size = ipc_input(SystemPort);
+		const ipm_ipc_peer_t peer = incoming_peer(SystemPort);
+		const ipm_ea01_source_t source = {peer.vm, peer.vm};
+		uint8_t reply[IpmEa01ReplyCapacity];
+		const size_t length = ipm_ea01_receive(&renewal.scope, source, mailbox + MailboxPrefix, size,
+						       reply, sizeof(reply));
+		const bool issued = i >= 2;
+		if (!length || renewal.consumed != issued || service.active != issued || service.channel ||
+		    !same_ref(service.ref, issued ? next_service : first_service)) finish(191);
+		memcpy(mailbox, reply, length);
+		if (call(Send, SystemPort, length)) finish(192);
+	}
+	if (renewal.records[3].serial != 4 || renewal.records[3].result.phase != IpmEa01NotIssued ||
+	    !ipm_ea01_disconnect(&renewal.scope)) finish(193);
+}
+
 /* 新しい世代の通信先には独立した受付を用意する。実機の端点は再割り当てしない。 */
 static void register_successor(uint64_t epoch) {
 	static ipm_ipc_t next;
@@ -247,8 +281,8 @@ static void register_successor(uint64_t epoch) {
 	    ipm_service_unregister(&service, next_service) ||
 	    !ipm_service_unregister(&service, first_service) ||
 	    ipm_service_register(&service, epoch, first_service) ||
-	    ipm_service_register(&service, epoch, (ipm_ea01_ref_t){20, 3}) ||
-	    !ipm_service_register(&service, epoch, next_service) || service.channel) finish(160);
+	    ipm_service_register(&service, epoch, (ipm_ea01_ref_t){20, 3})) finish(160);
+	request_renewal();
 
 	to.recipient.generation = 1;
 	if (ipm_service_bind(&service, next_service, &next, &policy, &from, &to, send, receive)) finish(161);

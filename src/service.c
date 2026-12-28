@@ -4,9 +4,13 @@
  */
 
 #include "service.h"
+#include "ea01_gate.h"
+#include "ea01_pending.h"
 #include "ea01_ref.h"
 #include "clock_page.h"
 #include "region.h"
+
+#include <string.h>
 
 bool ipm_service_register(ipm_service_t *service, uint64_t epoch, ipm_ea01_ref_t ref) {
 	if (!service || service->active || service->channel || !epoch || !valid_ref(ref)) return false;
@@ -35,6 +39,87 @@ bool ipm_service_unregister(ipm_service_t *service, ipm_ea01_ref_t ref) {
 		service->channel = NULL;
 	}
 	service->active = false;
+	return true;
+}
+
+/* 登録権限の停止は、既に確定したサービスの寿命や通信権限を変更しない。 */
+static bool close_renewal(void *context, ipm_ea01_ref_t target) {
+	ipm_service_renewal_t *renewal = context;
+	if (!same_ref(target, renewal->rule.authority)) return false;
+	renewal->consumed = true;
+	return true;
+}
+
+static ipm_ea01_control_phase_t renewal_status(void *context, ipm_ea01_ref_t target) {
+	const ipm_service_renewal_t *renewal = context;
+	return renewal->consumed && same_ref(target, renewal->rule.authority)
+		? IpmEa01ControlStopped : IpmEa01ControlBlocked;
+}
+
+/* Requested は解除済みの同じ枠から直後の世代への遷移だけを許す。 */
+static bool requested_renewal(const ipm_service_renewal_t *renewal, const ipm_ea01_submit_t *submit) {
+	static const char operation[] = "::ipm::Service::renew";
+	const ipm_service_t *service = renewal->service;
+	const ipm_service_rule_t *rule = &renewal->rule;
+	const ipm_ea01_scope_config_t *config = &renewal->scope.config;
+	if (renewal->consumed || renewal->control.closed || submit->delegated || submit->version != 1 ||
+	    !same_ref(submit->scope, rule->scope) || !same_ref(submit->principal, rule->holder) ||
+	    !same_ref(config->recipient, rule->holder) || !same_ref(submit->authority, rule->authority) ||
+	    !same_ref(renewal->control.target, rule->authority) || !same_ref(renewal->control.id, rule->control) ||
+	    submit->operation.len != sizeof(operation) - 1 ||
+	    memcmp(submit->operation.data, operation, sizeof(operation) - 1)) return false;
+
+	if (service->epoch != rule->epoch || config->reference_epoch != rule->epoch ||
+	    service->active || service->channel ||
+	    !same_ref(service->ref, renewal->rule.previous) || service->ref.generation == UINT64_MAX) return false;
+
+	ipm_cbor_reader_t reader = {.buf = submit->arguments.data, .len = submit->arguments.len};
+	ipm_ea01_ref_t previous;
+	uint64_t count;
+	return ipm_cbor_read_array(&reader, &count) == IpmCborOk && count == 1 &&
+	       read_ref(&reader, &previous) && ipm_cbor_finish(&reader) == IpmCborOk &&
+	       same_ref(previous, wire_ref(renewal->rule.previous, service->epoch));
+}
+
+static ipm_ea01_result_t issue_renewal(void *context, const ipm_ea01_submit_t *submit) {
+	ipm_service_renewal_t *renewal = context;
+	const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+	if (!ipm_ea01_pending(&renewal->scope, submit) || !requested_renewal(renewal, submit) ||
+	    !ipm_ea01_begin_handoff(&renewal->scope)) return denied;
+
+	const ipm_ea01_ref_t next = {renewal->rule.previous.id, renewal->rule.previous.generation + 1};
+	if (!ipm_service_register(renewal->service, renewal->scope.config.reference_epoch, next)) return denied;
+	renewal->consumed = true;
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
+bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *service,
+			      const ipm_service_rule_t *rule) {
+	if (!renewal || renewal->service || !rule || !rule->epoch || !service || service->epoch != rule->epoch ||
+	    service->active || service->channel || !valid_ref(rule->previous) ||
+	    !same_ref(rule->previous, service->ref) || rule->previous.generation == UINT64_MAX ||
+	    !valid_ref(rule->authority) || !valid_ref(rule->holder) || !valid_ref(rule->scope) ||
+	    !valid_ref(rule->control) || !valid_ref(rule->supervisor) ||
+	    same_ref(rule->authority, rule->previous)) return false;
+
+	for (const ipm_ipc_t *old = service->retired; old; old = old->previous) {
+		if (same_ref(rule->authority, old->send_authority) || same_ref(rule->authority, old->receive_authority) ||
+		    same_ref(rule->scope, old->sender.scope) || same_ref(rule->scope, old->receiver.scope) ||
+		    same_ref(rule->control, old->sender.id) || same_ref(rule->control, old->receiver.id)) return false;
+	}
+
+	renewal->control = (ipm_ea01_control_record_t){
+		.target = rule->authority, .id = rule->control, .stopper = rule->supervisor, .observer = rule->holder};
+	const ipm_ea01_scope_config_t config = {
+		.scope = rule->scope, .owner = rule->holder, .recipient = rule->holder, .reference_epoch = rule->epoch,
+		.records = renewal->records, .count = sizeof(renewal->records) / sizeof(renewal->records[0]),
+		.envelopes = renewal->envelopes, .envelope_capacity = sizeof(renewal->envelopes),
+		.issue = issue_renewal, .context = renewal,
+		.controls = {&renewal->control, 1, close_renewal, renewal_status, renewal}};
+	if (!ipm_ea01_bind(&renewal->scope, &config)) return false;
+	renewal->scope.ordered_stop = true;
+	renewal->rule = *rule;
+	renewal->service = service;
 	return true;
 }
 

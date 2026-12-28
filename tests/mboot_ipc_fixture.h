@@ -221,6 +221,38 @@ static void connect_again(uint64_t epoch) {
 #endif
 
 #ifdef IPM_TEST_IPC_GENERATION
+#if IPM_MBOOT_DOMAIN == 1
+static void renew_service(uint8_t serial, uint8_t sequence, uint8_t authority, uint8_t previous) {
+	static const char name[] = "::ipm::Service::renew";
+	uint8_t body[MailboxLimit] = {0x8a, 0x82, 21, 1, serial, 0, 0x60 + sizeof(name) - 1};
+	size_t pos = 7;
+	memcpy(body + pos, name, sizeof(name) - 1);
+	pos += sizeof(name) - 1;
+	const uint8_t refs[] = {1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 1, 1, 0x81};
+	memcpy(body + pos, refs, sizeof(refs));
+	pos += sizeof(refs);
+	pos += ipc_generation(body + pos, 20, system_generation(previous));
+	const uint64_t received = ipc_exchange(client_frame(IpmEa01Submit, sequence, body, pos));
+
+	const bool ok = serial == 3;
+	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, serial,
+		ok ? IpmEa01Completed : IpmEa01NotIssued, ok ? IpmEa01OutcomeSuccess : IpmEa01OutcomeFailure,
+		ok ? IpmEa01ReasonNone : IpmEa01ReasonDenied, 0xf6};
+	uint8_t expected[MailboxLimit];
+	const size_t length = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
+	if (memcmp(checked_reply(received, sequence, length), expected, length)) finish(158);
+}
+
+static void test_renewal(void) {
+	renew_service(1, 4, IpcAuthority, 1);
+	renew_service(2, 5, 22, 2);
+	renew_service(3, 6, 22, 1);
+	renew_service(3, 7, 22, 1);
+	renew_service(4, 8, 22, 1);
+	report("EA IPC: System renewed service once without borrowing receive authority\n");
+}
+#endif
+
 /* 同じ通番を再提示し、確定結果だけが返ることを両端で確認する。 */
 static void successor_delivery(void) {
 #if IPM_MBOOT_DOMAIN == 3
@@ -238,13 +270,13 @@ static void successor_delivery(void) {
 	else report("EA IPC: successor send confirmed twice\n");
 #elif defined(IPM_TEST_IPC_READ)
 	static const char receive[] = "::ea::core::ipc_receive";
-	size_t frame = ipc_operation(1, 4, receive, sizeof(receive) - 1, 1, 2, 1);
-	ipc_summary(ipc_exchange(frame), 4, 1, 2, true, false, false);
+	size_t frame = ipc_operation(1, 9, receive, sizeof(receive) - 1, 1, 2, 1);
+	ipc_summary(ipc_exchange(frame), 9, 1, 2, true, false, false);
 
-	frame = ipc_operation(2, 5, receive, sizeof(receive) - 1, 1, 2, 2);
+	frame = ipc_operation(2, 10, receive, sizeof(receive) - 1, 1, 2, 2);
 	if (ipc_exchange(frame) != 3 || memcmp(mailbox + MailboxPrefix, "new", 3)) finish(157);
-	frame = ipc_operation(2, 6, receive, sizeof(receive) - 1, 1, 2, 2);
-	ipc_summary(ipc_exchange(frame), 6, 2, 2, false, false, false);
+	frame = ipc_operation(2, 11, receive, sizeof(receive) - 1, 1, 2, 2);
+	ipc_summary(ipc_exchange(frame), 11, 2, 2, false, false, false);
 	report("EA IPC: successor rejected old receive grant and delivered new bytes once\n");
 #endif
 }
@@ -303,6 +335,9 @@ static void test_ipc(void) {
 #endif
 #endif
 #ifdef IPM_TEST_IPC_GENERATION
+#if IPM_MBOOT_DOMAIN == 1
+	test_renewal();
+#endif
 	successor_delivery();
 	/* アプリは再送、System は最後の通番を残してから全件を確認する。 */
 	acknowledge_channel(IPM_MBOOT_DOMAIN == 3 ? UINT64_MAX : UINT64_MAX - 1, 12);
