@@ -1,0 +1,25 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include <effect.idl>
+
+module ipm {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct Principal { uint64 state; };
+
+    @ea::reference("::ipm::Principal")
+    struct PrincipalRef { ea::ObjectRef value; };
+
+    interface Rules {
+        @ea::resource_constraint("::ipm::Principal")
+        @ea::reads("::ipm::Principal")
+        ea::PolicyResult launch();
+
+        @ea::invariant
+        @ea::reads("::ipm::Principal")
+        ea::PolicyResult registered();
+    };
+};

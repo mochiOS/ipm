@@ -207,6 +207,17 @@ target_compile_definitions(ipm_domain PRIVATE IPM_MAPPING_LIMIT=${IPM_MAPPING_LI
 
 set(memory_recovery OFF)
 set(IPM_RECOVERY "" CACHE STRING "Recovery VM notification contract")
+set(IPM_PROCESS_IMAGE "" CACHE FILEPATH "Signed application template")
+if (IPM_PROCESS_IMAGE)
+    if (IPM_MEMORY_ALLOCATE OR IPM_MEMORY_TRANSFER OR IPM_RECOVERY OR NOT IPM_MAPPING_LIMIT EQUAL 1)
+        message(FATAL_ERROR "Process creation requires a dedicated application profile")
+    endif ()
+    file(SHA256 "${IPM_PROCESS_IMAGE}" digest)
+    string(REGEX REPLACE "(..)" "0x\\1," bytes "${digest}")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/process_image.inc" CONTENT "${bytes}\n")
+    target_include_directories(ipm_domain PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(ipm_domain PRIVATE IPM_PROCESS_CREATE)
+endif ()
 set(IPM_MEMORY_ALLOCATE "" CACHE STRING "Signed exclusive allocation contract")
 if (NOT IPM_MEMORY_ALLOCATE STREQUAL "")
     if (NOT IPM_MEMORY_ALLOCATE STREQUAL "system-exclusive-once" OR IPM_RECOVERY OR

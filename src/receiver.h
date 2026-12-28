@@ -589,6 +589,10 @@ static unsigned clear_attempts;
 static bool clear_mapping(void *context, ipm_ea01_ref_t region);
 #endif
 
+#ifdef IPM_PROCESS_CREATE
+#include "process.h"
+#endif
+
 #ifdef IPM_MEMORY_ALLOCATE
 static bool initialize_window(void *context, ipm_resource_ref_t resource) {
 	const ipm_eap1_status_session_t *session = context;
@@ -828,6 +832,10 @@ static ipm_memory_capability_t serve(
 	configure_sample(&config, session->boot_epoch);
 #endif
 	if (!ipm_ea01_bind(&scope, &config)) finish(2);
+#ifdef IPM_PROCESS_CREATE
+	struct process_root process = {0};
+	if (!bind_process(&process, &policy, session->boot_epoch)) finish(47);
+#endif
 
 #ifdef IPM_SYSTEM_QUERY
 	struct system_queries queries = {0};
@@ -898,6 +906,9 @@ static ipm_memory_capability_t serve(
 	const uint64_t client = UINT64_C(1) << BlockClient;
 	const uint64_t adapter = UINT64_C(1) << BlockAdapter;
 	uint64_t connected = client | adapter | (UINT64_C(1) << 11) | (UINT64_C(1) << 12);
+#ifdef IPM_PROCESS_CREATE
+	connected = UINT64_C(1) << ProcessPort;
+#endif
 #ifdef IPM_SYSTEM_QUERY
 	connected |= UINT64_C(1) << SystemQueryPort;
 #ifdef IPM_TEST_TIMED_OPERATION
@@ -960,6 +971,9 @@ static ipm_memory_capability_t serve(
 		if (!(connected & adapter) && phase == BlockIssued) finish(45);
 
 		static const unsigned ports[] = {11, 12,
+#ifdef IPM_PROCESS_CREATE
+			ProcessPort,
+#endif
 #if defined(IPM_RECOVERY) || defined(IPM_LOGICAL_NOTICE)
 			RecoveryPort,
 #endif
@@ -1038,6 +1052,10 @@ static ipm_memory_capability_t serve(
 			if (port == 11) settle_sample(&scope);
 #endif
 			ipm_ea01_scope_t *selected = &scope;
+#ifdef IPM_PROCESS_CREATE
+			if (port != ProcessPort) finish(47);
+			selected = &process.scope;
+#endif
 #ifdef IPM_TEST_DELEGATE
 			/* 振り分け後に送信元と要求全体を各スコープで検査する。 */
 			if (port == 12) selected = &document.app.scope;

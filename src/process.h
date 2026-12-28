@@ -1,0 +1,148 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_PROCESS_H
+#define IPM_PROCESS_H
+
+enum { ProcessPort = 20, ApplicationDomain = 3, ProcessAuthority = 14, ApplicationPrincipal = 13 };
+
+/* 生成権限と子の実行権限は別の寿命を持つ。System には保存状態を渡さない。 */
+struct process_root {
+	ipm_ea01_scope_t scope;
+	ipm_ea01_control_record_t control;
+	ipm_ea01_record_t record;
+	uint8_t envelope[MailboxLimit];
+	uint64_t epoch, entry, stack;
+	ipm_ea01_ref_t holder, authority, code, template;
+	uint64_t rights;
+	bool spent, created, thread_spent;
+	ipm_ea01_ref_t thread_authority, stack_region;
+	uint64_t thread_rights;
+	const ipm_boot_rules_t *rules;
+	ipm_certificates_t state;
+};
+
+static bool close_process_grant(void *context, ipm_ea01_ref_t target) {
+	struct process_root *root = context;
+	if (!same_ref(target, root->authority)) return false;
+	root->rights = 0;
+	root->thread_rights = 0;
+	return true;
+}
+
+static ipm_ea01_control_phase_t observe_process_grant(void *context, ipm_ea01_ref_t target) {
+	const struct process_root *root = context;
+	return !root->rights && same_ref(target, root->authority) ? IpmEa01ControlStopped : IpmEa01ControlBlocked;
+}
+
+static bool process_arguments(const struct process_root *root, ipm_cbor_span_t arguments) {
+	ipm_cbor_reader_t reader = {.buf = arguments.data, .len = arguments.len};
+	ipm_ea01_ref_t parent, domain, code;
+	uint64_t count;
+	return arguments.data && ipm_cbor_read_array(&reader, &count) == IpmCborOk && count == 3 &&
+	       read_ref(&reader, &parent) && same_ref(parent, root->holder) &&
+	       read_ref(&reader, &domain) && same_ref(domain, root->template) &&
+	       read_ref(&reader, &code) && same_ref(code, root->code) &&
+	       ipm_cbor_finish(&reader) == IpmCborOk;
+}
+
+static ipm_ea01_result_t create_process(void *context, const ipm_ea01_submit_t *submit) {
+	static const char operation[] = "::ea::core::process_create";
+	struct process_root *root = context;
+	const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+	if (root->spent || root->control.closed || submit->delegated || !submit->serial ||
+	    root->rights != (IpmMemoryCreate | IpmMemoryExecute) || !same_ref(submit->authority, root->authority) ||
+	    !same_ref(submit->principal, root->holder) || submit->version != 1 ||
+	    submit->operation.len != sizeof(operation) - 1 || !submit->operation.data ||
+	    memcmp(submit->operation.data, operation, sizeof(operation) - 1) ||
+	    !process_arguments(root, submit->arguments) || root->state.count >= IpmInvariantCapacity)
+		return denied;
+
+	ipm_fact_t facts[IpmInvariantCapacity];
+	memcpy(facts, root->state.facts, root->state.count * sizeof(*facts));
+	facts[root->state.count] = (ipm_fact_t){
+		.ref = {ApplicationPrincipal, 1}, .kind = IpmPrincipal, .state = IpmActive};
+	ipm_certificates_t next = {0};
+	const ipm_observation_t view = {.request = submit};
+	if (!ipm_certify(&next, facts, root->state.count + 1, root->state.rule) ||
+	    ipm_boot_check_request(root->rules, &root->state, &next, &view) != IpmPolicyPass)
+		return denied;
+
+	root->spent = true;
+	if (call3(CreateProcess, root->epoch, root->template.id, root->template.generation) != 0)
+		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+	root->state = next;
+	root->created = true;
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
+/* 初回のスレッドだけを許可する。保存レジスタの値は受け取らない。 */
+static ipm_ea01_result_t submit_process(void *context, const ipm_ea01_submit_t *submit) {
+	static const char operation[] = "::ea::core::thread_create";
+	struct process_root *root = context;
+	if (!same_ref(submit->authority, root->thread_authority)) return create_process(context, submit);
+
+	const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+	if (!root->created || root->thread_spent || root->control.closed || submit->delegated ||
+	    root->thread_rights != (IpmMemoryCreate | IpmMemoryExecute) ||
+	    !same_ref(submit->principal, root->holder) || submit->version != 1 ||
+	    !submit->operation.data || submit->operation.len != sizeof(operation) - 1 ||
+	    memcmp(submit->operation.data, operation, sizeof(operation) - 1)) return denied;
+
+	ipm_cbor_reader_t reader = {.buf = submit->arguments.data, .len = submit->arguments.len};
+	ipm_ea01_ref_t principal, stack;
+	uint64_t count, entry;
+	if (!submit->arguments.data || ipm_cbor_read_array(&reader, &count) != IpmCborOk || count != 3 ||
+	    !read_ref(&reader, &principal) || principal.id != ApplicationPrincipal || principal.generation != 1 ||
+	    ipm_cbor_read_uint(&reader, &entry) != IpmCborOk || entry != root->entry ||
+	    !read_ref(&reader, &stack) || !same_ref(stack, root->stack_region) ||
+	    ipm_cbor_finish(&reader) != IpmCborOk) return denied;
+
+	const ipm_observation_t view = {.request = submit};
+	if (ipm_boot_check_request(root->rules, &root->state, &root->state, &view) != IpmPolicyPass)
+		return denied;
+	root->thread_spent = true;
+	if (call3(StartThread, root->epoch, root->template.id, root->template.generation) != 0)
+		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
+static bool bind_process(struct process_root *root, const ipm_memory_policy_t *policy, uint64_t epoch) {
+	static const uint8_t digest[32] = {
+#include "process_image.inc"
+	};
+	if (!epoch || !policy->rules || !policy->rules->resource_count ||
+	    call3(DescribeProcess, epoch, ApplicationDomain, 1) != 64 ||
+	    ipm_read_le64(page) != epoch || ipm_read_le64(page + 8) != ApplicationDomain ||
+	    memcmp(page + 32, digest, sizeof(digest))) return false;
+
+	root->epoch = epoch;
+	root->entry = ipm_read_le64(page + 16);
+	root->stack = ipm_read_le64(page + 24);
+	/* 40 MiB の VM から共有枠32 MiB、機器枠256 KiB、初期余白16バイトを除く。 */
+	if (root->entry != 0x10000 || root->stack != 0x7bfff0) return false;
+
+	root->holder = (ipm_ea01_ref_t){1, 1};
+	root->authority = (ipm_ea01_ref_t){ProcessAuthority, 1};
+	root->template = (ipm_ea01_ref_t){ApplicationDomain, 1};
+	root->code = (ipm_ea01_ref_t){15, 1};
+	root->rights = IpmMemoryCreate | IpmMemoryExecute;
+	root->thread_authority = (ipm_ea01_ref_t){17, 1};
+	root->stack_region = (ipm_ea01_ref_t){18, 1};
+	root->thread_rights = IpmMemoryCreate | IpmMemoryExecute;
+	root->rules = policy->rules;
+	root->state = policy->registry;
+	root->control = (ipm_ea01_control_record_t){
+		.target = root->authority, .id = {16, 1}, .stopper = {4, 1}, .observer = root->holder};
+	const ipm_ea01_scope_config_t config = {
+		.scope = {ProcessPort, 1}, .owner = root->holder, .recipient = root->holder,
+		.reference_epoch = epoch, .records = &root->record, .count = 1,
+		.envelopes = root->envelope, .envelope_capacity = sizeof(root->envelope),
+		.issue = submit_process, .context = root,
+		.controls = {&root->control, 1, close_process_grant, observe_process_grant, root}};
+	return ipm_ea01_bind(&root->scope, &config);
+}
+
+#endif
