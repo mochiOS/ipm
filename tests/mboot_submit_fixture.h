@@ -406,7 +406,7 @@ static const uint8_t *checked_reply(uint64_t received, uint64_t sequence, size_t
 	return frame + IpmFrameHeaderSize;
 }
 
-static const uint8_t *exchange_message(size_t length, uint64_t sequence, size_t expected_size) {
+static uint64_t receive_message(size_t length) {
 #if IPM_MBOOT_DOMAIN == 3
 	const unsigned port = 12;
 #elif defined(IPM_TEST_SIGNED_QUERY)
@@ -425,7 +425,11 @@ static const uint8_t *exchange_message(size_t length, uint64_t sequence, size_t 
 	uint64_t received;
 	while ((received = call(Receive, port, 0)) == 0) call(Yield, 0, 0);
 #endif
-	return checked_reply(received, sequence, expected_size);
+	return received;
+}
+
+static const uint8_t *exchange_message(size_t length, uint64_t sequence, size_t expected_size) {
+	return checked_reply(receive_message(length), sequence, expected_size);
 }
 
 #if defined(IPM_TEST_RECORD_CHANNEL) || defined(IPM_TEST_REPLAY_CHANNEL)
@@ -1223,6 +1227,26 @@ static void test_submit(void) {
 #endif
 }
 #else
+#if IPM_MBOOT_DOMAIN == 1 && (defined(IPM_TEST_TRANSFER) || defined(IPM_TEST_RECOVERABLE_WINDOW) || \
+			     IPM_TEST_MAPPING_LIMIT > 1 || defined(IPM_TEST_RECOVERY) || defined(IPM_TEST_BATCH_CUTOFF))
+static inline size_t mapping_reply(uint8_t *encoded, const uint8_t expected[12], uint64_t id, uint64_t epoch) {
+	size_t end = system_body(IpmEa01Reply, expected, 12, encoded);
+	if (expected[8] != 2 || expected[9] != 1) return end;
+
+	encoded[end - 1] = 0x82;
+	end += ipm_write_cbor_uint(encoded + end, id);
+	return end + ipm_write_cbor_uint(encoded + end, system_generation(epoch));
+}
+
+static inline void request_mapping(uint64_t sequence, const uint8_t *submit, size_t size,
+				   const uint8_t expected[12], uint64_t id, uint64_t epoch) {
+	uint8_t encoded[MailboxLimit];
+	const size_t length = mapping_reply(encoded, expected, id, epoch);
+	const size_t bytes = client_frame(IpmEa01Submit, sequence, submit, size);
+	if (memcmp(exchange_message(bytes, sequence, length), encoded, length)) finish(156);
+}
+#endif
+
 #if defined(IPM_TEST_SECOND_USE) && defined(IPM_TEST_RECOVERY) && IPM_MBOOT_DOMAIN == 1
 /* 復旧 VM とは非同期。旧計画との競合が確定した場合だけ ACK 後に新しい番号で申請する。 */
 static uint64_t request_after_stop(uint8_t *submit, size_t size, uint8_t expected[12]) {
@@ -1231,14 +1255,15 @@ static uint64_t request_after_stop(uint8_t *submit, size_t size, uint8_t expecte
 	for (uint8_t serial = 8; serial < 24; serial++) {
 		submit[4] = expected[7] = serial;
 		uint8_t encoded[MailboxLimit];
-		const size_t length = system_body(IpmEa01Reply, expected, 12, encoded);
+		const size_t length = mapping_reply(encoded, expected, 21, 2);
 		const size_t bytes = client_frame(IpmEa01Submit, sequence, submit, size);
-		const uint8_t *reply = exchange_message(bytes, sequence++, length);
-		if (!memcmp(reply, encoded, length)) return sequence;
+		const uint64_t received = receive_message(bytes);
+		if (received == IpmFrameHeaderSize + length &&
+		    !memcmp(checked_reply(received, sequence, length), encoded, length)) return sequence + 1;
 
 		const uint8_t conflict[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, serial, 0, 2, 3, 0xf6};
-		if (system_body(IpmEa01Reply, conflict, sizeof(conflict), encoded) != length ||
-		    memcmp(reply, encoded, length)) finish(67);
+		const size_t denied = system_body(IpmEa01Reply, conflict, sizeof(conflict), encoded);
+		if (memcmp(checked_reply(received, sequence++, denied), encoded, denied)) finish(67);
 		if (!matches_window(PrivateWitness, PrivateWitness)) finish(68);
 
 		const uint8_t ack[] = {0x82, 0x82, 11, 1, serial};
@@ -1575,7 +1600,7 @@ static void test_submit(void) {
 	const uint8_t original_second[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 2, 2, 6, 0xf6};
 #endif
 	const uint8_t ack[] = {0x82, 0x82, 11, 1, 8};
-	request(IpmEa01Submit, 1, submit, sizeof(submit), first, sizeof(first));
+	request_mapping(1, submit, sizeof(submit), first, 21, 1);
 	if (window[0][0] || window[1][0] != PrivateWitness + 1) finish(61);
 
 	/* 二件目で遮断し、どちらを再送しても最初の割り当てを復活させない。 */
@@ -1634,9 +1659,12 @@ static void test_submit(void) {
 	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 10, 2, 1, 0, 0xf6};
 	const uint8_t revoke[] = {0x81, 0x82, 10, 1};
 	const uint8_t closed[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
-	request(IpmEa01Submit, 7, second, sizeof(second), done, sizeof(done));
+	request_mapping(7, second, sizeof(second), done, 21, 2);
 	if (window[0][0] != PrivateWitness || window[1][0] || window[2][0] != PrivateWitness + 2) finish(64);
 	uint64_t next = 8;
+	const uint8_t retry_status[] = {0x83, 0x82, 11, 1, 10, 0xf4};
+	request(IpmEa01Submit, next++, second, sizeof(second), done, sizeof(done));
+	request_summary(next++, retry_status, done);
 #ifdef IPM_TEST_RECOVERY_UNMAP
 	next = release_successor(next, 10, 1);
 #endif
@@ -1659,7 +1687,7 @@ static void test_submit(void) {
 	const uint8_t conflict[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 0, 2, 3, 0xf6};
 	const uint8_t ack[] = {0x82, 0x82, 11, 1, 8};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
-	request(IpmEa01Submit, 1, submit, sizeof(submit), done, sizeof(done));
+	request_mapping(1, submit, sizeof(submit), done, 21, 1);
 	if (window[0][0] || window[1][0] != PrivateWitness + 1) finish(61);
 
 	submit[4] = 8;
@@ -1725,6 +1753,7 @@ static void test_submit(void) {
 			done[10] = IPM_EXPECT_POLICY_REASON;
 		}
 #endif
+		request_mapping(5 + i, more, sizeof(more), done, 22 + i, 1);
 		request(IpmEa01Submit, 5 + i, more, sizeof(more), done, sizeof(done));
 		if (window[0][0] || window[2][0] || window[1][0] != (i && ExpectedMappings == 3 ? 0 : PrivateWitness + 1)) finish(62);
 	}
@@ -1851,6 +1880,9 @@ static void test_submit(void) {
 	const uint8_t revoke[] = {0x81, 0x82, 10, 1};
 	const uint8_t closed[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
 	uint64_t next = request_after_stop(submit, sizeof(submit), done);
+	const uint8_t retry_status[] = {0x83, 0x82, 11, 1, submit[4], 0xf4};
+	request(IpmEa01Submit, next++, submit, sizeof(submit), done, sizeof(done));
+	request_summary(next++, retry_status, done);
 	for (size_t i = 0; i < WordsPerPage; i++) {
 		if (window[FirstPage][i] != 0) finish(8);
 	}
@@ -1921,16 +1953,12 @@ static void test_submit(void) {
 	submit[generation] = 1;
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(7);
 
-#ifdef IPM_TEST_TRANSFER
+#if defined(IPM_TEST_TRANSFER) || defined(IPM_TEST_RECOVERABLE_WINDOW)
 	/* 初回だけ解除対象を受け取る。同一要求の再送と状態照会では再開示しない。 */
-	uint8_t initial[MailboxLimit];
-	size_t end = system_body(IpmEa01Reply, done, sizeof(done), initial) - 1;
-	initial[end++] = 0x82;
-	initial[end++] = 21;
-	end += ipm_write_cbor_uint(initial + end, system_generation(1));
-	const size_t bytes = client_frame(IpmEa01Submit, 1, submit, sizeof(submit));
-	if (memcmp(exchange_message(bytes, 1, end), initial, end)) finish(156);
+	request_mapping(1, submit, sizeof(submit), done, 21, 1);
+#ifdef IPM_TEST_TRANSFER
 	report("EA transfer: mapping reference verified before release\n");
+#endif
 #else
 	ChannelRequest(mapping, IpmEa01Submit, 1, submit, done);
 #endif

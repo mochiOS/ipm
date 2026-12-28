@@ -387,7 +387,8 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy,
 		/* 停止を確認した旧表を再利用せず、再発行する一件だけに新しい参照を与える。 */
 		*release = (ipm_mapping_release_t){
 			.mapping = wire_ref((ipm_ea01_ref_t){21, successor.epoch}, release->mapping.generation),
-			.scope = release->scope, .control = release->control, .observe = release->observe};
+			.receiver = release->receiver, .scope = release->scope,
+			.control = release->control, .observe = release->observe};
 		policy->release = release;
 		static const char pending[] = "EA recovery: new plan required; mapping remains blocked\n";
 		call(Console, (uintptr_t)pending, sizeof(pending) - 1);
@@ -592,7 +593,9 @@ static unsigned clear_attempts;
 #endif
 #ifdef IPM_MEMORY_TRANSFER
 static bool clear_mapping(void *context, ipm_ea01_ref_t region);
+#endif
 
+#if defined(IPM_MEMORY_TRANSFER) || IPM_MAPPING_LIMIT > 1 || defined(IPM_RECOVERY)
 /* 解除用の記録は応答回収後も保持する。参照を返すのは公開が確定した初回だけ。 */
 static ipm_ea01_ref_t created_mapping(void *context, const ipm_ea01_submit_t *submit,
 				     ipm_ea01_source_t source) {
@@ -600,19 +603,35 @@ static ipm_ea01_ref_t created_mapping(void *context, const ipm_ea01_submit_t *su
 	const ipm_mapping_release_t *release = policy->release;
 	const ipm_ea01_ref_t hidden = {0};
 	if (!release || !release->receiver || !release->control || release->control->closed ||
-	    release->phase != IpmMappingLive || release->released || policy->batch ||
+	    release->phase != IpmMappingLive || release->released || !ipm_memory_is_map(submit) ||
 	    policy->gate_closed || policy->quarantined || !policy->plan_size || !ipm_current_backings(policy))
 		return hidden;
 
 	ipm_ea01_scope_t *scope = release->receiver;
-	if (!same_ref(source.principal, release->single.principal) ||
+	ipm_ea01_ref_t ref = local_ref(release->mapping, scope->config.reference_epoch);
+	if (!policy->permit || ref.generation != policy->permit->epoch || !ref.id) return hidden;
+
+	/* ページの位置とは独立に、公開順で解除対象を識別する。 */
+	const ipm_memory_mapping_t *issued = &release->single;
+	const ipm_memory_batch_t *batch = policy->batch;
+	if (batch) {
+		if (batch->closed || !batch->count || batch->count > batch->limit ||
+		    batch->limit > IpmMemoryMaxMappings) return hidden;
+		const size_t index = batch->count - 1;
+		const ipm_memory_row_t *row = &batch->rows[index];
+		if (ref.id > UINT64_MAX - index || !row->length || row->length != submit->arguments.len ||
+		    memcmp(row->arguments, submit->arguments.data, row->length)) return hidden;
+		issued = &row->mapping;
+		ref.id += index;
+	}
+
+	if (!same_ref(source.principal, issued->principal) ||
 	    !same_ref(source.reply_endpoint, scope->config.recipient) ||
-	    !same_ref(submit->scope, release->scope) || !same_ref(submit->principal, source.principal) ||
-	    release->mapping.generation != scope->config.reference_epoch) return hidden;
+	    !same_ref(submit->scope, release->scope) || !same_ref(submit->principal, source.principal)) return hidden;
 
 	ipm_ea01_end_handoff(scope);
 	if (!ipm_ea01_begin_handoff(scope)) return hidden;
-	return local_ref(release->mapping, scope->config.reference_epoch);
+	return ref;
 }
 #endif
 
@@ -888,7 +907,7 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_MEMORY_ALLOCATE
 	scope.ordered_stop = true;
 	scope.created = created_region;
-#elif defined(IPM_MEMORY_TRANSFER)
+#elif defined(IPM_MEMORY_TRANSFER) || IPM_MAPPING_LIMIT > 1 || defined(IPM_RECOVERY)
 	release.receiver = &scope;
 	scope.ordered_stop = true;
 	scope.created = created_mapping;

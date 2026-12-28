@@ -788,6 +788,12 @@ static ipm_ea01_result_t allocate_region(ipm_memory_policy_t *policy, const ipm_
 	return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
 }
 
+bool ipm_memory_is_map(const ipm_ea01_submit_t *submit) {
+	static const char name[] = "::ea::core::memory_map";
+	return submit && submit->version == 1 && submit->operation.data &&
+	       submit->operation.len == sizeof(name) - 1 && !memcmp(submit->operation.data, name, sizeof(name) - 1);
+}
+
 bool ipm_memory_is_unmap(const ipm_ea01_submit_t *submit) {
 	static const char name[] = "::ea::core::memory_unmap";
 	return submit && submit->version == 1 && submit->operation.data &&
@@ -795,7 +801,6 @@ bool ipm_memory_is_unmap(const ipm_ea01_submit_t *submit) {
 }
 
 ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submit) {
-	static const char name[] = "::ea::core::memory_map";
 	ipm_memory_policy_t *policy = context;
 	if (policy == NULL || policy->objects == NULL ||
 	    policy->close == NULL || submit == NULL || submit->operation.data == NULL)
@@ -825,8 +830,7 @@ ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submi
 			return refuse(IpmEa01ReasonDenied);
 	}
 	if (!policy->publish) return refuse(IpmEa01ReasonInvalid);
-	if (submit->version != 1 || submit->operation.len != sizeof(name) - 1 ||
-	    memcmp(submit->operation.data, name, sizeof(name) - 1) != 0)
+	if (!ipm_memory_is_map(submit))
 		return refuse(IpmEa01ReasonUnsupported);
 
 	ipm_memory_mapping_t mapping = {.principal = submit->principal};
