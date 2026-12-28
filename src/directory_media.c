@@ -117,5 +117,9 @@ size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t s
 	uint8_t request[IpmDirectoryFrame];
 	memcpy(request, frame, size);
 	const ipm_ea01_source_t source = {port->slot.owner, port->slot.recipient};
+	ipm_ea01_ref_t scope;
+	if (!request_reference(request, size, &header, &scope)) return 0;
+	if (scope.id == 13 && scope.generation == volume->policy.boot_epoch)
+		return ipm_directory_bind_extent(port, source, request, size, frame);
 	return ipm_directory_receive(&port->catalog, source, request, size, frame, IpmEa01ReplyCapacity);
 }

@@ -71,7 +71,7 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 	/* 専用領域は通常の入出力から切り離す。従来の規則には既存の予約が必要。 */
 	if (data_rule.reserved_tail) {
 		if (policy.files || !count) finish(142);
-		policy.sectors -= IpmDirectorySectors;
+		policy.sectors -= data_rule.bind.id ? 2 * IpmDirectorySectors : IpmDirectorySectors;
 		policy.directory_rule = &data_rule;
 	} else if (data_rule.parent.id && !ipm_directory_reserved(policy.files, &data_rule, boot_epoch)) {
 		finish(142);

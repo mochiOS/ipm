@@ -78,7 +78,8 @@ bool ipm_data_decode_metadata(ipm_data_metadata_t *ranges, size_t count, const u
  * 先に範囲表の整列と非重複を検査し、追加の保護対象はそのまま認める。 */
 static bool valid_directory_layout(const ipm_data_policy_t *policy) {
 	for (size_t i = 0; i < DirectoryFields; ++i) {
-		const ipm_data_metadata_t *field = &directory_layout[i];
+		const ipm_data_metadata_t *field = i == 0 && policy->directory_rule->bind.id ?
+			&extent_blocks : &directory_layout[i];
 		const size_t index = first_metadata(policy, field->offset);
 		if (index == policy->metadata_count) return false;
 
@@ -165,7 +166,8 @@ bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 		return false;
 
 	if (policy->directory_rule && (!policy->directory_rule->reserved_tail || policy->first || policy->files || !policy->metadata_count ||
-	    policy->sectors != IpmDataSectors - IpmDirectorySectors || policy->rights != allowed ||
+	    policy->sectors != IpmDataSectors - (policy->directory_rule->bind.id ? 2 : 1) * IpmDirectorySectors ||
+	    policy->rights != allowed ||
 	    lease->contract.expires != UINT64_MAX))
 		return false;
 
@@ -229,6 +231,10 @@ static void mark_word(ipm_data_volume_t *volume, size_t word, uint64_t mask) {
 enum origin { Direct, SystemFrame, ProtectedFile, Metadata, Directory };
 
 static bool permitted_origin(const ipm_data_policy_t *policy, ipm_data_request_t request, enum origin origin) {
+	if (origin == ProtectedFile && policy->directory_rule && policy->directory_rule->bind.id) {
+		return policy->files && request.lba == policy->sectors && request.sectors == IpmDirectorySectors &&
+		       (request.operation == IpmDataRead || request.operation == IpmDataWrite);
+	}
 	if (origin != Directory) return permitted(policy, request);
 	return policy->directory_rule && request.lba == IpmDataSectors - IpmDirectorySectors &&
 	       request.sectors == IpmDirectorySectors &&
@@ -603,6 +609,52 @@ bool ipm_data_transfer_file(ipm_storage_t *file) {
 	if (!accepted) ipm_data_stop(volume);
 	leave(volume);
 	return accepted;
+}
+
+/* 名前の確定後、署名で指定された一件だけを通常入出力の外側に予約する。 */
+bool ipm_data_attach_extent(ipm_data_volume_t *volume, ipm_storage_registry_t *files) {
+	if (!files || files->count != 1 || !files->entries) return false;
+	const ipm_storage_t *file = files->entries->storage;
+	if (!file || file->registry != files || !enter(volume)) return false;
+	ipm_data_policy_t policy = volume->policy;
+	const ipm_directory_rule_t *rule = policy.directory_rule;
+	const bool idle = !policy.files && !volume->metadata_pending && !volume->pending.serial;
+	policy.files = files;
+	policy.space = file->backing.space;
+	const bool ok = idle && rule && rule->bind.id && !file->version &&
+		file->file.id == rule->file.id && file->file.generation == rule->file.generation &&
+		file->backing.base == policy.sectors && file->backing.blocks == IpmDirectorySectors &&
+		!file->first_block && file->blocks == IpmDirectorySectors && valid_files(&policy) &&
+		ipm_directory_matches_rule(file->directory, rule, policy.boot_epoch);
+	if (ok) {
+		volume->policy.files = policy.files;
+		volume->policy.space = policy.space;
+		policy.files->volume = volume;
+		reserve_file(volume, policy.files->entries);
+	}
+	leave(volume);
+	return ok;
+}
+
+/* 同期の通知だけで公開せず、全セクターを読み戻してから共有ページを消去する。 */
+bool ipm_data_confirm_extent(ipm_storage_t *file) {
+	if (!file || !file->registry || file->phase != IpmStorageRecorded || file->version ||
+	    file->initialized_blocks != IpmDirectorySectors) return false;
+	ipm_data_volume_t *volume = file->registry->volume;
+	if (!enter(volume)) return false;
+	const ipm_data_request_t read = {
+		volume->issued + 1, volume->policy.sectors, IpmDirectorySectors, IpmDataRead,
+	};
+	static const uint8_t zeros[IpmStorageLimit];
+	const bool read_ok = volume->policy.directory_rule && volume->policy.directory_rule->bind.id &&
+		volume->policy.files == file->registry && ipm_storage_registered(file) &&
+		read_page(volume, read, ProtectedFile);
+	const bool ok = read_ok && !memcmp(volume->policy.page, zeros, sizeof(zeros));
+	memset(volume->policy.page, 0, IpmStorageLimit);
+	if (!ok) ipm_data_stop(volume);
+	leave(volume);
+	if (read_ok && !ok) ipm_data_reject_read(volume);
+	return ok;
 }
 
 /* 同じ受付枠で旧版、書き込み、同期、読み戻しの四件を順に検査する。 */
