@@ -4,6 +4,7 @@
  */
 
 #include "memory_claim.h"
+#include "frame_access.h"
 #include "boot_policy.h"
 #include "ea01_ref.h"
 
@@ -66,12 +67,34 @@ static bool can_destroy(const ipm_memory_policy_t *policy) {
 	       same_ref(control->target, policy->fallback);
 }
 
+/* 起動時の原本は書き換えない。移転を確定した実枠に限り、次の世代を照合する。 */
+static const ipm_memory_object_t *region_contract(const ipm_memory_policy_t *policy,
+						  const ipm_memory_object_t *base) {
+	const ipm_frame_slot_t *frame = policy->allocation;
+	if (!frame || frame->ticket.domain.id != base->ref.id) return base;
+	const ipm_ownership_t *move = policy->ownership;
+	if (!move || !move->successor.ref.id)
+		return same_ref(frame->ticket.domain, base->ref) ? base : NULL;
+
+	const ipm_memory_object_t *next = &move->successor;
+	if (!policy->gate_closed || frame->owner != policy || frame->mode != IpmFixedRegion ||
+	    !same_ref(frame->ticket.domain, next->ref) || frame->ticket.epoch != next->version ||
+	    !same_ref(frame->reader, move->recipient) || !same_ref(next->value.region.reader, move->recipient) ||
+	    base->ref.generation == UINT64_MAX || next->ref.generation != base->ref.generation + 1 ||
+	    next->type != IpmMemoryRegion || !next->value.region.initialized ||
+	    !same_range(next->value.region.claim, base->value.region.claim)) return NULL;
+
+	return next;
+}
+
 static bool registered_object(const ipm_memory_policy_t *policy, size_t index, uint8_t *lifecycle) {
 	const size_t slot = registered_index(policy, index);
 	if (slot == policy->count) return false;
 
 	const ipm_memory_object_t *object = &policy->objects[index];
 	const ipm_memory_object_t *base = &policy->registered[slot];
+	if (base->type == IpmMemoryRegion) base = region_contract(policy, base);
+	if (!base) return false;
 	const unsigned previous = policy->lifecycle_count ? policy->lifecycle[slot] : base->state;
 	if (object->state < base->state || object->state < previous || object->state > previous + 1 ||
 	    !matches_contract(object, base)) return false;

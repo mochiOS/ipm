@@ -1231,6 +1231,12 @@ static ipm_memory_capability_t serve(
 	const ipm_memory_object_t *next = &ownership.successor;
 	if (!policy.gate_closed || !control.closed || control.phase != IpmEa01ControlStopped ||
 	    objects[5].value.capability.remaining) finish(131);
+	for (size_t i = 4; i <= 5; i++) {
+		if (objects[i].state != IpmRetiring || objects[i].value.capability.mask ||
+		    !same_ref(objects[i].value.capability.target, registered[1].ref)) finish(137);
+	}
+	static const char retired[] = "EA transfer: old grants retired without retargeting\n";
+	call(Console, (uintptr_t)retired, sizeof(retired) - 1);
 #ifdef IPM_TEST_TRANSFER_DIRTY
 	if (!policy.quarantined || next->ref.id || ipm_frame_zeroed(policy.allocation) ||
 	    !same_ref(policy.allocation->ticket.domain, registered[1].ref)) finish(136);
@@ -1240,7 +1246,21 @@ static ipm_memory_capability_t serve(
 	    !same_ref(next->value.region.reader, registered[3].ref) || !next->value.region.initialized ||
 	    !same_ref(policy.allocation->ticket.domain, next->ref) || !ipm_frame_zeroed(policy.allocation))
 		finish(131);
+	/* 停止処理で証票を破棄した後も、通常の台帳から新世代だけを引ける。 */
+	if (!ipm_memory_certify(&policy)) finish(138);
+	ipm_observation_t view = {.candidate = &policy.registry, .remaining = 4096};
+	const ipm_fact_t *current = ipm_observe(&view, next->ref);
+	if (!current || current->kind != IpmMemoryRegion || current->state != IpmActive ||
+	    !same_ref(current->links[0], ownership.recipient) ||
+	    ipm_observe(&view, registered[1].ref) || view.fault) finish(139);
+#ifdef IPM_TEST_TRANSFER_RELOAD
+	objects[1] = registered[1];
+	if (ipm_memory_certify(&policy) || !policy.quarantined || policy.registry.rule ||
+	    !same_ref(policy.allocation->ticket.domain, next->ref)) finish(140);
+	static const char moved[] = "EA transfer: old generation reload quarantined\n";
+#else
 	static const char moved[] = "EA transfer: generation 2 owned by IPM; full window zeroed\n";
+#endif
 #endif
 	call(Console, (uintptr_t)moved, sizeof(moved) - 1);
 #endif

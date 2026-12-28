@@ -78,7 +78,7 @@ typedef struct ipm_ownership {
 	ipm_memory_object_t successor;
 } ipm_ownership_t;
 
-bool ipm_frame_transfer(ipm_memory_policy_t *policy, const ipm_memory_object_t *region);
+bool ipm_frame_transfer(ipm_memory_policy_t *policy, ipm_memory_object_t *region);
 
 bool ipm_frame_reserve(ipm_frame_table_t *table, const ipm_memory_policy_t *policy,
 		       const ipm_frame_plan_t *plans, size_t count, ipm_frame_ticket_t *tickets);

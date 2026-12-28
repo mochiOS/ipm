@@ -175,7 +175,7 @@ static ipm_frame_slot_t *lookup(ipm_frame_table_t *table, ipm_frame_ticket_t tic
 }
 
 /* 旧枠を解放せず、停止と全範囲の初期化を確認してから所有者を切り替える。 */
-bool ipm_frame_transfer(ipm_memory_policy_t *policy, const ipm_memory_object_t *region) {
+bool ipm_frame_transfer(ipm_memory_policy_t *policy, ipm_memory_object_t *region) {
 	if (!policy || !region || !policy->ownership || !policy->release ||
 	    policy->release->phase != IpmMappingStopped || !policy->gate_closed || policy->quarantined ||
 	    !policy->allocation || !same_ref(policy->release->single.region, region->ref)) return false;
@@ -201,6 +201,7 @@ bool ipm_frame_transfer(ipm_memory_policy_t *policy, const ipm_memory_object_t *
 		slot->ticket = (ipm_frame_ticket_t){++table->sequence, successor.ref, successor.version};
 		slot->reader = next->recipient;
 		next->successor = successor;
+		*region = successor;
 	}
 	unlock(table);
 	return ready;

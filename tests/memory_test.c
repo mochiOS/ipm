@@ -1347,6 +1347,18 @@ static void transfer_requires_full_authority_after_stop(void) {
 		Assert(ownership.successor.ref.generation == (mode == 2 ? 2 : 0));
 		Assert(test.objects[4].value.capability.remaining == (mode == 2 ? 0 : 1));
 		Assert(ipm_memory_issue(&test.policy, &move).phase == IpmEa01NotIssued);
+		if (mode != 2) continue;
+
+		/* 未使用の兄弟権限も旧世代を指したまま退役する。 */
+		for (size_t i = 4; i < 7; i++) {
+			Assert(test.objects[i].state == IpmRetiring && !test.objects[i].value.capability.mask);
+			Assert(test.objects[i].value.capability.target.generation == 1);
+		}
+		Assert(test.objects[1].ref.generation == 2 && test.objects[1].value.region.reader.id == 4);
+		ipm_invalidate(&test.policy.registry);
+		Assert(ipm_memory_certify(&test.policy));
+		test.objects[6] = original[6];
+		Assert(!ipm_memory_certify(&test.policy) && test.policy.quarantined);
 	}
 }
 

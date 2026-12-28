@@ -282,6 +282,28 @@ static ipm_ea01_reason_t policy_reason(ipm_policy_result_t result) {
 	}
 }
 
+/* 新所有者への付け替えを権限には適用しない。旧世代を指す権限はすべて退役する。 */
+static bool transfer_candidate(ipm_certificates_t *candidate, ipm_ea01_ref_t source,
+			       ipm_ea01_ref_t recipient) {
+	bool found = false;
+	for (size_t i = 0; i < candidate->count; i++) {
+		ipm_fact_t *fact = &candidate->facts[i];
+		if (fact->kind == IpmMemoryRegion && same_ref(fact->ref, source)) {
+			fact->ref.generation++;
+			fact->links[0] = recipient;
+			found = true;
+		}
+		if (fact->kind == IpmCapability && same_ref(fact->links[1], source) && fact->state == IpmActive)
+			fact->state = IpmRetiring;
+	}
+
+	/* 旧世代を参照した証票は流用しない。 */
+	ipm_certificates_t verified = {0};
+	if (!found || !ipm_certify(&verified, candidate->facts, candidate->count, candidate->rule)) return false;
+	*candidate = verified;
+	return true;
+}
+
 static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 					 const ipm_ea01_submit_t *submit, const ipm_memory_mapping_t *mapping,
 					 ipm_memory_object_t *const *charges, uint64_t operation, bool resume) {
@@ -289,6 +311,11 @@ static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 	for (size_t i = 0; i < mapping->count; i++) {
 		if (!project_charge(&candidate, charges[i])) return IpmEa01ReasonEvaluationError;
 	}
+
+	if (operation == IpmMemoryTransfer && policy->ownership &&
+	    !transfer_candidate(&candidate, mapping->region, policy->ownership->recipient))
+		return IpmEa01ReasonDenied;
+	if (!policy->rules) return IpmEa01ReasonNone;
 
 	const ipm_observation_t context = {
 		.request = submit, .mapping = mapping, .resources = policy,
@@ -633,6 +660,16 @@ static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submi
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
+static void retire_region_grants(ipm_memory_policy_t *policy, ipm_ea01_ref_t source) {
+	for (size_t i = 0; i < policy->count; i++) {
+		ipm_memory_object_t *grant = &policy->objects[i];
+		if (grant->type != IpmCapability || !same_ref(grant->value.capability.target, source)) continue;
+		if (grant->state == IpmActive) grant->state = IpmRetiring;
+		grant->value.capability.mask = 0;
+		if (grant->version != UINT64_MAX) grant->version++;
+	}
+}
+
 /* 旧所有者が解除した専有領域を、起動時に指定された主体へ一度だけ渡す。 */
 static ipm_ea01_result_t transfer_region(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit) {
 	ipm_ownership_t *next = policy->ownership;
@@ -655,7 +692,7 @@ static ipm_ea01_result_t transfer_region(ipm_memory_policy_t *policy, const ipm_
 	    !ipm_memory_certify(policy) || !active(policy, recipient, IpmPrincipal))
 		return refuse(IpmEa01ReasonDenied);
 
-	const ipm_memory_object_t *region = active(policy, source, IpmMemoryRegion);
+	ipm_memory_object_t *region = active(policy, source, IpmMemoryRegion);
 	if (!region || !same_ref(region->value.region.reader, submit->principal) ||
 	    !ipm_memory_check_window(policy, region)) return refuse(IpmEa01ReasonDenied);
 
@@ -665,16 +702,16 @@ static ipm_ea01_result_t transfer_region(ipm_memory_policy_t *policy, const ipm_
 	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
 	if (!authorize(policy, submit, &access, charges, IpmMemoryTransfer) ||
 	    requires_timed_cpu(policy, charges, access.count)) return refuse(IpmEa01ReasonDenied);
-	if (policy->rules) {
-		const ipm_ea01_reason_t reason = check_candidate(policy, submit, &access, charges, IpmMemoryTransfer, false);
-		if (reason != IpmEa01ReasonNone) return refuse(reason);
-	}
+	const ipm_ea01_reason_t check = check_candidate(policy, submit, &access, charges, IpmMemoryTransfer, false);
+	if (check != IpmEa01ReasonNone) return refuse(check);
 	const ipm_ea01_reason_t reason = spend_budget(policy, access.count, charges);
 	if (reason != IpmEa01ReasonNone) return refuse(reason);
 
 	policy->gate_closed = true;
 	ipm_invalidate(&policy->registry);
-	if (!ipm_frame_transfer(policy, region)) {
+	/* 消去結果が不明でも旧権限は再開しない。 */
+	retire_region_grants(policy, source);
+	if (!ipm_frame_transfer(policy, region) || !ipm_memory_certify(policy)) {
 		policy->quarantined = true;
 		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
 	}
