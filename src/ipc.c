@@ -156,6 +156,7 @@ static bool replace_locked(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_upd
 	if (!ipc->connected || ipc->closed || ipc->version == UINT64_MAX || update.previous != ipc->version ||
 	    update.epoch != sender->reference_epoch || !same_ref(source.principal, sender->owner) ||
 	    !same_ref(source.reply_endpoint, sender->recipient) || !same_ref(update.buffer, policy->buffer) ||
+	    (ipc->send_authority.id && !same_ref(ipc->send_authority, update.authority)) ||
 	    !valid_ref(update.authority) || update.bytes.len != policy->capacity) return false;
 
 	const ipm_region_t storage = {policy->storage, policy->capacity};
@@ -352,6 +353,8 @@ static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *request) 
 	ipm_ipc_t *ipc = context;
 	if (!ipc->bound || request->version != 1 || request->delegated) return denied;
 	const bool sender = same_ref(request->scope, ipc->source.config.scope);
+	const ipm_ea01_ref_t authority = sender ? ipc->send_authority : ipc->receive_authority;
+	if (authority.id && !same_ref(authority, request->authority)) return denied;
 	ipm_ea01_scope_t *own = sender ? &ipc->source : &ipc->target;
 	ipm_ea01_scope_t *peer = sender ? &ipc->target : &ipc->source;
 	if (!same_ref(request->scope, own->config.scope) || !same_ref(request->principal, own->config.owner))

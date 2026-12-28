@@ -38,6 +38,7 @@ set(IPM_CORE_SOURCES
         src/display.c
         src/input.c
         src/ipc.c
+        src/service.c
         src/network.c
         src/network_open.c
         src/network_receive.c

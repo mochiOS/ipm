@@ -4,6 +4,7 @@
  */
 
 #include "../src/ipc.h"
+#include "../src/service.h"
 #include "../src/wire_write.h"
 #include "../src/clock_page.h"
 #include "ea01.h"
@@ -401,6 +402,39 @@ static void outstanding(struct fixture *test) {
 	Assert(test->sides[1].records[0].serial == 1);
 }
 
+static void service_retirement(void) {
+	struct fixture test = {0};
+	ipm_service_t service = {0};
+	const ipm_ea01_ref_t first = {20, 1}, second = {20, 2};
+	const ipm_ea01_scope_config_t source = side_config(&test.sides[0], 0);
+	const ipm_ea01_scope_config_t target = side_config(&test.sides[1], 1);
+	const ipm_ipc_policy_t policy = {
+		.channel = {3, 1}, .buffer = {4, 1}, .max_length = 4, .messages = 2, .bytes = 6,
+		.storage = test.input, .capacity = sizeof(test.input), .check = check,
+		.handoff = handoff, .poll = poll_transfer, .context = &test};
+
+	Assert(!ipm_service_register(&service, 0, first));
+	Assert(!ipm_service_register(&service, 7, second));
+	Assert(ipm_service_register(&service, 7, first));
+	Assert(ipm_service_bind(&service, first, &test.ipc, &policy, &source, &target,
+				(ipm_ea01_ref_t){8, 1}, (ipm_ea01_ref_t){9, 1}));
+	Assert(connect_channel(&test) && enqueue(&test, 2));
+	Assert(!receive(&test, 1) && test.ipc.awaiting);
+
+	Assert(!ipm_service_unregister(&service, first) && test.cancelled && test.ipc.closed);
+	Assert(!ipm_service_register(&service, 7, second) && service.channel == &test.ipc);
+	test.result = IpmIpcWithdrawn;
+	Assert(ipm_service_unregister(&service, first) && !test.ipc.awaiting);
+	Assert(!ipm_service_register(&service, 8, second));
+	Assert(!ipm_service_register(&service, 7, (ipm_ea01_ref_t){21, 2}));
+	Assert(ipm_service_register(&service, 7, second) && !service.channel);
+	Assert(!ipm_service_unregister(&service, first) && service.active);
+	Assert(ipm_service_unregister(&service, second));
+
+	service.ref.generation = UINT64_MAX;
+	Assert(!ipm_service_register(&service, 7, first));
+}
+
 static void delayed_receipts(void) {
 	struct fixture test;
 	outstanding(&test);
@@ -545,6 +579,7 @@ int main(void) {
 	RunTest(channel_disclosure);
 	RunTest(protected_updates);
 	RunTest(update_version_exhaustion);
+	RunTest(service_retirement);
 	RunTest(delayed_receipts);
 	RunTest(timed_receipts);
 	RunTest(retired_delivery);

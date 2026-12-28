@@ -6,6 +6,7 @@
 #include "../src/ipc_mailbox.h"
 #include "../src/wire_write.h"
 #include "ea01.h"
+#include "../src/service.h"
 
 enum { AppPort = 12, SystemPort = 11 };
 
@@ -153,6 +154,8 @@ static void queue_unread_reply(ipm_ea01_ref_t sender, uint8_t marker) {
 #endif
 
 #ifdef IPM_TEST_IPC_GENERATION
+#include "service_fixture.h"
+
 /* 停止済みの通信路でも、結果を読めるのは登録した制御主体だけ。 */
 static void check_control_generation(uint64_t epoch, bool stop) {
 	ipm_ea01_control_record_t *control = &system_side.control;
@@ -218,7 +221,13 @@ static void exercise_ipc(uint64_t epoch) {
 		.deliver = copy_to_system,
 #endif
 	};
+#ifdef IPM_TEST_IPC_GENERATION
+	if (!ipm_service_register(&service, epoch, first_service) ||
+	    !ipm_service_bind(&service, first_service, &channel, &policy, &app, &system,
+			      (ipm_ea01_ref_t){8, 1}, (ipm_ea01_ref_t){9, 1})) finish(120);
+#else
 	if (!ipm_ipc_bind(&channel, &policy, &app, &system)) finish(120);
+#endif
 #ifdef IPM_TEST_IPC_ASYNC
 	check_timed_refusal(epoch);
 #endif
@@ -303,6 +312,9 @@ static void exercise_ipc(uint64_t epoch) {
 	if (!channel.closed || channel.pending.serial || channel.sent != 2 || channel.bytes != 6 ||
 	    channel.received != 1 || channel.last_delivery.serial != 2) finish(131);
 	static const char message[] = "IPM: two sends charged, one receipt, unread unit cancelled\n";
+#endif
+#ifdef IPM_TEST_IPC_GENERATION
+	register_successor(epoch);
 #endif
 	call(Console, (uintptr_t)message, sizeof(message) - 1);
 }

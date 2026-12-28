@@ -1,0 +1,111 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+static ipm_service_t service;
+static const ipm_ea01_ref_t first_service = {20, 1}, next_service = {20, 2};
+
+static ipm_ea01_scope_config_t next_endpoint(struct ipc_side *side, uint64_t domain, uint64_t epoch) {
+	ipm_ea01_scope_config_t config = endpoint(side, domain, epoch);
+	config.scope.generation = config.owner.generation = config.recipient.generation = 2;
+	side->control.target.generation = side->control.id.generation = 2;
+	side->control.stopper.generation = side->control.observer.generation = 2;
+	return config;
+}
+
+/* 試験の第2世代には接続と送信元 Buffer の更新だけを認める。 */
+static bool next_right(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority, uint32_t right,
+		       ipm_ea01_ref_t object, uint64_t offset, uint64_t length) {
+	(void)context;
+	if (!same_ref(holder, (ipm_ea01_ref_t){3, 2}) || !same_ref(authority, (ipm_ea01_ref_t){8, 2}) ||
+	    object.generation != 2 || offset) return false;
+	if (right == IpmIpcLink) return (object.id == 3 || object.id == 1) && length == 1;
+	return right == IpmIpcWrite && object.id == 6 && length == sizeof(buffer);
+}
+
+static size_t service_ref(uint8_t *out, uint8_t id, uint64_t generation) {
+	out[0] = 0x82;
+	out[1] = id;
+	return 2 + ipm_write_cbor_uint(out + 2, generation);
+}
+
+static void connect_successor(ipm_ipc_t *next, uint64_t epoch, uint8_t serial) {
+	static const char name[] = "::ea::core::ipc_connect";
+	uint8_t frame[128], reply[IpmEa01ReferenceReplyCapacity];
+	const uint64_t generation = wire_ref(next->channel, epoch).generation;
+	const ipm_ea01_source_t peer = {{3, 2}, {3, 2}};
+	size_t end = IpmFrameHeaderSize;
+	frame[end++] = 0x8a;
+	end += service_ref(frame + end, 13, generation);
+	frame[end++] = serial;
+	frame[end++] = 0;
+	frame[end++] = 0x60 + sizeof(name) - 1;
+	memcpy(frame + end, name, sizeof(name) - 1);
+	end += sizeof(name) - 1;
+	frame[end++] = 1;
+	end += service_ref(frame + end, 3, 2);
+	end += service_ref(frame + end, 8, serial == 1 ? epoch : generation);
+	frame[end++] = 0xf6;
+	end += service_ref(frame + end, 3, 2);
+	frame[end++] = 0x82;
+	end += service_ref(frame + end, 3, generation);
+	end += service_ref(frame + end, 1, serial == 2 ? epoch : generation);
+	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)(end - IpmFrameHeaderSize), serial);
+
+	if (!ipm_ipc_receive(next, &next->source, peer, frame, end, reply, sizeof(reply))) finish(164);
+	const ipm_ea01_record_t *record = &next->source.config.records[serial - 1];
+	const bool allowed = serial == 3;
+	if (record->serial != serial || next->connected != allowed ||
+	    record->result.phase != (allowed ? IpmEa01Completed : IpmEa01NotIssued) ||
+	    record->result.reason != (allowed ? IpmEa01ReasonNone : IpmEa01ReasonDenied)) finish(165);
+}
+
+static void exercise_successor(ipm_ipc_t *next, uint64_t epoch) {
+	/* 旧送信権限、旧受信先、両方とも現世代の順に申請する。 */
+	for (uint8_t serial = 1; serial <= 3; ++serial) connect_successor(next, epoch, serial);
+	const ipm_ea01_source_t peer = {{3, 2}, {3, 2}};
+	ipm_ipc_update_t update = {.buffer = {6, 2}, .authority = {8, 1}, .epoch = epoch,
+				   .bytes = {(const uint8_t *)"_new_", 5}};
+	if (ipm_ipc_replace(next, peer, update) || next->version) finish(166);
+	update.authority = next->send_authority;
+	if (!ipm_ipc_replace(next, peer, update) || next->version != 1 ||
+	    memcmp(next->policy.storage, "_new_", 5) || memcmp(buffer, "_xyz_", 5)) finish(167);
+}
+
+/* 新しい世代の通信先には独立した受付を用意する。実機の端点は再割り当てしない。 */
+static void register_successor(uint64_t epoch) {
+	static ipm_ipc_t next;
+	static struct ipc_side client, server;
+	static uint8_t storage[sizeof(buffer)];
+	static ipm_ipc_mailbox_t mailbox_next = {.port = SystemPort, .target = {1, 2}};
+	const ipm_ea01_ref_t send = {8, 2}, receive = {9, 2};
+	const ipm_ea01_scope_config_t from = next_endpoint(&client, 3, epoch);
+	ipm_ea01_scope_config_t to = next_endpoint(&server, 1, epoch);
+	const ipm_ipc_policy_t policy = {
+		.channel = {5, 2}, .buffer = {6, 2}, .max_length = 3, .messages = 2, .bytes = 6,
+		.storage = storage, .capacity = sizeof(storage), .check = next_right,
+		.handoff = ipc_mailbox_handoff, .poll = ipc_mailbox_poll, .context = &mailbox_next};
+
+	if (ipm_service_register(&service, epoch, next_service) ||
+	    ipm_service_unregister(&service, next_service) ||
+	    !ipm_service_unregister(&service, first_service) ||
+	    ipm_service_register(&service, epoch, first_service) ||
+	    ipm_service_register(&service, epoch, (ipm_ea01_ref_t){20, 3}) ||
+	    !ipm_service_register(&service, epoch, next_service) || service.channel) finish(160);
+
+	to.recipient.generation = 1;
+	if (ipm_service_bind(&service, next_service, &next, &policy, &from, &to, send, receive)) finish(161);
+	to.recipient.generation = 2;
+	if (ipm_service_bind(&service, next_service, &next, &policy, &from, &to, channel.send_authority, receive) ||
+	    ipm_service_bind(&service, next_service, &next, &policy, &from, &to, send, channel.receive_authority) ||
+	    next.bound || service.channel) finish(162);
+
+	if (!ipm_service_bind(&service, next_service, &next, &policy, &from, &to, send, receive) ||
+	    service.channel != &next || next.connected || next.sent || next.version || next.received) finish(163);
+	exercise_successor(&next, epoch);
+	if (ipm_service_unregister(&service, first_service) || !ipm_service_unregister(&service, next_service) ||
+	    !next.closed || !channel.closed || channel.sent != 2 || channel.bytes != 6) finish(163);
+	static const char registered[] = "IPM: service registered again without prior endpoint or grants\n";
+	call(Console, (uintptr_t)registered, sizeof(registered) - 1);
+}
