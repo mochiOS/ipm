@@ -274,6 +274,19 @@ static bool apply_control(ipm_ea01_scope_t *scope, ipm_ea01_control_record_t *re
 	return true;
 }
 
+bool ipm_ea01_disconnect(ipm_ea01_scope_t *scope) {
+	if (!scope || scope->config.controls.count != 1 || !scope->config.controls.records)
+		return false;
+	uint8_t idle = 0;
+	if (!__atomic_compare_exchange_n(&scope->receiving, &idle, IpmReceiveActive, false,
+					   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return false;
+
+	ipm_ea01_control_record_t *record = scope->config.controls.records;
+	const bool stopped = apply_control(scope, record, true) && record->phase == IpmEa01ControlStopped;
+	ipm_ea01_finish_receive(scope);
+	return stopped;
+}
+
 static size_t receive_control(ipm_ea01_scope_t *scope,
 			      const ipm_ea01_ref_t sender,
 			      const ipm_frame_header_t *header,

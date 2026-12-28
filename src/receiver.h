@@ -9,6 +9,7 @@
 #include "abi/frame.h"
 #include "block.h"
 #include "boot_link.h"
+#include "ea01_gate.h"
 #ifdef IPM_TEST_PAIR
 #include "../tests/boot_pair_fixture.h"
 #endif
@@ -989,6 +990,10 @@ static ipm_memory_capability_t serve(
 			const uint64_t size = delivered ? delivered : call(Receive, port, 0);
 			if (size == InvalidArgument) {
 				connected &= ~bit;
+				/* 受信側の障害でも、共有元の権限と実ページの公開を残さない。 */
+				if (policy.share && port == policy.share->recipient_scope.id &&
+				    same_ref(scope.config.scope, policy.share->recipient_scope) &&
+				    !ipm_ea01_disconnect(&scope)) finish(124);
 #ifdef IPM_RECOVERY
 				if (port == 11) close_subscription();
 #elif defined(IPM_LOGICAL_NOTICE)
@@ -1263,6 +1268,7 @@ static ipm_memory_capability_t serve(
 	    objects[5].value.capability.remaining || objects[5].value.capability.mask ||
 	    !policy.plan_size || !control.closed || control.phase != IpmEa01ControlStopped)
 		finish(124);
+	if (!ipm_frame_zeroed(policy.allocation)) finish(124);
 	static const char revoked[] = "EA share: recipient mapping stopped; both uses charged\n";
 	call(Console, (uintptr_t)revoked, sizeof(revoked) - 1);
 #endif

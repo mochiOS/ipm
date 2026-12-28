@@ -5,6 +5,7 @@
 
 #include "memory.h"
 #include "../src/frame_access.h"
+#include "../src/ea01_gate.h"
 #include "../src/memory_claim.h"
 #include "../src/boot_policy.h"
 #include "ea01.h"
@@ -1135,23 +1136,54 @@ static ipm_ea01_submit_t setup_share(struct fixture *test, ipm_share_slot_t *slo
 	return share;
 }
 
+struct share_endpoint {
+	ipm_ea01_scope_t scope;
+	ipm_ea01_record_t record;
+	ipm_ea01_control_record_t control;
+	uint8_t envelope[80];
+};
+
+static bool bind_share_endpoint(struct share_endpoint *endpoint, ipm_memory_policy_t *policy,
+				ipm_ea01_ref_t scope) {
+	endpoint->control = (ipm_ea01_control_record_t){
+		.target = {5, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+	const ipm_ea01_scope_config_t config = {
+		.scope = scope, .owner = {1, 1}, .recipient = {1, 1},
+		.records = &endpoint->record, .count = 1, .envelopes = endpoint->envelope,
+		.envelope_capacity = sizeof(endpoint->envelope), .issue = ipm_memory_issue,
+		.context = policy,
+		.controls = {&endpoint->control, 1, ipm_memory_revoke, draining, policy}};
+	return ipm_ea01_bind(&endpoint->scope, &config);
+}
+
+static void disconnect_waits_for_share_stop(void) {
+	struct fixture test;
+	ipm_share_slot_t slot;
+	ipm_memory_object_t original[7];
+	const ipm_ea01_submit_t share = setup_share(&test, &slot, original);
+	struct share_endpoint endpoint = {0};
+	Assert(bind_share_endpoint(&endpoint, &test.policy, share.scope));
+
+	Assert(ipm_memory_issue(&test.policy, &share).outcome == IpmEa01OutcomeSuccess);
+
+	/* 停止要求を再送しても、排出中は停止済みと報告しない。 */
+	Assert(!ipm_ea01_disconnect(&endpoint.scope));
+	Assert(slot.closed && !endpoint.control.closed && test.closes == 1);
+	Assert(!ipm_ea01_disconnect(&endpoint.scope));
+	Assert(endpoint.control.closed && endpoint.control.phase == IpmEa01ControlDraining && test.closes == 2);
+	Assert(!ipm_ea01_disconnect(&endpoint.scope));
+	Assert(test.closes == 2 && slot.serial == share.serial && slot.claim.count == 2);
+}
+
 static void replay_preserves_share_after_stop(void) {
 	struct fixture test;
 	ipm_share_slot_t slot;
 	ipm_memory_object_t original[7];
 	const ipm_ea01_submit_t share = setup_share(&test, &slot, original);
-	ipm_ea01_record_t record = {0};
-	uint8_t envelope[80], reply[IpmEa01ReplyCapacity];
-	ipm_ea01_control_record_t control = {
-		.target = {5, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}};
-	ipm_ea01_scope_t scope;
-	const ipm_ea01_scope_config_t config = {
-		.scope = share.scope, .owner = {1, 1}, .recipient = {1, 1},
-		.records = &record, .count = 1, .envelopes = envelope,
-		.envelope_capacity = sizeof(envelope), .issue = ipm_memory_issue,
-		.context = &test.policy,
-		.controls = {&control, 1, ipm_memory_revoke, draining, &test.policy}};
-	Assert(ipm_ea01_bind(&scope, &config));
+	struct share_endpoint endpoint = {0};
+	Assert(bind_share_endpoint(&endpoint, &test.policy, share.scope));
+	uint8_t reply[IpmEa01ReplyCapacity];
+
 
 	uint8_t submit[80] = {0x8a, 0x82, 17, 2, 7, 0};
 	const uint8_t refs[] = {1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1};
@@ -1165,18 +1197,18 @@ static void replay_preserves_share_after_stop(void) {
 	memcpy(submit + length, share.arguments.data, share.arguments.len);
 	length += share.arguments.len;
 
-	send_request(&scope, IpmEa01Submit, 1, submit, length, reply);
-	Assert(record.result.phase == IpmEa01Completed && record.result.outcome == IpmEa01OutcomeSuccess);
+	send_request(&endpoint.scope, IpmEa01Submit, 1, submit, length, reply);
+	Assert(endpoint.record.result.phase == IpmEa01Completed && endpoint.record.result.outcome == IpmEa01OutcomeSuccess);
 	Assert(slot.serial == 7 && !slot.closed && slot.claim.count == 2);
-	send_request(&scope, IpmEa01Submit, 2, submit, length, reply);
+	send_request(&endpoint.scope, IpmEa01Submit, 2, submit, length, reply);
 	Assert(reply[32] == IpmEa01Completed && reply[33] == IpmEa01OutcomeSuccess);
 
 	const uint8_t stop[] = {0x81, 0x82, 5, 1};
-	send_request(&scope, IpmEa01ControlStop, 3, stop, sizeof(stop), reply);
-	Assert(slot.closed && !control.closed);
-	send_request(&scope, IpmEa01ControlStop, 4, stop, sizeof(stop), reply);
-	Assert(control.closed && test.closes == 2);
-	send_request(&scope, IpmEa01Submit, 5, submit, length, reply);
+	send_request(&endpoint.scope, IpmEa01ControlStop, 3, stop, sizeof(stop), reply);
+	Assert(slot.closed && !endpoint.control.closed);
+	send_request(&endpoint.scope, IpmEa01ControlStop, 4, stop, sizeof(stop), reply);
+	Assert(endpoint.control.closed && test.closes == 2);
+	send_request(&endpoint.scope, IpmEa01Submit, 5, submit, length, reply);
 	Assert(reply[32] == IpmEa01Completed && reply[33] == IpmEa01OutcomeSuccess);
 	Assert(slot.closed && slot.serial == 7 && slot.claim.count == 2 && !test.issued);
 	Assert(!test.objects[4].value.capability.remaining && !test.objects[5].value.capability.remaining);
@@ -2276,6 +2308,7 @@ int main(void) {
 	RunTest(unmap_requires_current_stop_credential);
 	RunTest(unmap_needs_stop_evidence);
 	RunTest(unmap_constraint_cannot_block_forced_stop);
+	RunTest(disconnect_waits_for_share_stop);
 	RunTest(replay_preserves_share_after_stop);
 	RunTest(share_failure_preserves_budgets);
 	RunTest(shares_ancestor_budget_across_siblings);

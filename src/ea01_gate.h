@@ -38,4 +38,7 @@ static inline bool ipm_ea01_begin_observation(ipm_ea01_scope_t *scope) {
 bool ipm_ea01_independent(const ipm_ea01_scope_t *left, const ipm_ea01_scope_t *right);
 void ipm_ea01_finish_receive(ipm_ea01_scope_t *scope);
 
+/* 受信担当が切断を確認した単一の窓口で、通常の停止と同じ証拠を取得する。 */
+bool ipm_ea01_disconnect(ipm_ea01_scope_t *scope);
+
 #endif
