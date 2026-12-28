@@ -7,6 +7,7 @@
 #include "clock_page.h"
 #include "ipm_endian.h"
 #include "region.h"
+#include "directory.h"
 #include "storage_internal.h"
 
 #include <string.h>
@@ -147,7 +148,7 @@ bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 	    ((policy->rights & IpmDataWrite) && !(policy->rights & IpmDataFlush)))
 		return false;
 
-	if (policy->directory_reserved && (policy->first || policy->files || !policy->metadata_count ||
+	if (policy->directory_rule && (!policy->directory_rule->reserved_tail || policy->first || policy->files || !policy->metadata_count ||
 	    policy->sectors != IpmDataSectors - IpmDirectorySectors || policy->rights != allowed ||
 	    lease->contract.expires != UINT64_MAX))
 		return false;
@@ -213,7 +214,7 @@ enum origin { Direct, SystemFrame, ProtectedFile, Metadata, Directory };
 
 static bool permitted_origin(const ipm_data_policy_t *policy, ipm_data_request_t request, enum origin origin) {
 	if (origin != Directory) return permitted(policy, request);
-	return policy->directory_reserved && request.lba == IpmDataSectors - IpmDirectorySectors &&
+	return policy->directory_rule && request.lba == IpmDataSectors - IpmDirectorySectors &&
 	       request.sectors == IpmDirectorySectors &&
 	       (request.operation == IpmDataRead || request.operation == IpmDataWrite);
 }
@@ -618,7 +619,7 @@ bool ipm_data_replace_directory(ipm_data_volume_t *volume, const uint8_t *before
 		{volume, sizeof(*volume)}, {page, IpmStorageLimit},
 		{before, IpmStorageLimit}, {after, IpmStorageLimit},
 	};
-	if (!volume->policy.directory_reserved || volume->metadata_pending || volume->pending.serial ||
+	if (!volume->policy.directory_rule || volume->metadata_pending || volume->pending.serial ||
 	    volume->issued > UINT64_MAX - 4 || volume->exchange > UINT64_MAX - 4 ||
 	    !ipm_disjoint(regions[2], regions, 2) || !ipm_disjoint(regions[3], regions, 3) ||
 	    !memcmp(before, after, IpmStorageLimit)) {

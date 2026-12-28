@@ -30,6 +30,7 @@ set(IPM_CORE_SOURCES
         src/transition.c
         src/directory.c
         src/directory_catalog.c
+        src/directory_media.c
         src/storage.c
         src/storage_read.c
         src/data_volume.c

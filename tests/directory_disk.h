@@ -1,0 +1,104 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_TEST_DIRECTORY_DISK_H
+#define IPM_TEST_DIRECTORY_DISK_H
+
+#include "../src/directory_media.h"
+
+static ipm_device_table_t directory_devices;
+static ipm_data_volume_t disk;
+
+enum directory_fault { NoFault, WrongBase, MissingFlush, WrongReadback, WrongExtent };
+static enum directory_fault fault;
+static unsigned rejections;
+static uint8_t page[4096], media[4096], candidate[4096];
+static const uint8_t empty[4096];
+
+static uint64_t report_directory(void) {
+	const ipm_data_request_t request = disk.pending;
+	memset(page, 0, sizeof(page));
+	page[0] = 2;
+	page[1] = 2;
+	page[2] = 1;
+	page[4] = 2;
+	page[8] = 1;
+	page[16] = request.serial;
+	page[24] = request.lba;
+	page[25] = request.lba >> 8;
+	page[26] = request.lba >> 16;
+	page[32] = request.sectors;
+	page[36] = request.operation;
+	page[40] = disk.policy.boot_epoch;
+	page[48] = disk.exchange + 1;
+	if (fault == WrongExtent && request.operation == IpmDataWrite) page[24] ^= 1;
+	return DataSubmit;
+}
+
+static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
+	Assert(c == disk.exchange);
+	if (number == DataFileRejected) {
+		Assert(disk.stopped && a == disk.issued && b == disk.policy.boot_epoch);
+		rejections++;
+		return 0;
+	}
+	if (number == DataDefer) return 0;
+	if (number == DataResume) return DataSubmit;
+	if (number == DataMetadataRead) return report_directory();
+
+	if (number == DataDecide) {
+		Assert(b == disk.policy.boot_epoch);
+		if (!a) return 1;
+		if (disk.issued == 1) memset(page, 0, sizeof(page));
+		if (disk.issued == 2 || disk.issued == 5 || disk.issued == 6 || disk.issued == 9)
+			memcpy(page, media, sizeof(page));
+		if (disk.issued == 5 && fault == WrongReadback) page[4095] ^= 1;
+		if (disk.pending.operation != IpmDataFlush) return 0;
+		return fault == MissingFlush ? 1 : report_directory();
+	}
+
+	Assert(a == disk.pending.serial && a == disk.issued);
+	Assert(b == ((UINT64_C(8) << 32) | (IpmDataSectors - 8)));
+	Assert(!ipm_data_replace_directory(&disk, empty, candidate));
+	if (number == DataFileWrite) {
+		Assert(a == 3 || a == 7);
+		memcpy(media, page, sizeof(page));
+	} else {
+		Assert(number == DataFileRead && (a == 2 || a == 5 || a == 6 || a == 9));
+	}
+	return report_directory();
+}
+
+static void open_directory_disk(void) {
+	const uint8_t inventory[48] = {
+		4, 3, 7, 1, 24, 0, 0xf4, 0x1a, 0x42, 0x10,
+		[12] = 2, [16] = 1, [34] = 4, [40] = 1, [44] = 1,
+	};
+	static const ipm_data_metadata_t range = {.offset = 1028, .size = 4};
+	const uint8_t bytes[] = {1,0,0,0, 3,0,0,0, 20,0,0,0, 0x83, 'a'};
+	static ipm_directory_rule_t rule;
+	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+	ipm_data_policy_t fixed = {
+		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1}, .boot_epoch = 7,
+		.rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
+	};
+	fixed.first = 0;
+	fixed.sectors = IpmDataSectors - IpmDirectorySectors;
+	fixed.directory_rule = &rule;
+	fixed.metadata = &range;
+	fixed.metadata_count = 1;
+	fixed.call = directory_call;
+	fixed.page = page;
+	directory_devices = (ipm_device_table_t){0};
+	disk = (ipm_data_volume_t){0};
+	rejections = 0;
+	memset(media, 0, sizeof(media));
+	if (fault == WrongBase) media[0] = 1;
+
+	const ipm_device_lease_t *lease = ipm_device_bind_data(&directory_devices, inventory, sizeof(inventory));
+	Assert(ipm_data_open(&disk, &fixed, &directory_devices, lease, 0));
+}
+
+#endif

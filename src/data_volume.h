@@ -34,7 +34,7 @@ typedef struct ipm_data_policy {
 	ipm_resource_ref_t client, adapter, group;
 	uint64_t first, sectors, boot_epoch;
 	uint32_t rights;
-	bool directory_reserved;
+	const struct ipm_directory_rule *directory_rule;
 	/* 専用媒体の先頭を原点とする共通空間。ファイル表と対で登録する。 */
 	ipm_resource_ref_t space;
 	struct ipm_storage_registry *files;

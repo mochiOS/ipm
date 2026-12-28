@@ -11,6 +11,7 @@
 #include "framework/test.h"
 
 #include <string.h>
+#include "directory_disk.h"
 
 #ifdef IPM_TEST_CONCURRENCY
 #include <pthread.h>
@@ -523,6 +524,54 @@ static void uncertain_creation_stays_quarantined(void) {
 	Assert(test.issued == 1 && !test.directory.count);
 }
 
+static void signed_directory_updates_the_reserved_page(void) {
+	struct fixture test;
+	prepare(&test);
+	test.scope_generation = test.authority_generation = 7;
+	ipm_ea01_scope_config_t receiver = receiver_for(&test);
+	ipm_directory_media_t parent = {0};
+	fault = NoFault;
+	open_directory_disk();
+	Assert(!ipm_directory_bind_media(test.table, &parent, &disk, &receiver));
+	receiver.reference_epoch = 7;
+	Assert(ipm_directory_bind_media(test.table, &parent, &disk, &receiver));
+	Assert(ipm_data_verify_metadata(&disk));
+	Assert(submit(&test, 1, 8, 7, "b", 1, 1) == IpmEa01ReasonDenied);
+	Assert(submit(&test, 2, 9, 7, "a", 1, 1) == IpmEa01ReasonDenied);
+	Assert(disk.issued == 1 && !parent.entry.linked);
+
+	Assert(!submit(&test, 3, 8, 7, "a", 1, 1));
+	uint8_t expected[4096] = {0x86, 1, 1, 0x82, 3, 1, 0x82, 20, 1, 0x82, 1, 1, 0x61, 'a'};
+	Assert(parent.entry.linked && disk.issued == 5 && !memcmp(media, expected, sizeof(media)));
+	Assert(!submit(&test, 3, 8, 7, "a", 1, 1));
+	Assert(disk.issued == 5);
+
+	Assert(!submit(&test, 4, 9, 7, "a", 1, 0));
+	expected[2] = 2;
+	Assert(!parent.entry.linked && disk.issued == 9 && !memcmp(media, expected, sizeof(media)));
+	Assert(submit(&test, 5, 8, 7, "a", 1, 1) != IpmEa01ReasonNone);
+	Assert(parent.directory.version == 2 && disk.issued == 9);
+}
+
+static void missing_sync_does_not_publish_the_name(void) {
+	struct fixture test;
+	prepare(&test);
+	test.scope_generation = test.authority_generation = 7;
+	ipm_ea01_scope_config_t receiver = receiver_for(&test);
+	receiver.reference_epoch = 7;
+	ipm_directory_media_t parent = {0};
+	fault = MissingFlush;
+	open_directory_disk();
+	Assert(ipm_directory_bind_media(test.table, &parent, &disk, &receiver));
+	Assert(ipm_data_verify_metadata(&disk));
+
+	Assert(submit(&test, 1, 8, 7, "a", 1, 1) == IpmEa01ReasonResultUnavailable);
+	Assert(parent.directory.closed && !parent.entry.linked && !parent.directory.version);
+	Assert(disk.stopped && disk.last_write == 3 && !disk.flushed_write);
+	Assert(submit(&test, 1, 8, 7, "a", 1, 1) == IpmEa01ReasonResultUnavailable);
+	Assert(disk.issued == 4);
+}
+
 static void boot_generation_binds_directory_requests(void) {
 	struct fixture test;
 	prepare(&test);
@@ -693,6 +742,8 @@ int main(void) {
 	RunTest(parents_have_separate_names_and_receipts);
 	RunTest(control_routes_by_kind_and_generation);
 	RunTest(boot_generation_binds_directory_requests);
+	RunTest(signed_directory_updates_the_reserved_page);
+	RunTest(missing_sync_does_not_publish_the_name);
 	RunTest(reserved_numbers_survive_stop);
 	RunTest(routing_ids_must_be_distinct);
 	RunTest(overlapping_tables_preserve_receipts);
