@@ -170,6 +170,15 @@ static bool consistent(ipm_observation_t *view, const ipm_fact_t *fact) {
 		return fact->ref.id >= LogicalFirst && fact->ref.id <= LogicalLast &&
 		       fact->ref.generation == 1 && !fact->exhausted &&
 		       !fact->links[0].id && !fact->links[1].id && !fact->links[2].id;
+	/* 実行を停止して終了を要求した主体だけが、停止済みのスレッドを保持できる。 */
+	if (fact->kind == IpmExecutionContext) {
+		const ipm_fact_t *owner = ipm_observe(view, fact->links[0]);
+		if (!owner || owner->kind != IpmPrincipal) return false;
+		if (fact->state == ThreadStopped) return owner->state == IpmRetiring;
+		return owner->state == IpmActive &&
+		       (fact->state == ThreadRunning || fact->state == ThreadSuspended);
+	}
+
 	/* 退役で利用を止めても、空間の破棄が完了するまで所有者の論理情報を保持する。 */
 	if (fact->kind == IpmAddressSpace && fact->state == IpmRetiring) {
 		const ipm_fact_t *owner = ipm_observe(view, fact->links[0]);

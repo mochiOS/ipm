@@ -73,6 +73,10 @@ enum {
 	LogicalFirst = 32, LogicalLast = 95, EdgeFirst = 96,
 };
 
+/* 初期スレッドは公開型のビット集合に含めず、起動世代ごとに一つだけ保持する。 */
+enum { IpmExecutionContext = 33, InitialThread = 21 };
+enum { ThreadRunning = 1, ThreadSuspended, ThreadStopped };
+
 /* 参照属性付きの型には自身と参照型のほかに Logical と LogicalRef が必要。 */
 _Static_assert((MaxModuleTypes - CoreTypes - 2) / 2 <= IpmExternal - IpmProjection,
 	       "projection capacity");

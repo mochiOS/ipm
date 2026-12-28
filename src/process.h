@@ -114,13 +114,24 @@ static ipm_ea01_result_t submit_process(void *context, const ipm_ea01_submit_t *
 	    !read_ref(&reader, &stack) || !same_ref(stack, root->stack_region) ||
 	    ipm_cbor_finish(&reader) != IpmCborOk) return denied;
 
+	/* 入口を検査した初期コードと専用スタックを、起動世代の実行記録に固定する。 */
+	if (root->state.count >= IpmInvariantCapacity) return denied;
+	ipm_fact_t facts[IpmInvariantCapacity];
+	memcpy(facts, root->state.facts, root->state.count * sizeof(*facts));
+	facts[root->state.count] = (ipm_fact_t){
+		.ref = {InitialThread, root->epoch}, .kind = IpmExecutionContext,
+		.state = ThreadRunning, .links = {principal, root->code, stack}};
+	ipm_certificates_t next = {0};
 	const ipm_observation_t view = {.request = submit};
-	if (ipm_boot_check_request(root->rules, &root->state, &root->state, &view) != IpmPolicyPass)
+	if (!ipm_certify(&next, facts, root->state.count + 1, root->state.rule) ||
+	    ipm_boot_check_request(root->rules, &root->state, &next, &view) != IpmPolicyPass)
 		return denied;
+
 	root->phase = ProcessUnknown;
 	root->thread_rights = 0;
 	if (call3(StartThread, root->epoch, root->template.id, root->template.generation) != 0)
 		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+	root->state = next;
 	root->phase = ProcessRunning;
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }

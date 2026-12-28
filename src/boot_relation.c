@@ -278,6 +278,13 @@ bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t 
 			    !valid_ref(item->links[0]) || item->links[1].id || item->links[2].id) return false;
 			continue;
 		}
+		if (item->kind == IpmExecutionContext) {
+			if (item->ref.id != InitialThread || !valid_ref(item->ref) ||
+			    item->state < ThreadRunning || item->state > ThreadStopped ||
+			    item->retiring || item->exhausted || !valid_ref(item->links[0]) ||
+			    !valid_ref(item->links[1]) || !valid_ref(item->links[2])) return false;
+			continue;
+		}
 		if (item->kind >= IpmKindLimit) return false;
 		if (ipm_external_kind(item->kind)) {
 			if (item->kind - IpmExternal >= rules->external_count || !ipm_external_fact(item)) return false;
@@ -308,7 +315,8 @@ bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t 
 	struct retention graph = {.roots = nodes};
 	for (size_t i = 0; i < candidate->count; i++) {
 		const ipm_fact_t *item = &candidate->facts[i];
-		if (item->kind == IpmMemoryRoot || item->kind < IpmEdge || ipm_external_kind(item->kind)) continue;
+		if (item->kind == IpmExecutionContext || item->kind == IpmMemoryRoot ||
+		    item->kind < IpmEdge || ipm_external_kind(item->kind)) continue;
 		if (item->exhausted || item->links[2].id || item->links[2].generation) return false;
 		const bool strong = (rules->strong & (1u << item->kind)) != 0;
 		if (ipm_projected_kind(item->kind)) {

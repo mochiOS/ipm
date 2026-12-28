@@ -746,6 +746,32 @@ static void reversed_endpoint_signature(void) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 }
 
+static void thread_integrity(void) {
+	static const ipm_boot_rules_t schema = {.relations = 1u << IpmEdge};
+	ipm_certificates_t graph = {.count = 2, .rule = active};
+	graph.facts[0] = (ipm_fact_t){.ref = {13, 1}, .kind = IpmPrincipal, .state = IpmActive};
+	ipm_fact_t *thread = &graph.facts[1];
+	*thread = (ipm_fact_t){.ref = {InitialThread, 7}, .kind = IpmExecutionContext,
+			       .state = ThreadRunning, .links = {{13, 1}, {15, 1}, {18, 1}}};
+	Assert(ipm_boot_graph(&graph, &schema));
+	thread->state = ThreadSuspended;
+	Assert(ipm_boot_graph(&graph, &schema));
+	thread->state = 0;
+	Assert(!ipm_boot_graph(&graph, &schema));
+
+	thread->state = ThreadStopped;
+	graph.facts[0].state = IpmRetiring;
+	Assert(ipm_boot_graph(&graph, &schema));
+	thread->ref.generation = 0;
+	Assert(!ipm_boot_graph(&graph, &schema));
+	thread->ref.generation = 7;
+	for (size_t i = 0; i < 3; i++) {
+		thread->links[i].generation = 0;
+		Assert(!ipm_boot_graph(&graph, &schema));
+		thread->links[i].generation = 1;
+	}
+}
+
 static void edge_integrity(void) {
 	ipm_certificates_t graph = {.count = 4, .rule = active};
 	graph.facts[0] = (ipm_fact_t){.ref = {32, 1}, .kind = IpmLogical};
@@ -3321,6 +3347,7 @@ int main(int argc, char **argv) {
 	RunTest(atomic_effects);
 	RunTest(malformed_relations);
 	RunTest(reversed_endpoint_signature);
+	RunTest(thread_integrity);
 	RunTest(edge_integrity);
 	RunTest(remote_setting_constraint);
 	RunTest(endpoint_constraint);
