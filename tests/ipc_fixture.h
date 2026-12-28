@@ -7,10 +7,17 @@
 
 enum { AppPort = 12, SystemPort = 11 };
 
+/* 旧端点を指定した二件は拒否の記録を残す。旧受付と旧権限は枠を消費しない。 */
+#ifdef IPM_TEST_IPC_PRIOR
+enum { IpcRecords = 6 };
+#else
+enum { IpcRecords = 4 };
+#endif
+
 struct ipc_side {
 	ipm_ea01_control_record_t control;
-	ipm_ea01_record_t records[4];
-	uint8_t envelopes[4 * MailboxLimit];
+	ipm_ea01_record_t records[IpcRecords];
+	uint8_t envelopes[IpcRecords * MailboxLimit];
 };
 
 static ipm_ipc_t channel;
@@ -23,7 +30,7 @@ static ipm_ea01_scope_config_t endpoint(struct ipc_side *side, uint64_t domain, 
 		.target = {5, 1}, .id = {14 + domain, 1}, .stopper = owner, .observer = owner};
 	return (ipm_ea01_scope_config_t){
 		.scope = {10 + domain, 1}, .owner = owner, .recipient = owner, .reference_epoch = epoch,
-		.records = side->records, .count = 4, .envelopes = side->envelopes,
+		.records = side->records, .count = IpcRecords, .envelopes = side->envelopes,
 		.envelope_capacity = sizeof(side->envelopes),
 		.controls = {.records = &side->control, .count = 1}};
 }
@@ -160,6 +167,12 @@ static void exercise_ipc(uint64_t epoch) {
 	check_timed_refusal(epoch);
 #endif
 
+#ifdef IPM_TEST_IPC_PRIOR
+	for (unsigned i = 0; i < 4; i++) {
+		ipc_request(AppPort);
+		if (channel.connected || channel.sent || channel.version || channel.pending.serial) finish(152);
+	}
+#endif
 	ipc_request(AppPort);
 #ifdef IPM_TEST_IPC_PRIOR
 	replace_buffer(false);
