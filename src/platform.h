@@ -61,6 +61,7 @@ enum {
 	StatusFrameLimit = 256,
 };
 
+#define ApplicationExit (UINT64_C(1) << 63)
 #define MailboxPorts ((UINT64_C(1) << MailboxSizeShift) - 1)
 #define InvalidArgument (UINT64_MAX - 1)
 

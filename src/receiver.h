@@ -942,6 +942,12 @@ static ipm_memory_capability_t serve(
 		if (ready == InvalidArgument && (stream.in || !(connected & (client | adapter))))
 			ready = call(WaitMailbox, connected, 1);
 		if (ready == InvalidArgument) ready = call(WaitMailbox, connected, 0);
+#ifdef IPM_PROCESS_CREATE
+		if (ready == ApplicationExit) {
+			if (!observe_process_exit(&process)) finish(47);
+			continue;
+		}
+#endif
 #ifdef IPM_SYSTEM_QUERY
 		/* mBoot からの起床理由。メールボックスのペイロードとしては受理しない。 */
 		if (ready == ExecSubmit && !isolated.count && !block_lease) {

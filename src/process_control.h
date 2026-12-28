@@ -35,6 +35,14 @@ static bool process_operation(ipm_cbor_span_t name, const char *expected, size_t
 	return name.data && name.len == size && !memcmp(name.data, expected, size);
 }
 
+static bool certify_process_stop(const struct process_root *root, bool ending, ipm_certificates_t *next) {
+	ipm_fact_t facts[IpmInvariantCapacity];
+	memcpy(facts, root->state.facts, root->state.count * sizeof(*facts));
+	facts[root->state.count - 1].state = ending ? ThreadStopped : ThreadSuspended;
+	if (ending) facts[root->state.count - 2].state = IpmRetiring;
+	return ipm_certify(next, facts, root->state.count, root->state.rule);
+}
+
 static ipm_ea01_result_t control_process(struct process_root *root, const ipm_ea01_submit_t *submit) {
 	static const char suspend[] = "::ea::core::execution_suspend";
 	static const char terminate[] = "::ea::core::process_terminate";
@@ -49,12 +57,8 @@ static ipm_ea01_result_t control_process(struct process_root *root, const ipm_ea
 	if (!process_target(root, submit->arguments, ending)) return denied;
 
 	ipm_certificates_t next = {0};
-	ipm_fact_t facts[IpmInvariantCapacity];
-	memcpy(facts, root->state.facts, root->state.count * sizeof(*facts));
-	facts[root->state.count - 1].state = ending ? ThreadStopped : ThreadSuspended;
-	if (ending) facts[root->state.count - 2].state = IpmRetiring;
 	const ipm_observation_t view = {.request = submit};
-	if (!ipm_certify(&next, facts, root->state.count, root->state.rule) ||
+	if (!certify_process_stop(root, ending, &next) ||
 	    ipm_boot_check_request(root->rules, &root->state, &next, &view) != IpmPolicyPass) return denied;
 
 	/* 停止を証明できない間は新しい発行も破棄も行わない。 */
@@ -93,6 +97,24 @@ static void retire_process(struct process_root *root) {
 	root->state = next;
 	static const char done[] = "IPM application record retired\n";
 	call(Console, (uintptr_t)done, sizeof(done) - 1);
+}
+
+/* 強制停止を規則の可否に依存させない。停止を再確認できなければ記録は破棄しない。 */
+static bool observe_process_exit(struct process_root *root) {
+	if (root->phase != ProcessRunning || !process_pair(root, ThreadRunning)) return false;
+	root->phase = ProcessUnknown;
+	root->control_rights = 0;
+	if (!stop_process_ipc() ||
+	    call3(ConfirmProcessStop, root->epoch, root->template.id, root->template.generation) != 0)
+		return false;
+
+	ipm_certificates_t next = {0};
+	if (!certify_process_stop(root, true, &next) ||
+	    ipm_boot_check_candidate(root->rules, &root->state, &next) != IpmPolicyPass) return false;
+	root->state = next;
+	root->phase = ProcessRequested;
+	retire_process(root);
+	return true;
 }
 
 #endif
