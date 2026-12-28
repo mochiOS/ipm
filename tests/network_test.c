@@ -33,7 +33,7 @@ struct fixture {
 	ipm_network_result_t result;
 	ipm_send_ticket_t ticket;
 	uint64_t sequence;
-	unsigned packets;
+	unsigned packets, attempts;
 	bool revoke;
 #ifdef IPM_TEST_CONCURRENCY
 	pthread_barrier_t pause;
@@ -59,7 +59,7 @@ static ipm_network_result_t handoff(void *context, const ipm_send_ticket_t *tick
 	return test->result;
 }
 
-static void setup(struct fixture *test) {
+static void initialize(struct fixture *test) {
 	*test = (struct fixture){
 		.control = {.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}},
 		.input = "_abc_",
@@ -68,6 +68,9 @@ static void setup(struct fixture *test) {
 			.address = {192, 0, 2, 1}, .port = 2048, .version = 3, .packets = 2, .bytes = 6,
 			.input = {test->input, sizeof(test->input)}, .authorize = authorize,
 			.handoff = handoff, .context = test}};
+}
+
+static void bind_sender(struct fixture *test) {
 	const ipm_ea01_scope_config_t config = {
 		.scope = {11, 1}, .owner = {1, 1}, .recipient = {17, 1},
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
@@ -75,6 +78,11 @@ static void setup(struct fixture *test) {
 		.context = &test->network,
 		.controls = {&test->control, 1, ipm_network_close, ipm_network_stop_status, &test->network}};
 	Assert(ipm_network_bind(&test->scope, &config));
+}
+
+static void setup(struct fixture *test) {
+	initialize(test);
+	bind_sender(test);
 }
 
 static size_t exchange(struct fixture *test, uint16_t kind, const uint8_t *payload, size_t size,
@@ -232,6 +240,35 @@ static void evidence_is_bound_to_peer_and_range(void) {
 	Assert(net->packets == 1 && net->bytes == 3 && test.packets == 1);
 }
 
+static bool count_authorizations(void *context, const ipm_ea01_submit_t *submit,
+				 const ipm_send_ticket_t *ticket) {
+	struct fixture *test = context;
+	test->attempts++;
+	return submit->authority.id == 8 && ticket->protocol == IpmUdp;
+}
+
+static void registration_fixes_the_route(void) {
+	uint8_t reply[IpmEa01ReplyCapacity];
+	for (unsigned change = 0; change < 4; ++change) {
+		struct fixture test;
+		setup(&test);
+		ipm_network_t *net = &test.network;
+		net->authorize = count_authorizations;
+		test.result = IpmNetworkAccepted;
+		Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[32] == IpmEa01Completed);
+		Assert(!ipm_network_bind(net->scope, &net->scope->config));
+
+		if (change == 0) net->adapter.generation++;
+		if (change == 1) net->adapter.id++;
+		if (change == 2) net->port++;
+		if (change == 3) net->address[3]++;
+		Assert(submit(&test, 2, 1, 3, reply) == 36 && reply[32] == IpmEa01NotIssued);
+		Assert(test.attempts == 1 && test.packets == 1 && net->packets == 1 && net->bytes == 3);
+		Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[32] == IpmEa01Completed);
+		Assert(test.packets == 1);
+	}
+}
+
 static void replaced_adapter_cannot_confirm_old_packet(void) {
 	struct fixture test;
 	setup(&test);
@@ -367,13 +404,14 @@ static void missing_receipt(struct fixture *test, const struct loopback *local) 
 
 static void exercise_loopback(struct loopback *local, int receiver, bool lost) {
 	struct fixture test;
-	setup(&test);
+	initialize(&test);
 	ipm_network_t *net = &test.network;
 	memcpy(net->address, &local->receiver.sin_addr, sizeof(net->address));
 	net->port = ntohs(local->receiver.sin_port);
 	net->authorize = local_only;
 	net->handoff = lost ? send_without_receipt : send_local;
 	net->context = local;
+	bind_sender(&test);
 
 	uint8_t reply[IpmEa01ReplyCapacity];
 	Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[32] == IpmEa01IssuedUnknown);
@@ -440,6 +478,7 @@ int main(void) {
 	RunTest(full_ledger_and_expiry_preserve_stop);
 	RunTest(loss_keeps_a_single_handoff);
 	RunTest(evidence_is_bound_to_peer_and_range);
+	RunTest(registration_fixes_the_route);
 	RunTest(replaced_adapter_cannot_confirm_old_packet);
 	RunTest(input_identity_at_handoff);
 	RunTest(applies_both_limits_and_revocation);

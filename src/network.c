@@ -28,16 +28,32 @@ static bool valid_binding(const ipm_network_t *net, const ipm_ea01_scope_config_
 
 bool ipm_network_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config) {
 	if (!config || config->query || config->issue != ipm_network_issue) return false;
-	const ipm_network_t *net = config->context;
-	if (!valid_binding(net, config) || net->scope != scope || !ipm_ea01_bind(scope, config))
+	ipm_network_t *net = config->context;
+	if (!valid_binding(net, config) || net->scope != scope || net->route.endpoint.id ||
+	    !ipm_ea01_bind(scope, config))
 		return false;
 
+	net->route = (ipm_network_route_t){
+		.scope = config->scope, .owner = config->owner, .recipient = config->recipient,
+		.reference_epoch = config->reference_epoch, .endpoint = net->endpoint,
+		.adapter = net->adapter, .port = net->port};
+	memcpy(net->route.address, net->address, sizeof(net->address));
 	scope->ordered_stop = true;
 	return true;
 }
 
 static bool bound(const ipm_network_t *net) {
 	return net && net->scope && net->scope->ordered_stop && valid_binding(net, &net->scope->config);
+}
+
+/* 旧経路の停止と完了通知は引き続き受ける。新しい発行だけを登録時の経路に限定する。 */
+static bool registered_route(const ipm_network_t *net) {
+	const ipm_network_route_t *route = &net->route;
+	const ipm_ea01_scope_config_t *config = &net->scope->config;
+	return same_ref(route->scope, config->scope) && same_ref(route->owner, config->owner) &&
+	       same_ref(route->recipient, config->recipient) && route->reference_epoch == config->reference_epoch &&
+	       same_ref(route->endpoint, net->endpoint) && same_ref(route->adapter, net->adapter) &&
+	       route->port == net->port && !memcmp(route->address, net->address, sizeof(route->address));
 }
 
 static bool prepare(const ipm_network_t *net, const ipm_ea01_submit_t *submit, ipm_send_ticket_t *ticket) {
@@ -122,12 +138,12 @@ ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *subm
 	ipm_send_ticket_t ticket = {0};
 	if (name.len != sizeof(send_name) - 1 || memcmp(name.data, send_name, name.len) ||
 	    net->closed || net->uncertain || net->scope->config.controls.records[0].closed ||
-	    !prepare(net, submit, &ticket))
+	    !registered_route(net) || !prepare(net, submit, &ticket))
 		return denied;
 
 	memcpy(net->snapshot, net->input.data + ticket.offset, (size_t)ticket.length);
 	if (!net->authorize(net->context, submit, &ticket) || !bound(net) || net->closed || net->uncertain ||
-	    net->scope->config.controls.records[0].closed || !same_route(net, &ticket) ||
+	    net->scope->config.controls.records[0].closed || !registered_route(net) || !same_route(net, &ticket) ||
 	    !same_ref(net->buffer, ticket.buffer) || net->version != ticket.version ||
 	    !same_ref(ticket.scope, net->scope->config.scope) || !same_ref(ticket.principal, net->scope->config.owner) ||
 	    !net->packets || net->bytes < ticket.length || !ipm_time_permits(net->limit) ||

@@ -24,6 +24,14 @@ typedef enum ipm_network_result {
 	IpmNetworkRefused,
 } ipm_network_result_t;
 
+/* 一つの登録に属する送信経路。バッファの版と残量は要求ごとに検査する。 */
+typedef struct ipm_network_route {
+	ipm_ea01_ref_t scope, owner, recipient, endpoint, adapter;
+	uint64_t reference_epoch;
+	uint8_t address[4];
+	uint16_t port;
+} ipm_network_route_t;
+
 /* 送信専用の登録。宛先は名前解決後の IPv4 アドレスとポートに固定する。
  * 一つの受信処理が直列化し、アダプターは戻る前に値を自身の領域に写す。 */
 typedef struct ipm_network {
@@ -42,6 +50,7 @@ typedef struct ipm_network {
 	bool (*authorize_close)(void *, const ipm_ea01_submit_t *, ipm_ea01_ref_t);
 	struct ipm_time_limit *close_limit;
 
+	ipm_network_route_t route;
 	bool closed, uncertain;
 	ipm_send_ticket_t ticket;
 	ipm_ea01_submit_t request;

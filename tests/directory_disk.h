@@ -12,7 +12,10 @@
 static ipm_device_table_t directory_devices;
 static ipm_data_volume_t disk;
 
-enum directory_fault { NoFault, WrongBase, MissingFlush, WrongReadback, WrongExtent };
+enum directory_fault {
+	NoFault, WrongBase, MissingFlush, WrongReadback, WrongExtent,
+	LostWriteReport, FailedWrite, FailedFlush, TornWrite,
+};
 static enum directory_fault fault;
 static unsigned rejections;
 static uint8_t page[4096], media[4096], candidate[4096];
@@ -23,7 +26,8 @@ static uint64_t report_directory(void) {
 	memset(page, 0, sizeof(page));
 	page[0] = 2;
 	page[1] = 2;
-	page[2] = 1;
+	page[2] = !((fault == FailedWrite && request.operation == IpmDataWrite) ||
+		    (fault == FailedFlush && request.operation == IpmDataFlush));
 	page[4] = 2;
 	page[8] = 1;
 	page[16] = request.serial;
@@ -60,7 +64,7 @@ static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t
 
 		const size_t step = disk.issued - DirectoryFields;
 		if (step == 1 || step == 4 || step == 5 || step == 8) memcpy(page, media, sizeof(page));
-		if (step == 4 && fault == WrongReadback) page[4095] ^= 1;
+		if ((step == 4 || step == 8) && fault == WrongReadback) page[4095] ^= 1;
 		if (disk.pending.operation != IpmDataFlush) return 0;
 		return fault == MissingFlush ? 1 : report_directory();
 	}
@@ -71,7 +75,11 @@ static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t
 	const uint64_t step = a - DirectoryFields;
 	if (number == DataFileWrite) {
 		Assert(step == 2 || step == 6);
+		/* 完了報告がなくても媒体には反映され得る。部分書き込みでは旧版の版番号だけを残す。 */
+		const uint8_t version = media[2];
 		memcpy(media, page, sizeof(page));
+		if (fault == TornWrite) media[2] = version;
+		if (fault == LostWriteReport) return 0;
 	} else {
 		Assert(number == DataFileRead && (step == 1 || step == 4 || step == 5 || step == 8));
 	}

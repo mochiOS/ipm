@@ -637,6 +637,48 @@ static void signed_directory_updates_the_reserved_page(void) {
 	Assert(parent.directory.version == 2 && disk.issued == DirectoryFields + 8);
 }
 
+/* 作成と削除のどちらでも、停止後の再送と遅延通知では確定させない。 */
+static void interrupted_change(enum directory_fault failure, bool unlink) {
+	struct fixture test;
+	prepare(&test);
+	ipm_directory_port_t port = {0};
+	test.port = &port;
+	test.scope_generation = test.authority_generation = 7;
+	fault = NoFault;
+	open_directory_disk();
+	Assert(ipm_directory_open(&port, &disk));
+	Assert(ipm_data_verify_metadata(&disk));
+	if (unlink) Assert(!submit(&test, 1, 8, 7, "a", 1, 1));
+
+	const uint8_t serial = unlink ? 2 : 1;
+	const uint8_t authority = unlink ? 9 : 8;
+	fault = failure;
+	Assert(submit(&test, serial, authority, 7, "a", 1, !unlink) == IpmEa01ReasonResultUnavailable);
+	Assert(disk.stopped && !disk.busy && port.media.directory.closed);
+	Assert(port.media.entry.linked == unlink && port.media.directory.version == (unsigned)unlink);
+	Assert(disk.reported_failure == (failure == FailedWrite || failure == FailedFlush));
+	Assert(rejections == (failure == TornWrite || failure == WrongReadback));
+
+	const uint64_t issued = disk.issued;
+	const ipm_data_request_t pending = disk.pending;
+	if (pending.serial) Assert(!ipm_data_complete(&disk, disk.policy.adapter, pending, true, 0));
+	Assert(submit(&test, serial, authority, 7, "a", 1, !unlink) == InvalidFrame);
+	Assert(submit(&test, serial + 1, authority, 7, "a", 1, !unlink) == InvalidFrame);
+	Assert(disk.issued == issued && disk.pending.serial == pending.serial && disk.stopped);
+	Assert(port.media.entry.linked == unlink && port.media.directory.version == (unsigned)unlink);
+}
+
+static void interrupted_changes_stay_quarantined(void) {
+	const enum directory_fault failures[] = {
+		LostWriteReport, FailedWrite, MissingFlush, FailedFlush, WrongReadback, WrongExtent, TornWrite,
+	};
+	for (size_t i = 0; i < sizeof(failures) / sizeof(*failures); ++i) {
+		interrupted_change(failures[i], false);
+		interrupted_change(failures[i], true);
+	}
+	fault = NoFault;
+}
+
 static void missing_sync_does_not_publish_the_name(void) {
 	struct fixture test;
 	prepare(&test);
@@ -831,6 +873,7 @@ int main(void) {
 	RunTest(system_port_full_epoch);
 	RunTest(system_port_keeps_the_request_across_io);
 	RunTest(missing_sync_does_not_publish_the_name);
+	RunTest(interrupted_changes_stay_quarantined);
 	RunTest(reserved_numbers_survive_stop);
 	RunTest(routing_ids_must_be_distinct);
 	RunTest(overlapping_tables_preserve_receipts);
