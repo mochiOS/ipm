@@ -72,6 +72,9 @@ typedef struct ipm_ipc_endpoint {
 	uint64_t epoch;
 	ipm_ea01_record_t *records;
 	uint8_t *envelopes;
+	size_t count, capacity;
+	const ipm_ea01_control_record_t *control;
+	ipm_ea01_ref_t id, stopper, observer;
 } ipm_ipc_endpoint_t;
 
 typedef struct ipm_ipc {

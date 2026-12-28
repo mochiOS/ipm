@@ -48,21 +48,33 @@ bool ipm_ipc_stop(ipm_ipc_t *ipc) {
 	return !ipc->pending.serial && stopped(ipc, ipc->channel) == IpmEa01ControlStopped;
 }
 
+/* 停止の進行状態は変わるが、停止・照会の権限と台帳の予約は登録時に固定する。 */
 static ipm_ipc_endpoint_t endpoint(const ipm_ea01_scope_config_t *side) {
-	return (ipm_ipc_endpoint_t){side->scope, side->owner, side->recipient, side->reference_epoch,
-				    side->records, side->envelopes};
+	const ipm_ea01_control_record_t *control = side->controls.records;
+	return (ipm_ipc_endpoint_t){
+		.scope = side->scope, .owner = side->owner, .recipient = side->recipient,
+		.epoch = side->reference_epoch, .records = side->records, .envelopes = side->envelopes,
+		.count = side->count, .capacity = side->envelope_capacity, .control = control,
+		.id = control->id, .stopper = control->stopper, .observer = control->observer};
 }
 
-static bool registered(const ipm_ipc_endpoint_t *saved, const ipm_ea01_scope_config_t *side) {
+static bool registered(const ipm_ipc_endpoint_t *saved, const ipm_ea01_scope_config_t *side,
+		       ipm_ea01_ref_t channel) {
+	const ipm_ea01_control_record_t *control = side->controls.records;
 	return same_ref(saved->scope, side->scope) && same_ref(saved->owner, side->owner) &&
 	       same_ref(saved->recipient, side->recipient) && saved->epoch == side->reference_epoch &&
-	       saved->records == side->records && saved->envelopes == side->envelopes;
+	       saved->records == side->records && saved->envelopes == side->envelopes &&
+	       saved->count == side->count && saved->capacity == side->envelope_capacity &&
+	       side->controls.count == 1 && saved->control == control && same_ref(control->target, channel) &&
+	       same_ref(saved->id, control->id) && same_ref(saved->stopper, control->stopper) &&
+	       same_ref(saved->observer, control->observer);
 }
 
 /* 両方の受付を保持中に限る。登録を戻しても旧通信路は再開しない。 */
 static bool current(ipm_ipc_t *ipc) {
 	if (__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE)) return false;
-	if (registered(&ipc->sender, &ipc->source.config) && registered(&ipc->receiver, &ipc->target.config) &&
+	if (registered(&ipc->sender, &ipc->source.config, ipc->channel) &&
+	    registered(&ipc->receiver, &ipc->target.config, ipc->channel) &&
 	    same_ref(ipc->channel, ipc->policy.channel) && same_ref(ipc->buffer, ipc->policy.buffer)) return true;
 	close_channel(ipc, ipc->channel);
 	return false;
@@ -72,7 +84,7 @@ static bool current(ipm_ipc_t *ipc) {
 size_t ipm_ipc_receive(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_source_t source,
 		       const uint8_t *frame, size_t size, uint8_t *reply, size_t capacity) {
 	if (!ipc || !ipc->bound || (side != &ipc->source && side != &ipc->target)) return 0;
-	if (!registered(side == &ipc->source ? &ipc->sender : &ipc->receiver, &side->config)) {
+	if (!registered(side == &ipc->source ? &ipc->sender : &ipc->receiver, &side->config, ipc->channel)) {
 		ipm_ipc_poll(ipc);
 		return 0;
 	}
@@ -342,8 +354,8 @@ static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *request) 
 	const bool sender = same_ref(request->scope, ipc->source.config.scope);
 	ipm_ea01_scope_t *own = sender ? &ipc->source : &ipc->target;
 	ipm_ea01_scope_t *peer = sender ? &ipc->target : &ipc->source;
-	if (!same_ref(request->scope, own->config.scope) || !same_ref(request->principal, own->config.owner) ||
-	    !registered(sender ? &ipc->sender : &ipc->receiver, &own->config)) return denied;
+	if (!same_ref(request->scope, own->config.scope) || !same_ref(request->principal, own->config.owner))
+		return denied;
 
 	ipm_ea01_record_t *record = ipm_ea01_pending(own, request);
 	if (!record || !ipm_ea01_begin_observation(peer)) return denied;
@@ -412,13 +424,15 @@ bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 	const ipm_region_t state = {ipc, sizeof(*ipc)};
 	if (!separate_storage(state, source) || !separate_storage(state, target)) return false;
 	ipc->policy = *policy;
-	ipc->sender = endpoint(source);
-	ipc->receiver = endpoint(target);
 	ipc->channel = policy->channel;
 	ipc->buffer = policy->buffer;
 	ipc->bound = bind_side(ipc, &ipc->source, *source) && bind_side(ipc, &ipc->target, *target) &&
 		     ipm_ea01_independent(&ipc->source, &ipc->target) &&
 		     separate_buffer(ipc, (ipm_cbor_span_t){policy->storage, policy->capacity});
-	if (ipc->bound) ipc->source.created = created_channel;
+	if (ipc->bound) {
+		ipc->sender = endpoint(&ipc->source.config);
+		ipc->receiver = endpoint(&ipc->target.config);
+		ipc->source.created = created_channel;
+	}
 	return ipc->bound;
 }

@@ -4,6 +4,8 @@
  */
 
 #include "../src/ipc_mailbox.h"
+#include "../src/wire_write.h"
+#include "ea01.h"
 
 enum { AppPort = 12, SystemPort = 11 };
 
@@ -151,6 +153,31 @@ static void queue_unread_reply(ipm_ea01_ref_t sender, uint8_t marker) {
 #endif
 
 #ifdef IPM_TEST_IPC_GENERATION
+/* 停止済みの通信路でも、結果を読めるのは登録した制御主体だけ。 */
+static void check_control_generation(uint64_t epoch, bool stop) {
+	ipm_ea01_control_record_t *control = &system_side.control;
+	ipm_ea01_ref_t *principal = stop ? &control->stopper : &control->observer;
+	uint8_t frame[IpmFrameHeaderSize + 12], reply[IpmEa01ReferenceReplyCapacity];
+	size_t end = IpmFrameHeaderSize;
+	frame[end++] = 0x81;
+	frame[end++] = 0x82;
+	frame[end++] = stop ? 5 : 15;
+	end += ipm_write_cbor_uint(frame + end, epoch);
+	ipm_write_frame_header(frame, '0', stop ? IpmEa01ControlStop : IpmEa01ControlStatus,
+			       (uint32_t)(end - IpmFrameHeaderSize), stop ? 1 : 2);
+
+	const ipm_ea01_ref_t peer = channel.target.config.recipient;
+	++principal->generation;
+	if (ipm_ipc_receive(&channel, &channel.target, (ipm_ea01_source_t){*principal, peer},
+			    frame, end, reply, sizeof(reply))) finish(158);
+	--principal->generation;
+
+	const size_t length = ipm_ipc_receive(&channel, &channel.target, (ipm_ea01_source_t){*principal, peer},
+					     frame, end, reply, sizeof(reply));
+	if (length != end + 4 || reply[IpmFrameHeaderSize + 2] != 2 ||
+	    reply[length - 1] != IpmEa01ControlStopped) finish(159);
+}
+
 static void retire_recipient(bool delivered) {
 	/* 次世代にも同じ番号の要求がある。受領結果を旧台帳の一件だけに反映する。 */
 	static struct ipc_side successor;
@@ -172,6 +199,10 @@ static void retire_recipient(bool delivered) {
 
 	/* 旧 System の再照会にだけ元の受付を使用する。 */
 	channel.target.config = original;
+	check_control_generation(original.reference_epoch, true);
+	check_control_generation(original.reference_epoch, false);
+	static const char checked[] = "IPM: only original stop and status principals confirmed retirement\n";
+	call(Console, (uintptr_t)checked, sizeof(checked) - 1);
 }
 #endif
 

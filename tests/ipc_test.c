@@ -203,6 +203,32 @@ static void retired_endpoint(void) {
 	}
 }
 
+static void retired_control(void) {
+	for (unsigned i = 0; i < 8; ++i) {
+		struct fixture test;
+		setup(&test, 2, 6);
+		Assert(connect_channel(&test) && enqueue(&test, 2));
+
+		ipm_ea01_scope_config_t *side = &test.ipc.target.config;
+		ipm_ea01_control_record_t *control = side->controls.records;
+		ipm_ea01_control_record_t replacement = *control;
+		switch (i) {
+		case 0: control->target.generation++; break;
+		case 1: control->id.generation++; break;
+		case 2: control->stopper.generation++; break;
+		case 3: control->observer.generation++; break;
+		case 4: side->controls.records = &replacement; break;
+		case 5: side->controls.count = 0; break;
+		case 6: side->count--; break;
+		case 7: side->envelope_capacity--; break;
+		}
+
+		Assert(!receive(&test, 1) && test.ipc.closed && !test.ipc.pending.serial);
+		Assert(!test.copies && !control->closed && !replacement.closed);
+		Assert(test.ipc.sent == 1 && test.ipc.bytes == 3);
+	}
+}
+
 static void fixed_bytes_and_duplicates(void) {
 	struct fixture test;
 	setup(&test, 2, 6);
@@ -529,6 +555,7 @@ int main(void) {
 	RunTest(stop_with_full_ledgers);
 	RunTest(expiry_before_receive);
 	RunTest(retired_endpoint);
+	RunTest(retired_control);
 	RunTest(fixed_bytes_and_duplicates);
 	RunTest(separate_budgets_and_access);
 	RunTest(cancellation_before_disclosure);
