@@ -443,7 +443,7 @@ _Static_assert(StatusFrameLimit == IpmMemoryPublicationCapacity, "memory publica
 #ifdef IPM_TEST_PARENT_CUTOFF
 static ipm_memory_policy_t *cutoff_policy;
 #endif
-#if defined(IPM_TEST_SHARE_MAP) || defined(IPM_TEST_SECOND_USE) || defined(IPM_TEST_SHORTEN) || (defined(IPM_TEST_PARENT_CUTOFF) && IPM_MAPPING_LIMIT == 1)
+#if defined(IPM_TEST_TRANSFER) || defined(IPM_TEST_SHARE_MAP) || defined(IPM_TEST_SECOND_USE) || defined(IPM_TEST_SHORTEN) || (defined(IPM_TEST_PARENT_CUTOFF) && IPM_MAPPING_LIMIT == 1)
 enum { MappingUses = 2 };
 #else
 enum { MappingUses = IPM_MAPPING_LIMIT };
@@ -582,6 +582,10 @@ static void require_memory_stop(ipm_memory_policy_t *policy) {
 
 /* The measured boot registry owns the scope, parent grant and stop record.
  * Only the protected receiver can modify them during this boot. */
+#ifdef IPM_TEST_TRANSFER
+static bool clear_mapping(void *context, ipm_ea01_ref_t region);
+#endif
+
 static ipm_memory_capability_t serve(
 	const struct boot_prefix *info, const volatile void *window, size_t window_size,
 	ipm_eap1_status_session_t *session, void *context,
@@ -596,6 +600,9 @@ static ipm_memory_capability_t serve(
 #elif defined(IPM_TEST_SHARE_MAP)
 	enum { WindowOwner = 4, WindowRights = IpmMemoryRead | IpmMemoryMap,
 	       ParentRights = WindowRights | IpmMemoryDelegate | IpmMemoryTransfer };
+#elif defined(IPM_TEST_TRANSFER)
+	enum { WindowOwner = 1, WindowRights = IpmMemoryRead | IpmMemoryMap | IpmMemoryTransfer,
+	       ParentRights = WindowRights | IpmMemoryDelegate };
 #elif defined(IPM_TEST_UNMAP_RIGHTS)
 	enum { WindowOwner = 1, WindowRights = IpmMemoryRead | IpmMemoryMap | IpmMemoryUnlink,
 	       ParentRights = WindowRights | IpmMemoryDelegate };
@@ -672,6 +679,10 @@ static ipm_memory_capability_t serve(
 	    !ipm_memory_certify(&policy))
 		finish(2);
 	policy.fallback = control.target;
+#ifdef IPM_TEST_TRANSFER
+	ipm_ownership_t ownership = {.frames = &frames, .recipient = registered[3].ref, .clear = clear_mapping};
+	policy.ownership = &ownership;
+#endif
 #ifdef IPM_TEST_MEMORY_SHARE
 	ipm_share_slot_t share = {
 		.scope = config.scope,
@@ -1215,6 +1226,23 @@ static ipm_memory_capability_t serve(
 #endif
 	if (release.released != ReleasedMask || !control.closed || control.phase != IpmEa01ControlStopped)
 		finish(126);
+#endif
+#ifdef IPM_TEST_TRANSFER
+	const ipm_memory_object_t *next = &ownership.successor;
+	if (!policy.gate_closed || !control.closed || control.phase != IpmEa01ControlStopped ||
+	    objects[5].value.capability.remaining) finish(131);
+#ifdef IPM_TEST_TRANSFER_DIRTY
+	if (!policy.quarantined || next->ref.id || ipm_frame_zeroed(policy.allocation) ||
+	    !same_ref(policy.allocation->ticket.domain, registered[1].ref)) finish(136);
+	static const char moved[] = "EA transfer: last byte changed; no successor published\n";
+#else
+	if (policy.quarantined || next->ref.id != 2 || next->ref.generation != 2 ||
+	    !same_ref(next->value.region.reader, registered[3].ref) || !next->value.region.initialized ||
+	    !same_ref(policy.allocation->ticket.domain, next->ref) || !ipm_frame_zeroed(policy.allocation))
+		finish(131);
+	static const char moved[] = "EA transfer: generation 2 owned by IPM; full window zeroed\n";
+#endif
+	call(Console, (uintptr_t)moved, sizeof(moved) - 1);
 #endif
 	return objects[5].value.capability;
 }

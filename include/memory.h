@@ -225,6 +225,8 @@ typedef struct ipm_memory_policy {
 	struct ipm_share_slot *share;
 	/* 割り当てを停止資格で解除する場合に限り登録する。 */
 	struct ipm_mapping_release *release;
+	/* 旧世代の記録を保持したまま、新所有者の領域を別枠で確定する。 */
+	struct ipm_ownership *ownership;
 } ipm_memory_policy_t;
 
 /* 保護された提供元が、発行と直列化して新しい台帳を通知する。 */

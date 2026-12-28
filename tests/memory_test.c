@@ -1288,6 +1288,68 @@ static ipm_ea01_submit_t setup_release(struct fixture *test, ipm_mapping_release
 	return setup_release_policy(test, release, NULL, false);
 }
 
+static bool clear_owned_region(void *context, ipm_ea01_ref_t region) {
+	struct fixture *test = context;
+	Assert(test->policy.gate_closed && test->policy.release->phase == IpmMappingStopped);
+	Assert(region.id == 2 && region.generation == 1);
+	Assert(!test->objects[4].value.capability.remaining);
+	return true;
+}
+
+static void transfer_requires_full_authority_after_stop(void) {
+	static const uint8_t name[] = "::ea::core::memory_transfer";
+	static const uint8_t args[] = {0x82, 0x82, 2, 1, 0x82, 4, 1};
+	static const uint8_t unlink[] = "::ea::core::memory_unmap";
+	static const uint8_t selected[] = {0x81, 0x82, 21, 3};
+	const ipm_ea01_control_record_t control = {
+		.target = {5, 1}, .id = {9, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+
+	for (unsigned mode = 0; mode < 3; ++mode) {
+		struct fixture test;
+		setup(&test);
+		ipm_memory_object_t original[7];
+		test.objects[4].value.capability.remaining = 2;
+		test.expected_remaining = 1;
+		test.objects[4].value.capability.rights |= IpmMemoryTransfer;
+		if (mode != 0) test.objects[5].value.capability.rights |= IpmMemoryTransfer;
+		if (mode != 1) test.objects[5].value.capability.range.length = 8192;
+		memcpy(original, test.objects, sizeof(original));
+		test.policy.registered = original;
+		test.policy.registered_count = test.policy.count;
+		test.policy.fallback = control.target;
+
+		ipm_mapping_release_t release = {
+			.mapping = {21, 3}, .scope = {11, 1}, .control = &control, .observe = stopped_mapping};
+		ipm_ownership_t ownership = {
+			.frames = &test.frames, .recipient = {4, 1}, .clear = clear_owned_region};
+		test.policy.release = &release;
+		test.policy.ownership = &ownership;
+
+		ipm_ea01_submit_t map = request;
+		map.scope = release.scope;
+		Assert(ipm_memory_issue(&test.policy, &map).outcome == IpmEa01OutcomeSuccess);
+		ipm_ea01_submit_t move = map;
+		move.serial = 8;
+		move.operation = (ipm_cbor_span_t){name, sizeof(name) - 1};
+		move.arguments = (ipm_cbor_span_t){args, sizeof(args)};
+		Assert(ipm_memory_issue(&test.policy, &move).phase == IpmEa01NotIssued);
+
+		ipm_ea01_submit_t stop = map;
+		stop.serial = 9;
+		stop.authority = control.target;
+		stop.operation = (ipm_cbor_span_t){unlink, sizeof(unlink) - 1};
+		stop.arguments = (ipm_cbor_span_t){selected, sizeof(selected)};
+		test.closes = 1;
+		Assert(ipm_memory_issue(&test.policy, &stop).outcome == IpmEa01OutcomeSuccess);
+		move.serial = 10;
+		const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &move);
+		Assert(result.phase == (mode == 2 ? IpmEa01Completed : IpmEa01NotIssued));
+		Assert(ownership.successor.ref.generation == (mode == 2 ? 2 : 0));
+		Assert(test.objects[4].value.capability.remaining == (mode == 2 ? 0 : 1));
+		Assert(ipm_memory_issue(&test.policy, &move).phase == IpmEa01NotIssued);
+	}
+}
+
 static void unmap_before_capacity_requires_a_confirmed_row(void) {
 	for (unsigned confirmed = 0; confirmed < 2; ++confirmed) {
 		struct fixture test;
@@ -2188,6 +2250,7 @@ int main(void) {
 	RunTest(prepares_authorized_share);
 	RunTest(commits_share_once);
 	RunTest(maps_only_current_share);
+	RunTest(transfer_requires_full_authority_after_stop);
 	RunTest(unmap_before_capacity_requires_a_confirmed_row);
 	RunTest(unmap_loss_closes_parent_before_return);
 	RunTest(unmap_checks_both_rights_and_original_lineage);

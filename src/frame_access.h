@@ -71,6 +71,15 @@ bool ipm_frame_share(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
 		     const volatile void *window, size_t size);
 bool ipm_frame_zeroed(const ipm_frame_slot_t *slot);
 
+typedef struct ipm_ownership {
+	ipm_frame_table_t *frames;
+	ipm_ea01_ref_t recipient;
+	bool (*clear)(void *context, ipm_ea01_ref_t region);
+	ipm_memory_object_t successor;
+} ipm_ownership_t;
+
+bool ipm_frame_transfer(ipm_memory_policy_t *policy, const ipm_memory_object_t *region);
+
 bool ipm_frame_reserve(ipm_frame_table_t *table, const ipm_memory_policy_t *policy,
 		       const ipm_frame_plan_t *plans, size_t count, ipm_frame_ticket_t *tickets);
 bool ipm_frame_close(ipm_frame_table_t *table, ipm_frame_ticket_t ticket);

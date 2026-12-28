@@ -1422,6 +1422,36 @@ static void release_second_mapping(void) {
 #endif
 
 #ifdef IPM_TEST_UNMAP
+#ifdef IPM_TEST_TRANSFER
+static void transfer_mapping(void) {
+	uint8_t ack[] = {0x82, 0x82, 11, 1, 9};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	uint8_t body[] = {
+		0x8a, 0x82, 11, 1, 10, 0, 0x78, 27,
+		':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':',
+		'm', 'e', 'm', 'o', 'r', 'y', '_', 't', 'r', 'a', 'n', 's', 'f', 'e', 'r',
+		1, 0x82, 1, 1, 0x82, MappingAuthority, 1, 0xf6, 0x82, 1, 1,
+		0x82, 0x82, 2, 1, 0x82, 4, 2};
+	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 10, 0, 2, IpmEa01ReasonDenied, 0xf6};
+#ifdef IPM_TEST_TRANSFER_DIRTY
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 11, 3, 0, 7, 0xf6};
+#else
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 11, 2, 1, 0, 0xf6};
+#endif
+
+	request(IpmEa01Ack, 25, ack, sizeof(ack), retired, sizeof(retired));
+	request(IpmEa01Submit, 26, body, sizeof(body), refused, sizeof(refused));
+	ack[4] = 10;
+	request(IpmEa01Ack, 27, ack, sizeof(ack), retired, sizeof(retired));
+	body[4] = 11;
+	body[sizeof(body) - 1] = 1;
+	request(IpmEa01Submit, 28, body, sizeof(body), done, sizeof(done));
+	request(IpmEa01Submit, 29, body, sizeof(body), done, sizeof(done));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(134);
+	report("EA transfer: stale recipient denied; replay retained private pages\n");
+}
+#endif
+
 static void release_mapping(void) {
 	uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
@@ -1925,6 +1955,9 @@ static void test_submit(void) {
 	report("EA01 SUBMIT: mapped page observed; replay and STATUS match\n");
 #ifdef IPM_TEST_UNMAP
 	release_mapping();
+#ifdef IPM_TEST_TRANSFER
+	transfer_mapping();
+#endif
 #endif
 	submit[4] = 8;
 	request(IpmEa01Submit, 6, submit, sizeof(submit), denied, sizeof(denied));

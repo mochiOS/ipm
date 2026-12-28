@@ -17,6 +17,22 @@
 
 static volatile uint8_t window[WindowSize] __attribute__((section(".ea_mapping"), used));
 
+#ifdef IPM_TEST_TRANSFER
+static bool clear_mapping(void *context, ipm_ea01_ref_t region) {
+	const ipm_eap1_status_session_t *session = context;
+	/* 停止後、共有していなかった部分にも検査用の値を残す。 */
+	for (size_t i = 0; i < sizeof(window); ++i) window[i] = 0xa5;
+	if (call3(ClearMapping, session->boot_epoch, region.id, region.generation + 1) == 0) finish(132);
+	if (window[0] != 0xa5 || window[sizeof(window) - 1] != 0xa5) finish(133);
+	if (call3(ClearMapping, session->boot_epoch, region.id, region.generation) != 0) return false;
+	if (call3(ClearMapping, session->boot_epoch, region.id, region.generation) == 0) finish(135);
+#ifdef IPM_TEST_TRANSFER_DIRTY
+	window[sizeof(window) - 1] = 1;
+#endif
+	return true;
+}
+#endif
+
 #ifdef IPM_TEST_DIRTY_WINDOW
 static void test_window_write(uint8_t value) {
 	window[sizeof(window) - 1] = value;

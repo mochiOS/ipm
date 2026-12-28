@@ -5,6 +5,7 @@
 
 #include "memory.h"
 #include "memory_claim.h"
+#include "frame_access.h"
 #include "ea01_ref.h"
 #include "ea01_result.h"
 #include "transition.h"
@@ -134,7 +135,7 @@ static bool authorize(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t
 	ipm_ea01_ref_t current = submit->authority;
 	const ipm_memory_capability_t *child = NULL;
 	uint64_t required = operation | mapping->rights;
-	const uint64_t allowed = MemoryRights | operation | (policy->share ? IpmMemoryTransfer : 0);
+	const uint64_t allowed = MemoryRights | operation | ((policy->share || policy->ownership) ? IpmMemoryTransfer : 0);
 
 	for (;;) {
 		ipm_memory_object_t *object = active(policy, current, IpmCapability);
@@ -301,7 +302,7 @@ static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 /* 旧計画の写しからアクセス条件を再構築する。再発行や残高の復元は行わない。 */
 bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mapping_t *previous,
 			    ipm_ea01_ref_t authority) {
-	if (!policy || policy->share || !previous || !policy->plan_size || policy->quarantined ||
+	if (!policy || policy->share || (policy->ownership && policy->gate_closed) || !previous || !policy->plan_size || policy->quarantined ||
 	    !previous->count || previous->count > IpmMemoryMaxLineage) return false;
 
 	/* 解除を開始した表から旧計画を再認可しない。発行準備中の親権限の再検査は維持する。 */
@@ -632,6 +633,54 @@ static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submi
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
+/* 旧所有者が解除した専有領域を、起動時に指定された主体へ一度だけ渡す。 */
+static ipm_ea01_result_t transfer_region(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit) {
+	ipm_ownership_t *next = policy->ownership;
+	const ipm_mapping_release_t *release = policy->release;
+	if (!next || !next->clear || !next->frames || next->successor.ref.id || !policy->registered ||
+	    policy->gate_closed || policy->quarantined || policy->batch || policy->share || !policy->plan_size ||
+	    !release || !release->control || release->control->closed || release->phase != IpmMappingStopped ||
+	    !same_ref(release->scope, submit->scope) || !same_ref(release->single.principal, submit->principal) ||
+	    !submit->serial || submit->delegated || !policy->permit || policy->permit->stop)
+		return refuse(IpmEa01ReasonDenied);
+
+	ipm_cbor_reader_t reader = {.buf = submit->arguments.data, .len = submit->arguments.len};
+	ipm_ea01_ref_t source, recipient;
+	uint64_t fields;
+	if (!reader.buf || ipm_cbor_read_array(&reader, &fields) != IpmCborOk || fields != 2 ||
+	    !read_ref(&reader, &source) || !read_ref(&reader, &recipient) || ipm_cbor_finish(&reader) != IpmCborOk)
+		return refuse(IpmEa01ReasonInvalid);
+	if (!same_ref(source, release->single.region) || source.generation == UINT64_MAX ||
+	    !same_ref(recipient, next->recipient) || recipient.id == submit->principal.id ||
+	    !ipm_memory_certify(policy) || !active(policy, recipient, IpmPrincipal))
+		return refuse(IpmEa01ReasonDenied);
+
+	const ipm_memory_object_t *region = active(policy, source, IpmMemoryRegion);
+	if (!region || !same_ref(region->value.region.reader, submit->principal) ||
+	    !ipm_memory_check_window(policy, region)) return refuse(IpmEa01ReasonDenied);
+
+	/* 移転には割り当てた部分だけでなく、領域全体に対する権限が必要。 */
+	ipm_memory_mapping_t access = {
+		.principal = submit->principal, .region = source, .extent = region->value.region.claim};
+	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
+	if (!authorize(policy, submit, &access, charges, IpmMemoryTransfer) ||
+	    requires_timed_cpu(policy, charges, access.count)) return refuse(IpmEa01ReasonDenied);
+	if (policy->rules) {
+		const ipm_ea01_reason_t reason = check_candidate(policy, submit, &access, charges, IpmMemoryTransfer, false);
+		if (reason != IpmEa01ReasonNone) return refuse(reason);
+	}
+	const ipm_ea01_reason_t reason = spend_budget(policy, access.count, charges);
+	if (reason != IpmEa01ReasonNone) return refuse(reason);
+
+	policy->gate_closed = true;
+	ipm_invalidate(&policy->registry);
+	if (!ipm_frame_transfer(policy, region)) {
+		policy->quarantined = true;
+		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+	}
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
 bool ipm_memory_is_unmap(const ipm_ea01_submit_t *submit) {
 	static const char name[] = "::ea::core::memory_unmap";
 	return submit && submit->version == 1 && submit->operation.data &&
@@ -645,6 +694,13 @@ ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submi
 	    policy->close == NULL || submit == NULL || submit->operation.data == NULL)
 		return refuse(IpmEa01ReasonInvalid);
 
+	if (policy->ownership) {
+		static const char transfer[] = "::ea::core::memory_transfer";
+		if (policy->gate_closed) return refuse(IpmEa01ReasonDenied);
+		if (submit->version == 1 && submit->operation.len == sizeof(transfer) - 1 &&
+		    !memcmp(submit->operation.data, transfer, sizeof(transfer) - 1))
+			return transfer_region(policy, submit);
+	}
 	if (policy->release && ipm_memory_is_unmap(submit)) return unmap(policy, submit);
 
 	if (policy->share) {

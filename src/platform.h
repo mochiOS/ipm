@@ -33,6 +33,7 @@ enum {
 	ReadView = 0x45410107,
 	ReadViewPlan = 0x4541012a,
 	ReleaseMapping = 0x45410141,
+	ClearMapping = 0x45410142,
 	LogicalStop = 0x4541012b,
 	CheckLogicalResume = 0x4541012c,
 	SealLogicalResume = 0x4541012d,

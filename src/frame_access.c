@@ -174,6 +174,38 @@ static ipm_frame_slot_t *lookup(ipm_frame_table_t *table, ipm_frame_ticket_t tic
 	return NULL;
 }
 
+/* 旧枠を解放せず、停止と全範囲の初期化を確認してから所有者を切り替える。 */
+bool ipm_frame_transfer(ipm_memory_policy_t *policy, const ipm_memory_object_t *region) {
+	if (!policy || !region || !policy->ownership || !policy->release ||
+	    policy->release->phase != IpmMappingStopped || !policy->gate_closed || policy->quarantined ||
+	    !policy->allocation || !same_ref(policy->release->single.region, region->ref)) return false;
+
+	ipm_ownership_t *next = policy->ownership;
+	ipm_frame_table_t *table = next->frames;
+	if (!table || !next->clear || !valid_ref(next->recipient) || next->successor.ref.id ||
+	    region->ref.generation == UINT64_MAX || !next->clear(policy->context, region->ref))
+		return false;
+
+	if (!acquire(table)) return false;
+	ipm_frame_slot_t *slot = lookup(table, policy->allocation->ticket);
+	const bool ready = slot && slot == policy->allocation && table->sequence < UINT64_MAX &&
+		slot->owner == policy && slot->mode == IpmFixedRegion && !slot->writer.id &&
+		same_ref(slot->reader, region->value.region.reader) && same_ref(slot->ticket.domain, region->ref) &&
+		slot->ticket.epoch == region->version && ipm_frame_zeroed(slot);
+	if (ready) {
+		ipm_memory_object_t successor = *region;
+		successor.ref.generation++;
+		successor.version = 1;
+		successor.value.region.reader = next->recipient;
+
+		slot->ticket = (ipm_frame_ticket_t){++table->sequence, successor.ref, successor.version};
+		slot->reader = next->recipient;
+		next->successor = successor;
+	}
+	unlock(table);
+	return ready;
+}
+
 bool ipm_frame_close(ipm_frame_table_t *table, ipm_frame_ticket_t ticket) {
 	if (!acquire(table)) return false;
 	ipm_frame_slot_t *slot = lookup(table, ticket);
