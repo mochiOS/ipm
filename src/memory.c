@@ -62,6 +62,26 @@ static bool read_mapping(ipm_cbor_span_t args, ipm_memory_mapping_t *mapping) {
 	       ipm_cbor_finish(&reader) == IpmCborOk;
 }
 
+/* 共有の受理と受信者の割り当ては別の要求。固定した原本と確定記録の両方を照合する。 */
+static bool permits_reader(const ipm_memory_policy_t *policy, const ipm_memory_object_t *region,
+			   ipm_ea01_ref_t principal) {
+	const ipm_share_slot_t *slot = policy->share;
+	if (!slot) return same_ref(principal, region->value.region.reader);
+	if (!slot->serial || slot->closed || policy->gate_closed || !policy->registered ||
+	    !active(policy, principal, IpmPrincipal)) return false;
+
+	const ipm_memory_transfer_t *grant = &slot->grant;
+	const ipm_memory_transfer_t *accepted = &slot->claim.transfer;
+	const ipm_memory_range_t extent = region->value.region.claim;
+	return same_ref(grant->recipient, principal) && same_ref(accepted->recipient, principal) &&
+	       same_ref(grant->sender, region->value.region.reader) && same_ref(accepted->sender, grant->sender) &&
+	       same_ref(grant->region, region->ref) && same_ref(accepted->region, region->ref) &&
+	       grant->version == region->version && accepted->version == region->version &&
+	       grant->rights == IpmMemoryRead && accepted->rights == IpmMemoryRead &&
+	       grant->extent.length == extent.length && accepted->extent.length == extent.length &&
+	       covers(extent, grant->extent) && covers(extent, accepted->extent);
+}
+
 /* 起動時に固定した読取り専用の窓だけを対象に、受信者と要求範囲を照合する。 */
 static bool resolve_mapping(ipm_memory_policy_t *policy, ipm_ea01_ref_t principal,
 			    ipm_memory_mapping_t *mapping) {
@@ -69,7 +89,7 @@ static bool resolve_mapping(ipm_memory_policy_t *policy, ipm_ea01_ref_t principa
 	const ipm_memory_object_t *region = active(policy, mapping->region, IpmMemoryRegion);
 	if (space == NULL || region == NULL ||
 	    !same_ref(principal, space->value.space.principal) ||
-	    !same_ref(principal, region->value.region.reader) ||
+	    !permits_reader(policy, region, principal) ||
 	    mapping->rights != IpmMemoryRead ||
 	    !contains(space->value.space.gpa, space->value.space.length,
 		      mapping->gpa, mapping->length))
@@ -114,7 +134,7 @@ static bool authorize(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t
 	ipm_ea01_ref_t current = submit->authority;
 	const ipm_memory_capability_t *child = NULL;
 	uint64_t required = operation | mapping->rights;
-	const uint64_t allowed = MemoryRights | operation;
+	const uint64_t allowed = MemoryRights | operation | (policy->share ? IpmMemoryTransfer : 0);
 
 	for (;;) {
 		ipm_memory_object_t *object = active(policy, current, IpmCapability);
@@ -260,7 +280,8 @@ static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 		if (!project_charge(&candidate, charges[i])) return IpmEa01ReasonEvaluationError;
 	}
 
-	const uint64_t operation = policy->share ? IpmMemoryTransfer | IpmMemoryDelegate : IpmMemoryMap;
+	const bool sharing = policy->share && same_ref(submit->scope, policy->share->scope);
+	const uint64_t operation = sharing ? IpmMemoryTransfer | IpmMemoryDelegate : IpmMemoryMap;
 	const ipm_observation_t context = {
 		.request = submit, .mapping = mapping, .resources = policy,
 		.memory_rights = operation | mapping->rights};
@@ -456,13 +477,42 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 	return result;
 }
 
+/* 共有を認可した系統を割り当ての祖先に限定し、全件を同じ停止ゲートに含める。
+ * charges は子から根の順、記録の lineage は識別子の昇順。 */
+static bool shared_ancestors(const ipm_share_candidate_t *claim, ipm_memory_object_t *const *charges,
+			     size_t count) {
+	if (!claim->count || claim->count >= count) return false;
+
+	const size_t first = count - claim->count;
+	if (!same_ref(charges[first]->value.capability.holder, claim->transfer.sender)) return false;
+
+	const uint64_t required = IpmMemoryRead | IpmMemoryDelegate | IpmMemoryTransfer;
+	for (size_t i = first; i < count; i++) {
+		const ipm_memory_object_t *object = charges[i];
+		const ipm_memory_capability_t *cap = &object->value.capability;
+		if ((cap->rights & cap->mask & required) != required ||
+		    !permits_extent(cap, claim->transfer.extent)) return false;
+
+		size_t at = 0;
+		while (at < claim->count && !same_ref(claim->lineage[at].ref, object->ref)) at++;
+		if (at == claim->count || claim->lineage[at].version != object->version) return false;
+	}
+	return true;
+}
+
 ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submit) {
 	static const char name[] = "::ea::core::memory_map";
 	ipm_memory_policy_t *policy = context;
 	if (policy == NULL || policy->objects == NULL ||
 	    policy->close == NULL || submit == NULL || submit->operation.data == NULL)
 		return refuse(IpmEa01ReasonInvalid);
-	if (policy->share) return accept_share(policy, submit);
+	if (policy->share) {
+		const ipm_share_slot_t *slot = policy->share;
+		if (same_ref(submit->scope, slot->scope)) return accept_share(policy, submit);
+		if (!valid_ref(slot->recipient_scope) || !same_ref(submit->scope, slot->recipient_scope) ||
+		    submit->delegated || !submit->serial || policy->batch)
+			return refuse(IpmEa01ReasonDenied);
+	}
 	if (!policy->publish) return refuse(IpmEa01ReasonInvalid);
 	if (submit->version != 1 || submit->operation.len != sizeof(name) - 1 ||
 	    memcmp(submit->operation.data, name, sizeof(name) - 1) != 0)
@@ -474,7 +524,8 @@ ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submi
 		return refuse(IpmEa01ReasonInvalid);
 	if (!ipm_memory_certify(policy) ||
 	    !resolve_mapping(policy, submit->principal, &mapping) ||
-	    !authorize(policy, submit, &mapping, charges, IpmMemoryMap))
+	    !authorize(policy, submit, &mapping, charges, IpmMemoryMap) ||
+	    (policy->share && !shared_ancestors(&policy->share->claim, charges, mapping.count)))
 		return refuse(IpmEa01ReasonDenied);
 
 	if (requires_timed_cpu(policy, charges, mapping.count))

@@ -64,7 +64,7 @@ static bool close_gate(void *context, ipm_ea01_ref_t target) {
 	return ++test->closes > 1;
 }
 
-static void setup(struct fixture *test) {
+static void setup_reader(struct fixture *test, ipm_ea01_ref_t reader) {
 	const ipm_memory_capability_t child = {
 		.holder = {1, 1}, .target = {2, 1}, .parent = {5, 1},
 		.range = {{17, 2}, 4096, 4096},
@@ -75,7 +75,7 @@ static void setup(struct fixture *test) {
 		.objects = {
 			{.ref = {1, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
 			{{2, 1}, 1, IpmMemoryRegion, IpmActive,
-			 {.region = {{{17, 2}, 4096, 8192}, {1, 1}, true}}},
+			 {.region = {{{17, 2}, 4096, 8192}, reader, true}}},
 			{{3, 1}, 1, IpmAddressSpace, IpmActive,
 			 {.space = {{1, 1}, 0x32000, 4096}}},
 			{.ref = {4, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
@@ -88,6 +88,10 @@ static void setup(struct fixture *test) {
 			{{9, 1}, 1, IpmCapability, IpmActive, {.capability = child}}},
 		.result = {IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone}};
 	Assert(ipm_frame_bind(&test->frames, &test->policy, &test->objects[1], ram + 4096, 8192));
+}
+
+static void setup(struct fixture *test) {
+	setup_reader(test, (ipm_ea01_ref_t){1, 1});
 }
 
 static void denied(struct fixture *test) {
@@ -1133,6 +1137,60 @@ static void replay_preserves_share_after_stop(void) {
 	Assert(!test.objects[4].value.capability.remaining && !test.objects[5].value.capability.remaining);
 }
 
+static void maps_only_current_share(void) {
+	struct fixture test;
+	setup_reader(&test, (ipm_ea01_ref_t){4, 1});
+	ipm_memory_capability_t *parent = &test.objects[4].value.capability;
+	parent->rights |= IpmMemoryTransfer;
+	parent->remaining = 2;
+	ipm_memory_object_t original[7];
+	memcpy(original, test.objects, sizeof(original));
+	test.policy.registered = original;
+	test.policy.registered_count = test.policy.count;
+
+	ipm_share_slot_t slot = {
+		.scope = {17, 1}, .recipient_scope = {11, 1},
+		.grant = {.sender = {4, 1}, .recipient = {1, 1}, .region = {2, 1},
+			  .version = 1, .extent = parent->range, .rights = IpmMemoryRead}};
+	test.policy.share = &slot;
+	ipm_ea01_submit_t map = request;
+	map.scope = slot.recipient_scope;
+	Assert(ipm_memory_issue(&test.policy, &map).phase == IpmEa01NotIssued);
+	Assert(parent->remaining == 2 && !test.issued);
+
+	static const uint8_t name[] = "::ea::core::memory_share";
+	static const uint8_t args[] = {0x83, 0x82, 2, 1, 0x82, 1, 1, IpmMemoryRead};
+	const ipm_ea01_submit_t share = {
+		.scope = slot.scope, .serial = 1, .principal = slot.grant.sender,
+		.authority = test.objects[4].ref, .version = 1,
+		.operation = {name, sizeof(name) - 1}, .arguments = {args, sizeof(args)}};
+	Assert(ipm_memory_issue(&test.policy, &share).outcome == IpmEa01OutcomeSuccess);
+	Assert(parent->remaining == 1 && !test.issued);
+
+	map.scope.generation++;
+	Assert(ipm_memory_issue(&test.policy, &map).phase == IpmEa01NotIssued);
+	map.scope = slot.recipient_scope;
+	slot.claim.lineage[0].version++;
+	Assert(ipm_memory_issue(&test.policy, &map).phase == IpmEa01NotIssued);
+	slot.claim.lineage[0].version--;
+	slot.claim.transfer.recipient.generation++;
+	Assert(ipm_memory_issue(&test.policy, &map).phase == IpmEa01NotIssued);
+	slot.claim.transfer.recipient.generation--;
+	parent->mask &= ~(uint64_t)IpmMemoryTransfer;
+	Assert(ipm_memory_issue(&test.policy, &map).phase == IpmEa01NotIssued);
+	parent->mask = UINT64_MAX;
+	Assert(parent->remaining == 1 && !test.issued);
+
+	ipm_boot_rules_t rules = {0};
+	Assert(mapping_rule(&rules, &test, IpmMemoryMap));
+	Assert(ipm_memory_issue(&test.policy, &map).outcome == IpmEa01OutcomeSuccess);
+	Assert(test.issued == 1 && !parent->remaining && test.mapping.principal.id == 1);
+	Assert(!ipm_memory_revoke(&test.policy, test.objects[4].ref));
+	Assert(slot.closed && !ipm_memory_reauthorize(&test.policy, &test.mapping, map.authority));
+	Assert(ipm_memory_issue(&test.policy, &map).phase == IpmEa01NotIssued);
+	Assert(test.issued == 1);
+}
+
 static void commits_share_once(void) {
 	struct fixture test;
 	ipm_share_slot_t slot;
@@ -1893,6 +1951,7 @@ int main(void) {
 	RunTest(checks_canonical_arguments);
 	RunTest(prepares_authorized_share);
 	RunTest(commits_share_once);
+	RunTest(maps_only_current_share);
 	RunTest(replay_preserves_share_after_stop);
 	RunTest(share_failure_preserves_budgets);
 	RunTest(shares_ancestor_budget_across_siblings);

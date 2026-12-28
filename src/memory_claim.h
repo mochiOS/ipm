@@ -56,6 +56,8 @@ typedef struct ipm_share_candidate {
 /* 停止後も受理した要求と消費の履歴を残す。 */
 typedef struct ipm_share_slot {
 	ipm_ea01_ref_t scope;
+	/* 受信者が別途 MAP を申請できる窓。未設定なら共有記録だけを扱う。 */
+	ipm_ea01_ref_t recipient_scope;
 	ipm_memory_transfer_t grant;
 	ipm_share_candidate_t claim;
 	uint64_t serial;

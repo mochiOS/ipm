@@ -412,7 +412,7 @@ _Static_assert(StatusFrameLimit == IpmMemoryPublicationCapacity, "memory publica
 #ifdef IPM_TEST_PARENT_CUTOFF
 static ipm_memory_policy_t *cutoff_policy;
 #endif
-#if defined(IPM_TEST_SECOND_USE) || defined(IPM_TEST_SHORTEN) || (defined(IPM_TEST_PARENT_CUTOFF) && IPM_MAPPING_LIMIT == 1)
+#if defined(IPM_TEST_SHARE_MAP) || defined(IPM_TEST_SECOND_USE) || defined(IPM_TEST_SHORTEN) || (defined(IPM_TEST_PARENT_CUTOFF) && IPM_MAPPING_LIMIT == 1)
 enum { MappingUses = 2 };
 #else
 enum { MappingUses = IPM_MAPPING_LIMIT };
@@ -542,16 +542,21 @@ static ipm_memory_capability_t serve(
 					  const ipm_memory_mapping_t *, ipm_cbor_span_t),
 	bool (*close_mapping)(void *, ipm_ea01_ref_t),
 	ipm_ea01_control_phase_t (*observe_mapping)(void *, ipm_ea01_ref_t)) {
-	/* 試験用の共有権限と通常の割り当て権限は同時に発行しない。 */
+	/* 受信者に与える割り当て権限と、提供元の移転権限を分離する。 */
 #ifdef IPM_TEST_MEMORY_SHARE
-	enum { WindowRights = IpmMemoryRead | IpmMemoryTransfer | IpmMemoryDelegate };
+	enum { WindowOwner = 1, WindowRights = IpmMemoryRead | IpmMemoryTransfer | IpmMemoryDelegate,
+	       ParentRights = WindowRights };
+#elif defined(IPM_TEST_SHARE_MAP)
+	enum { WindowOwner = 4, WindowRights = IpmMemoryRead | IpmMemoryMap,
+	       ParentRights = WindowRights | IpmMemoryDelegate | IpmMemoryTransfer };
 #else
-	enum { WindowRights = IpmMemoryRead | IpmMemoryMap };
+	enum { WindowOwner = 1, WindowRights = IpmMemoryRead | IpmMemoryMap,
+	       ParentRights = WindowRights | IpmMemoryDelegate };
 #endif
 	static const ipm_memory_object_t registered[] = {
 		{.ref = {1, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
 		{{2, 1}, 1, IpmMemoryRegion, IpmActive,
-		 {.region = {{{1, 1}, 0, WindowSize}, {1, 1}, true}}},
+		 {.region = {{{1, 1}, 0, WindowSize}, {WindowOwner, 1}, true}}},
 		{{3, 1}, 1, IpmAddressSpace, IpmActive, {.space = {{1, 1}, 0x32000, WindowSize}}},
 		{.ref = {4, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
 		{{8, 1}, 1, IpmCapability, IpmActive,
@@ -563,7 +568,7 @@ static ipm_memory_capability_t serve(
 				 .mask = UINT64_MAX}}},
 		{{10, 1}, 2, IpmCapability, IpmActive,
 		 {.capability = {.holder = {4, 1}, .target = {2, 1}, .range = {{1, 1}, 0, WindowSize},
-				 .rights = WindowRights | IpmMemoryDelegate,
+				 .rights = ParentRights,
 #ifdef IPM_TEST_TIMED_PARENT
 				 .deadline = &test_deadline,
 #endif
@@ -624,6 +629,13 @@ static ipm_memory_capability_t serve(
 			  .region = registered[1].ref, .version = registered[1].version,
 			  .extent = registered[1].value.region.claim, .rights = IpmMemoryRead}};
 	policy.share = &share;
+#elif defined(IPM_TEST_SHARE_MAP)
+	ipm_share_slot_t share = {
+		.scope = {19, 1}, .recipient_scope = config.scope,
+		.grant = {.sender = registered[3].ref, .recipient = registered[0].ref,
+			  .region = registered[1].ref, .version = registered[1].version,
+			  .extent = registered[1].value.region.claim, .rights = IpmMemoryRead}};
+	policy.share = &share;
 #endif
 	ipm_boot_rules_t rules;
 #if defined(IPM_TEST_SEAL) || defined(IPM_TEST_PAIR) || defined(IPM_EXTERNAL_OBJECTS)
@@ -667,6 +679,22 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_TEST_STAGED_REPAIR
 	test_staged_repair(&rules);
 #endif
+#endif
+
+#ifdef IPM_TEST_SHARE_MAP
+	/* IPM が自分の固定枠を提供する。System の通信窓からはこの要求を送れない。 */
+	static const uint8_t operation[] = "::ea::core::memory_share";
+	static const uint8_t args[] = {0x83, 0x82, 2, 1, 0x82, 1, 1, IpmMemoryRead};
+	const ipm_ea01_submit_t offer = {
+		.scope = share.scope, .serial = 1, .principal = share.grant.sender,
+		.authority = control.target, .version = 1,
+		.operation = {operation, sizeof(operation) - 1}, .arguments = {args, sizeof(args)}};
+	const ipm_ea01_result_t accepted = ipm_memory_issue(&policy, &offer);
+	if (accepted.phase != IpmEa01Completed || accepted.outcome != IpmEa01OutcomeSuccess ||
+	    share.claim.count != 1 || objects[5].value.capability.remaining != 1 || policy.plan_size)
+		finish(123);
+	static const char offered[] = "EA share: IPM authorized System; mapping still private\n";
+	call(Console, (uintptr_t)offered, sizeof(offered) - 1);
 #endif
 
 	/* 初期状態の検査がすべて終わるまで通信を開始しない。 */
@@ -1103,6 +1131,13 @@ static ipm_memory_capability_t serve(
 
 	static const char retained[] = "EA share: stopped claim retained; parent spent once; no mapping plan\n";
 	call(Console, (uintptr_t)retained, sizeof(retained) - 1);
+#elif defined(IPM_TEST_SHARE_MAP)
+	if (!share.closed || share.serial != 1 || share.claim.count != 1 ||
+	    objects[5].value.capability.remaining || objects[5].value.capability.mask ||
+	    !policy.plan_size || !control.closed || control.phase != IpmEa01ControlStopped)
+		finish(124);
+	static const char revoked[] = "EA share: recipient mapping stopped; both uses charged\n";
+	call(Console, (uintptr_t)revoked, sizeof(revoked) - 1);
 #endif
 	return objects[5].value.capability;
 }
