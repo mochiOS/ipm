@@ -9,6 +9,7 @@
 #include "framework/invalid_cbor.h"
 #include "../src/wire_write.h"
 #include "../src/ea01_ref.h"
+#include "../src/ea01_gate.h"
 
 #include <string.h>
 
@@ -161,6 +162,35 @@ static void test_retransmission_and_retirement(void) {
 	different[4] = 9;
 	send(&test, owner, IpmEa01Submit, 8, different, sizeof(different), reply);
 	Assert(reply[25] == 0 && test.issues == 2);
+}
+
+static void test_bound_input_retransmission(void) {
+	struct test_scope test = {0};
+	bind(&test, (ipm_ea01_result_t){IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied});
+	const ipm_ea01_source_t source = {owner, recipient};
+	uint8_t frame[IpmFrameHeaderSize + sizeof(submitted)], reply[IpmEa01ReplyCapacity];
+	memcpy(frame + IpmFrameHeaderSize, submitted, sizeof(submitted));
+
+	/* 1 バイト超過、上限ちょうど、末尾だけ異なる入力、入力なし、元の入力の順に送る。 */
+	enum { Room = sizeof(test.envelopes) - sizeof(submitted) };
+	uint8_t bytes[Room + 1] = {0};
+	const size_t sizes[] = {Room + 1, Room, Room, 0, Room};
+	for (size_t i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
+		bytes[Room - 1] = i == 2;
+		ipm_write_frame_header(frame, '0', IpmEa01Submit, sizeof(submitted), i + 1);
+		const ipm_cbor_span_t input = {bytes, sizes[i]};
+		const size_t length = ipm_ea01_receive_bound(&test.scope, source, frame, sizeof(frame),
+							     reply, sizeof(reply), input);
+		ipm_frame_header_t decoded;
+		Assert(ipm_decode_frame(IpmFrameEa01Reply, reply, length, &decoded) == IpmFrameOk);
+		Assert(decoded.sequence == i + 1 && test.issues == (unsigned)(i != 0));
+		if (i == 1 || i == 4) {
+			Assert(length == 36 && !reply[25] && reply[32] == IpmEa01NotIssued);
+			Assert(reply[33] == IpmEa01OutcomeFailure && reply[34] == IpmEa01ReasonDenied);
+		} else {
+			Assert(length == 28 && reply[25] == 1 && !reply[26] && reply[27] == 0xf6);
+		}
+	}
 }
 
 static void test_unknown_and_storage_exhaustion(void) {
@@ -509,6 +539,7 @@ int main(void) {
 	RunTest(test_mailbox_reuse);
 	RunTest(test_minimal_operation_status);
 	RunTest(test_retransmission_and_retirement);
+	RunTest(test_bound_input_retransmission);
 	RunTest(test_unknown_and_storage_exhaustion);
 	RunTest(test_reply_requires_the_bound_endpoint);
 	RunTest(test_ack_range);

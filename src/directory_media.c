@@ -118,20 +118,6 @@ bool ipm_directory_open(ipm_directory_port_t *port, ipm_data_volume_t *volume) {
 	return ipm_directory_bind_media(&port->catalog, &port->media, volume, &receiver);
 }
 
-/* EA01 の台帳が保持するのはバッファ参照まで。再送時は参照先の内容も照合する。 */
-static bool same_write(ipm_directory_extent_t *body, const uint8_t *message, size_t payload, bool write) {
-	if (!body->write_serial) return true;
-	ipm_cbor_reader_t reader = {message + IpmFrameHeaderSize, payload, 0};
-	ipm_ea01_ref_t scope;
-	uint64_t fields, serial;
-	if (ipm_cbor_read_array(&reader, &fields) != IpmCborOk || !read_ref(&reader, &scope) ||
-	    ipm_cbor_read_uint(&reader, &serial) != IpmCborOk) return false;
-	if (serial != body->write_serial) return true;
-	ipm_storage_digest_t digest;
-	return write && body->measure && body->measure(body->input, sizeof(body->input), digest.bytes) &&
-	       !memcmp(digest.bytes, body->digests[0].bytes, sizeof(digest.bytes));
-}
-
 /* 呼び出し元は mBoot が System に限定する。停止・委任や任意の返信先を受け付けない。 */
 size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t size) {
 	if (!port || !port->media.volume || !frame || size < IpmEa01ReplyCapacity || size > IpmDirectoryFrame)
@@ -172,8 +158,7 @@ size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t s
 		body->reading = request[3] == 2;
 		if (body->writing) memcpy(body->input, request + IpmDirectoryContent, IpmDirectoryContent);
 	}
-	const size_t length = same_write(body, message, header.payload_len, body->writing) ?
-		ipm_directory_bind_extent(port, source, message, size, frame) : 0;
+	const size_t length = ipm_directory_bind_extent(port, source, message, size, frame);
 	memset(body->input, 0, sizeof(body->input));
 	memset(body->output, 0, sizeof(body->output));
 	body->staged = body->writing = body->reading = false;

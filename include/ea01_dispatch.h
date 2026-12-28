@@ -85,6 +85,8 @@ typedef struct ipm_ea01_record {
 	ipm_ea01_result_t result;
 	bool creates_delegation;
 	bool delegated;
+	/* 包絡の直後に保存した外部入力の識別情報。通信フレームには含めない。 */
+	uint16_t input_size;
 } ipm_ea01_record_t;
 
 typedef enum ipm_ea01_control_phase {

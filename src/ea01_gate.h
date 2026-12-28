@@ -35,6 +35,10 @@ static inline bool ipm_ea01_begin_observation(ipm_ea01_scope_t *scope) {
 					   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 }
 
+/* 通常の要求と同じ受付・台帳を使い、参照先の入力も再送時に照合する。 */
+size_t ipm_ea01_receive_bound(ipm_ea01_scope_t *, ipm_ea01_source_t, const uint8_t *, size_t,
+			      uint8_t *, size_t, ipm_cbor_span_t);
+
 bool ipm_ea01_independent(const ipm_ea01_scope_t *left, const ipm_ea01_scope_t *right);
 void ipm_ea01_finish_receive(ipm_ea01_scope_t *scope);
 

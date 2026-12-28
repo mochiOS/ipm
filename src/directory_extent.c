@@ -141,8 +141,20 @@ size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t s
 		return 0;
 	}
 
-	ipm_storage_t *file = &port->body.file;
-	const size_t length = ipm_ea01_receive(file->scope, source, request, size, reply, IpmEa01ReplyCapacity);
+	/* 操作の種類と固定した入力の測定値を、拒否された要求も含めて台帳に結び付ける。 */
+	ipm_directory_extent_t *body = &port->body;
+	uint8_t identity[1 + sizeof(ipm_storage_digest_t)];
+	ipm_cbor_span_t input = {0};
+	if (body->writing || body->reading) {
+		identity[0] = body->writing ? 1 : 2;
+		if (body->writing && (!body->measure ||
+		    !body->measure(body->input, sizeof(body->input), identity + 1))) return 0;
+		input = (ipm_cbor_span_t){identity, body->writing ? sizeof(identity) : 1};
+	}
+
+	ipm_storage_t *file = &body->file;
+	const size_t length = ipm_ea01_receive_bound(file->scope, source, request, size, reply,
+						     IpmEa01ReplyCapacity, input);
 	if (port->body.staged) {
 #ifdef IPM_TEST_DIRECTORY_STOP
 		/* 退避後に通常の停止処理を通す。引き渡し結果の確定までは停止完了にしない。 */
@@ -160,7 +172,7 @@ size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t s
 #endif
 		/* 同じ通番の確定結果だけを取得する。返信の境界が変われば内容を破棄する。 */
 		const size_t final = confirmed ?
-			ipm_ea01_receive(file->scope, source, request, size, reply, IpmEa01ReplyCapacity) : 0;
+			ipm_ea01_receive_bound(file->scope, source, request, size, reply, IpmEa01ReplyCapacity, input) : 0;
 		if (final && final == length && !copied) return final;
 		if (!copied) return 0;
 		if (final == length && reply[final - 1] == 0xf6 && result == IpmStorageDelivered &&
@@ -176,7 +188,6 @@ size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t s
 		ipm_data_stop(volume);
 		return 0;
 	}
-	if (file->version == 2) port->body.write_serial = file->ticket.serial;
 	/* 完了した同一要求の結果だけを台帳から返す。 */
-	return ipm_ea01_receive(file->scope, source, request, size, reply, IpmEa01ReplyCapacity);
+	return ipm_ea01_receive_bound(file->scope, source, request, size, reply, IpmEa01ReplyCapacity, input);
 }

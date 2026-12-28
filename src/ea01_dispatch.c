@@ -391,7 +391,8 @@ static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
 static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 					    ipm_cbor_reader_t *reader,
 					    const ipm_ea01_source_t source,
-					    const uint64_t serial, bool create, ipm_ea01_ref_t *value) {
+					    const uint64_t serial, bool create, ipm_ea01_ref_t *value,
+					    ipm_cbor_span_t input) {
 	ipm_ea01_submit_t submit = {.serial = serial, .scope = scope->config.scope};
 	ipm_delegation_t *grant = scope->config.delegation;
 	const bool agent = grant && same_ref(scope->config.scope, grant->agent_scope);
@@ -406,27 +407,30 @@ static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 		if (submit.authority.generation > scope->config.controls.records->target.generation) return NULL;
 	}
 
+	/* 入力の識別情報も同じ予約枠に収める。引数の位置は包絡の長さから求める。 */
+	if (reader->len > scope->envelope_stride || input.len > scope->envelope_stride - reader->len)
+		return NULL;
 	size_t free_slot = scope->config.count;
 	for (size_t i = 0; i < scope->config.count; i++) {
 		const ipm_ea01_record_t *record = &scope->config.records[i];
 		if (record->serial == serial) {
 			const uint8_t *stored = scope->config.envelopes + i * scope->envelope_stride;
 			if (record->creates_delegation == create && reader->len == record->size &&
-			    memcmp(stored, reader->buf, reader->len) == 0)
+			    input.len == record->input_size && !memcmp(stored, reader->buf, reader->len) &&
+			    (!input.len || !memcmp(stored + reader->len, input.data, input.len)))
 				return record;
 			return NULL;
 		}
 		if (record->serial == 0 && free_slot == scope->config.count) free_slot = i;
 	}
-	if (scope->query_closed || free_slot == scope->config.count ||
-	    reader->len > scope->envelope_stride)
-		return NULL;
+	if (scope->query_closed || free_slot == scope->config.count) return NULL;
 
 	uint8_t *const stored = scope->config.envelopes + free_slot * scope->envelope_stride;
 	memcpy(stored, reader->buf, reader->len);
+	if (input.len) memcpy(stored + reader->len, input.data, input.len);
 	ipm_ea01_record_t *record = &scope->config.records[free_slot];
 	*record = (ipm_ea01_record_t){
-		.serial = serial, .size = reader->len,
+		.serial = serial, .size = reader->len, .input_size = (uint16_t)input.len,
 		.creates_delegation = create, .delegated = agent,
 		.result = {IpmEa01InProgress, IpmEa01OutcomeNone, IpmEa01ReasonNone}};
 
@@ -457,7 +461,7 @@ static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 
 static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
 				ipm_frame_header_t header, ipm_cbor_reader_t reader,
-				uint8_t *reply, size_t capacity) {
+				uint8_t *reply, size_t capacity, ipm_cbor_span_t input) {
 	uint64_t field;
 	ipm_ea01_ref_t requested_scope;
 	uint64_t serial;
@@ -477,7 +481,7 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 	if (create && capacity < IpmEa01DelegationReplyCapacity) return 0;
 	if (header.kind == IpmEa01Submit || create) {
 		record = submit_once(scope, &reader, source, serial, create,
-				     capacity >= IpmEa01ReferenceReplyCapacity ? &created_ref : NULL);
+				     capacity >= IpmEa01ReferenceReplyCapacity ? &created_ref : NULL, input);
 	} else {
 		if (ipm_cbor_read_bool(&reader, &want_payload) != IpmCborOk) return 0;
 		for (size_t i = 0; i < scope->config.count; i++) {
@@ -539,11 +543,19 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 		       size_t size,
 		       uint8_t *reply,
 		       size_t capacity) {
+	return ipm_ea01_receive_bound(scope, source, frame, size, reply, capacity, (ipm_cbor_span_t){0});
+}
+
+size_t ipm_ea01_receive_bound(ipm_ea01_scope_t *scope, ipm_ea01_source_t source,
+			      const uint8_t *frame, size_t size, uint8_t *reply, size_t capacity,
+			      ipm_cbor_span_t input) {
 	if (scope == NULL || reply == NULL || capacity < IpmEa01ReplyCapacity)
 		return 0;
 	ipm_frame_header_t header;
 	if (ipm_decode_frame(IpmFrameEa01Request, frame, size, &header) != IpmFrameOk)
 		return 0;
+	if (input.len && (!input.data || input.len > UINT16_MAX || header.kind != IpmEa01Submit ||
+			  scope->config.query || scope->config.delegation)) return 0;
 	/* 停止の予約は通常の受付枠から独立しているが、返信先は同じ保護端点に限る。 */
 	if (!valid_ref(source.reply_endpoint) || !same_ref(source.reply_endpoint, scope->config.recipient))
 		return no_result(reply, header.sequence);
@@ -569,7 +581,7 @@ size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
 		return no_result(reply, header.sequence);
 	}
 
-	const size_t length = receive_operation(scope, source, header, reader, reply, capacity);
+	const size_t length = receive_operation(scope, source, header, reader, reply, capacity, input);
 	if (scope->ordered_stop) ipm_ea01_finish_receive(scope);
 	else __atomic_store_n(&scope->receiving, 0, __ATOMIC_RELEASE);
 	if (grant) __atomic_clear(&grant->receiving, __ATOMIC_RELEASE);
