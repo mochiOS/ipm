@@ -97,7 +97,8 @@ static void retire_process(struct process_root *root) {
 	ipm_certificates_t next = {0};
 	if (!ipm_certify(&next, root->state.facts, last, root->state.rule) ||
 	    ipm_boot_check_candidate(root->rules, &root->state, &next) != IpmPolicyPass ||
-	    call3(ConfirmProcessStop, root->epoch, root->template.id, root->template.generation) != 0) return;
+	    call3(ConfirmProcessStop, root->epoch, root->template.id, root->template.generation) != 0 ||
+	    !release_process_sender(root)) return;
 	root->destroy_rights = 0;
 	root->phase = ProcessDestroyed;
 	root->state = next;

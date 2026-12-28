@@ -3754,7 +3754,11 @@ recovery-next、後者は recovery-batch と同じ IPM を使う。復旧ドメ�
   送信権限での memory_share も拒否し、拒否応答と ACK の両方を検査する。
   これらの拒否で送信枠を消費すると、その後の正常送信が失敗する。
 - IPM は終了時に未送達分を取り消し、受領結果が不明な間は主体記録を保持する。
-  `ipc_test` の `process_stop_waits_for_receipt` がこの条件を扱う。
+  mBoot の停止確認と受領票の確定後、子の送信元の登録を外し、IPM の送信バッファと
+  送出用の複製を全て消去する。両領域のゼロ化、子の経路の消滅、親の受付の維持を確認するまで
+  主体記録を破棄しない。親の結果照会と ACK に必要な台帳、送信量、受領記録は残す。
+  この消去は IPM 内の本文に限る。既に親が受信したデータは対象外。
+  ipc_test の process_stop_waits_for_receipt と release_after_receipt が受領待ちの条件を扱う。
 - `system-process-ipc-disconnect-test` は、送信した子が旧世代での切断を拒否された後、
   現世代で `ipc_disconnect` を申請する。IPM の未配信分の取消が実行停止より先に
   記録されること、System が終了申請の前後で別の受信要求を拒否され、それぞれ

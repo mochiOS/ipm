@@ -89,6 +89,24 @@ static bool stop_process_ipc(void) {
 	return true;
 }
 
+/* mBoot の停止確認後、親の受付を残して子の送信データを破棄する。 */
+static bool release_process_sender(const struct process_root *root) {
+	ipm_ipc_t *ipc = &process_ipc;
+	if (!ipc->bound) return true;
+
+	const ipm_ipc_peer_t child = {root->template, ChildPort};
+	const ipm_ipc_peer_t parent = {root->holder, ParentPort};
+	if (process_transport.ticket || !ipm_ipc_release_sender(ipc, root->epoch, child) ||
+	    ipm_ipc_resolve(ipc, root->epoch, child) ||
+	    ipm_ipc_resolve(ipc, root->epoch, parent) != &ipc->receiver) return false;
+
+	const volatile uint8_t *buffer = ipc->storage;
+	const volatile uint8_t *snapshot = ipc->snapshot;
+	for (size_t i = 0; i < ipc->capacity; ++i) if (buffer[i]) return false;
+	for (size_t i = 0; i < sizeof(ipc->snapshot); ++i) if (snapshot[i]) return false;
+	return true;
+}
+
 static void serve_process_ipc(const struct process_root *root, unsigned port, ipm_ea01_ref_t peer,
 			      const uint8_t *frame, size_t size) {
 	ipm_ipc_t *ipc = &process_ipc;

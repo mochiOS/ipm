@@ -562,6 +562,34 @@ static void process_stop_waits_for_receipt(void) {
 	Assert(!test.ipc.awaiting && !receive(&test, 1));
 }
 
+static void release_after_receipt(void) {
+	struct fixture test;
+	const ipm_ipc_peer_t child = {{17, 1}, 12}, parent = {{18, 1}, 11};
+	configure(&test, 1, 3, true, NULL);
+	Assert(ipm_ipc_attach(&test.ipc, child, parent));
+	Assert(connect_channel(&test) && enqueue(&test, 2));
+	Assert(!ipm_ipc_release_sender(&test.ipc, 7, child));
+
+	Assert(!receive(&test, 1) && test.ipc.awaiting);
+	Assert(!ipm_ipc_stop(&test.ipc));
+	Assert(!ipm_ipc_release_sender(&test.ipc, 7, child));
+	Assert(!memcmp(test.input, "_abc_", 5) && !memcmp(test.ipc.snapshot, "abc", 3));
+
+	test.result = IpmIpcDelivered;
+	Assert(ipm_ipc_stop(&test.ipc));
+	Assert(!ipm_ipc_release_sender(&test.ipc, 7, parent));
+	Assert(!ipm_ipc_release_sender(&test.ipc, 8, child));
+	Assert(ipm_ipc_release_sender(&test.ipc, 7, child));
+	Assert(!ipm_ipc_resolve(&test.ipc, 7, child));
+	Assert(ipm_ipc_resolve(&test.ipc, 7, parent) == &test.ipc.receiver);
+	Assert(!memcmp(test.input, (uint8_t[5]){0}, 5));
+	Assert(!memcmp(test.ipc.snapshot, (uint8_t[IpmIpcMaxBytes]){0}, IpmIpcMaxBytes));
+
+	Assert(test.ipc.received == 1 && test.ipc.last_delivery.serial == 2);
+	Assert(receive(&test, 1) && test.copies == 1);
+	Assert(acknowledge_all(&test, true));
+}
+
 static void retired_delivery(void) {
 	for (unsigned delivered = 0; delivered < 2; ++delivered) {
 		struct fixture test;
@@ -633,6 +661,7 @@ int main(void) {
 	RunTest(retired_delivery);
 	RunTest(stop_awaits_evidence);
 	RunTest(process_stop_waits_for_receipt);
+	RunTest(release_after_receipt);
 	RunTest(withdrawal_survives_reauthorization);
 	RunTest(generations_and_ranges);
 	RunTest(stop_with_full_ledgers);

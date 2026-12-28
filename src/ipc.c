@@ -98,6 +98,13 @@ static void release_endpoint(ipm_ipc_endpoint_t *side, ipm_ea01_scope_t *scope) 
 	scope->envelope_stride = 0;
 }
 
+static void erase_payload(ipm_ipc_t *ipc) {
+	volatile uint8_t *buffer = ipc->storage;
+	volatile uint8_t *snapshot = ipc->snapshot;
+	for (size_t i = 0; i < ipc->capacity; ++i) buffer[i] = 0;
+	for (size_t i = 0; i < sizeof(ipc->snapshot); ++i) snapshot[i] = 0;
+}
+
 /* 停止と ACK は別の証拠。両端を保持し、未確定の転送がないときだけ一括で消去する。 */
 static void reclaim(ipm_ipc_t *ipc) {
 	if (!ipc->storage || !ipm_ea01_begin_observation(&ipc->source)) return;
@@ -110,8 +117,7 @@ static void reclaim(ipm_ipc_t *ipc) {
 	    original_registration(ipc) && final_ack(&ipc->source) && final_ack(&ipc->target)) {
 		release_endpoint(&ipc->sender, &ipc->source);
 		release_endpoint(&ipc->receiver, &ipc->target);
-		memset(ipc->snapshot, 0, sizeof(ipc->snapshot));
-		memset(ipc->storage, 0, ipc->capacity);
+		erase_payload(ipc);
 		ipc->storage = ipc->policy.storage = NULL;
 		ipc->capacity = ipc->policy.capacity = 0;
 	}
@@ -154,6 +160,26 @@ const ipm_ipc_endpoint_t *ipm_ipc_resolve(const ipm_ipc_t *ipc, uint64_t epoch, 
 	const ipm_ipc_endpoint_t *side = peer.port == ipc->sender.peer.port ? &ipc->sender : &ipc->receiver;
 	if (side->epoch != epoch || side->peer.port != peer.port || !same_ref(side->peer.vm, peer.vm)) return NULL;
 	return side;
+}
+
+/* 停止済みの送信元だけを外す。本文の消去を受領確認や台帳回収の代わりにはしない。 */
+bool ipm_ipc_release_sender(ipm_ipc_t *ipc, uint64_t epoch, ipm_ipc_peer_t sender) {
+	if (!ipc || ipm_ipc_resolve(ipc, epoch, sender) != &ipc->sender ||
+	    !ipm_ea01_begin_observation(&ipc->source)) return false;
+	if (!ipm_ea01_begin_observation(&ipc->target)) {
+		ipm_ea01_finish_receive(&ipc->source);
+		return false;
+	}
+
+	const bool ready = __atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE) && !ipc->awaiting &&
+		!ipc->delivery_record && !ipc->pending.serial && ipc->storage && original_registration(ipc);
+	if (ready) {
+		erase_payload(ipc);
+		ipc->sender.peer.vm = (ipm_ea01_ref_t){0};
+	}
+	ipm_ea01_finish_receive(&ipc->target);
+	ipm_ea01_finish_receive(&ipc->source);
+	return ready;
 }
 
 /* 再送、結果照会、ACK も登録時の端点に限定する。 */

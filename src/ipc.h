@@ -117,6 +117,8 @@ const ipm_ipc_endpoint_t *ipm_ipc_resolve(const ipm_ipc_t *ipc, uint64_t epoch, 
 bool ipm_ipc_replace(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t update);
 bool ipm_ipc_stop(ipm_ipc_t *ipc);
 bool ipm_ipc_retire(ipm_ipc_t *ipc);
+/* 送信主体の停止を確認した後に限る。受信側の照会と ACK は継続する。 */
+bool ipm_ipc_release_sender(ipm_ipc_t *ipc, uint64_t epoch, ipm_ipc_peer_t sender);
 size_t ipm_ipc_receive(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_source_t source,
 		       const uint8_t *frame, size_t size, uint8_t *reply, size_t capacity);
 bool ipm_ipc_poll(ipm_ipc_t *ipc);
