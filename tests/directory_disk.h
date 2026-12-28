@@ -14,7 +14,7 @@ static ipm_data_volume_t disk;
 
 enum directory_fault {
 	NoFault, WrongBase, MissingFlush, WrongReadback, WrongExtent,
-	LostWriteReport, FailedWrite, FailedFlush, TornWrite,
+	LostWriteReport, FailedWrite, FailedFlush, TornWrite, StopOnExtentRead,
 };
 static enum directory_fault fault;
 static unsigned rejections;
@@ -42,6 +42,22 @@ static uint64_t report_directory(void) {
 	return DataSubmit;
 }
 
+/* 本体の読み戻しが完了する直前に、同じファイルの停止要求を受け取る。 */
+static void stop_during_readback(void) {
+	ipm_storage_t *file = disk.policy.files->entries->storage;
+	Assert(file->phase == IpmStorageRecorded && !file->version);
+	Assert(!ipm_storage_publish(file));
+
+	const uint8_t stop[] = {0x81, 0x82, 20, 1};
+	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
+	uint8_t frame[IpmFrameHeaderSize + sizeof(stop)], reply[IpmEa01ReplyCapacity];
+	ipm_write_frame_header(frame, '0', IpmEa01ControlStop, sizeof(stop), 19);
+	memcpy(frame + IpmFrameHeaderSize, stop, sizeof(stop));
+	const size_t size = ipm_ea01_receive(file->scope, source, frame, sizeof(frame), reply, sizeof(reply));
+	Assert(size == IpmFrameHeaderSize + 4 && reply[IpmFrameHeaderSize + 1] == 1);
+	Assert(!file->closed && !file->version);
+}
+
 static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
 	Assert(c == disk.exchange);
 	if (number == DataFileRejected) {
@@ -58,11 +74,14 @@ static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t
 		if (!a) return 1;
 		if (disk.metadata_pending) {
 			Assert(disk.issued && disk.issued <= DirectoryFields);
-			memcpy(page, directory_layout[disk.issued - 1].digest, 32);
+			const ipm_data_metadata_t *field = &directory_layout[disk.issued - 1];
+			if (fault == StopOnExtentRead && disk.issued == 1) field = &extent_blocks;
+			memcpy(page, field->digest, 32);
 			return 0;
 		}
 
 		const size_t step = disk.issued - DirectoryFields;
+		if (fault == StopOnExtentRead && step == 7) memcpy(page, empty, sizeof(page));
 		if (step == 1 || step == 4 || step == 5 || step == 8) memcpy(page, media, sizeof(page));
 		if ((step == 4 || step == 8) && fault == WrongReadback) page[4095] ^= 1;
 		if (disk.pending.operation != IpmDataFlush) return 0;
@@ -70,6 +89,16 @@ static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t
 	}
 
 	Assert(a == disk.pending.serial && a == disk.issued);
+	if (fault == StopOnExtentRead && a > DirectoryFields + 4) {
+		Assert(b == ((UINT64_C(8) << 32) | (IpmDataSectors - 16)));
+		if (number == DataFileWrite) {
+			Assert(a == DirectoryFields + 5 && !memcmp(page, empty, sizeof(page)));
+		} else {
+			Assert(number == DataFileRead && a == DirectoryFields + 7);
+			stop_during_readback();
+		}
+		return report_directory();
+	}
 	Assert(b == ((UINT64_C(8) << 32) | (IpmDataSectors - 8)));
 	Assert(!ipm_data_replace_directory(&disk, empty, candidate));
 	const uint64_t step = a - DirectoryFields;
@@ -91,7 +120,8 @@ static bool open_with_layout(uint64_t epoch, const ipm_data_metadata_t *ranges, 
 		4, 3, 7, 1, 24, 0, 0xf4, 0x1a, 0x42, 0x10,
 		[12] = 2, [16] = 1, [34] = 4, [40] = 1, [44] = 1,
 	};
-	const uint8_t bytes[] = {1,0,0,0, 3,0,0,0, 20,0,0,0, 0x83, 'a'};
+	uint8_t bytes[] = {1,0,0,0, 3,0,0,0, 20,0,0,0, 0x83, 'a'};
+	if (fault == StopOnExtentRead) bytes[12] = 0xc1;
 	static ipm_directory_rule_t rule;
 	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
 	ipm_data_policy_t fixed = {
@@ -100,6 +130,7 @@ static bool open_with_layout(uint64_t epoch, const ipm_data_metadata_t *ranges, 
 	};
 	fixed.first = 0;
 	fixed.sectors = IpmDataSectors - IpmDirectorySectors;
+	if (rule.bind.id) fixed.sectors -= IpmDirectorySectors;
 	fixed.directory_rule = &rule;
 	fixed.metadata = ranges;
 	fixed.metadata_count = count;

@@ -642,6 +642,37 @@ static void system_port_keeps_the_request_across_io(void) {
 	Assert(!port.media.entry.linked && disk.issued == DirectoryFields + 8);
 }
 
+static void stop_before_extent_publication(void) {
+	struct fixture test;
+	prepare(&test);
+	ipm_directory_port_t port = {0};
+	test.port = &port;
+	test.scope_generation = test.authority_generation = 7;
+	test.expected = (ipm_ea01_ref_t){20, 7};
+	ipm_data_metadata_t rows[DirectoryFields];
+	memcpy(rows, directory_layout, sizeof(rows));
+	rows[0] = extent_blocks;
+	fault = StopOnExtentRead;
+	Assert(open_with_layout(7, rows, DirectoryFields));
+	Assert(ipm_directory_open(&port, &disk) && ipm_data_verify_metadata(&disk));
+	Assert(!submit(&test, 1, 8, 7, "a", 1, 1));
+
+	const char operation[] = "::ea::core::file_bind_extent";
+	const uint8_t head[] = {0x8a, 0x82, 13, 7, 1, 0, 0x78, sizeof(operation) - 1};
+	const uint8_t tail[] = {1, 0x82, 1, 1, 0x82, 10, 1, 0xf6, 0x82, 17, 1,
+				0x84, 0x82, 20, 7, 0x82, 10, 2, 0, 8};
+	const size_t length = sizeof(head) + sizeof(operation) - 1 + sizeof(tail);
+	ipm_write_frame_header(page, '0', IpmEa01Submit, length, 2);
+	uint8_t *body = page + IpmFrameHeaderSize;
+	memcpy(body, head, sizeof(head));
+	memcpy(body + sizeof(head), operation, sizeof(operation) - 1);
+	memcpy(body + length - sizeof(tail), tail, sizeof(tail));
+	Assert(!ipm_directory_submit(&port, page, IpmFrameHeaderSize + length));
+	Assert(disk.issued == DirectoryFields + 7 && disk.stopped && !port.media.entry.bound);
+	Assert(port.body.file.closed && !port.body.file.version && port.body.file.phase == IpmStorageQuarantined);
+	fault = NoFault;
+}
+
 static void signed_directory_updates_the_reserved_page(void) {
 	struct fixture test;
 	prepare(&test);
@@ -907,6 +938,7 @@ int main(void) {
 	RunTest(reserved_layout_binds_every_field);
 	RunTest(system_port_full_epoch);
 	RunTest(system_port_keeps_the_request_across_io);
+	RunTest(stop_before_extent_publication);
 	RunTest(missing_sync_does_not_publish_the_name);
 	RunTest(interrupted_changes_stay_quarantined);
 	RunTest(reserved_numbers_survive_stop);

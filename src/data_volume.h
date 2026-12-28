@@ -91,7 +91,6 @@ bool ipm_data_verify_metadata(ipm_data_volume_t *volume);
 /* 制御ページは最初に入力の写しを置き、以降は専用 VM の報告にだけ使う。 */
 bool ipm_data_attach_extent(ipm_data_volume_t *, struct ipm_storage_registry *);
 bool ipm_data_extent_synced(const struct ipm_storage *file);
-bool ipm_data_confirm_extent(struct ipm_storage *);
 bool ipm_data_transfer_file(struct ipm_storage *file);
 /* IPM の私有領域にある旧版と確定候補だけを受け取る。媒体位置は指定できない。 */
 bool ipm_data_replace_directory(ipm_data_volume_t *volume, const uint8_t *before, const uint8_t *after);

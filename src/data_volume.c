@@ -669,19 +669,17 @@ bool ipm_data_attach_extent(ipm_data_volume_t *volume, ipm_storage_registry_t *f
 	return ok;
 }
 
-/* 同期の通知だけで公開せず、全セクターを読み戻してから共有ページを消去する。 */
-bool ipm_data_confirm_extent(ipm_storage_t *file) {
-	if (!file || !file->registry || file->phase != IpmStorageRecorded || file->version > 1 ||
-	    file->initialized_blocks != IpmDirectorySectors) return false;
-	ipm_data_volume_t *volume = file->registry->volume;
-	if (!enter(volume)) return false;
+/* 初期化時は全域、内容更新時は書き込んだセクターを読み戻す。 */
+static bool confirm_extent(ipm_data_volume_t *volume, ipm_storage_t *file) {
+	if (file->version > 1 || file->initialized_blocks != IpmDirectorySectors ||
+	    !volume->policy.page || !volume->policy.call || !enter(volume)) return false;
 	const ipm_data_request_t read = {
 		volume->issued + 1, volume->policy.sectors, file->version ? 1 : IpmDirectorySectors, IpmDataRead,
 	};
 	static const uint8_t zeros[IpmStorageLimit];
-	const bool read_ok = volume->policy.directory_rule && volume->policy.directory_rule->bind.id &&
-		volume->policy.files == file->registry && ipm_storage_registered(file) &&
-		read_page(volume, read, ProtectedFile);
+	const bool read_ok = volume->policy.directory_rule->bind.id && volume->policy.files == file->registry &&
+		file->ticket.first_block == read.lba && file->ticket.blocks == read.sectors &&
+		can_transfer(file, &file->ticket) && read_page(volume, read, ProtectedFile);
 	const uint8_t *expected = file->version ? file->snapshot : zeros;
 	const bool ok = read_ok && !memcmp(volume->policy.page, expected, read.sectors * IpmStorageBlock);
 	memset(volume->policy.page, 0, IpmStorageLimit);
@@ -689,6 +687,20 @@ bool ipm_data_confirm_extent(ipm_storage_t *file) {
 	leave(volume);
 	if (read_ok && !ok) ipm_data_reject_read(volume);
 	return ok;
+}
+
+bool ipm_data_confirm_publication(ipm_storage_t *file) {
+	ipm_data_volume_t *volume = file->registry->volume;
+	if (file->phase != IpmStorageRecorded || !file->data_serial ||
+	    __atomic_load_n(&file->synced_serial, __ATOMIC_ACQUIRE) != file->data_serial) return false;
+
+	/* 専用領域だけが同期に加えて公開前の読み戻しを要求する。 */
+	if (!volume->policy.directory_rule) return true;
+	if (!ipm_storage_begin_handoff(file)) return false;
+
+	const bool confirmed = confirm_extent(volume, file);
+	ipm_ea01_end_handoff(file->scope);
+	return confirmed;
 }
 
 /* 同じ受付枠で旧版、書き込み、同期、読み戻しの四件を順に検査する。 */

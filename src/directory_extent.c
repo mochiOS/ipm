@@ -106,7 +106,7 @@ size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t s
 	if (file->phase != IpmStorageWriting) return length;
 	const uint64_t bytes = file->ticket.blocks * IpmStorageBlock;
 	if (!ipm_storage_observe(file, file->adapter, &file->ticket, bytes, true) ||
-	    !ipm_data_confirm_extent(file) || !ipm_storage_publish(file)) {
+	    !ipm_storage_publish(file)) {
 		ipm_data_stop(volume);
 		return 0;
 	}

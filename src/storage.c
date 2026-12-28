@@ -597,6 +597,10 @@ static bool publish(ipm_storage_t *storage) {
 	if (!ticket->version && !initialized_through_ticket(storage)) return quarantine(storage, record);
 	if (!ticket->version && storage->initialized_blocks != ticket->extent_blocks) return false;
 
+	/* 読み戻しから公開まで受付を保持し、途中で届いた停止を公開前に反映する。 */
+	if (storage->registry->volume && !ipm_data_confirm_publication(storage))
+		return quarantine(storage, record);
+
 	const ipm_storage_boundary_t action = ticket->version ? IpmStoragePublish : IpmStorageBindPublish;
 	if (!permitted(storage, action, &storage->request, ticket) || storage->phase != IpmStorageRecorded ||
 	    !ipm_storage_begin_handoff(storage))
