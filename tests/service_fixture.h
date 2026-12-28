@@ -34,26 +34,45 @@ static bool next_right(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t auth
 	return right == IpmIpcWrite && object.id == 6 && length == sizeof(buffer);
 }
 
-/* 両 VM 自体は再起動しない。試験設定で指定した端点と送信元 VM を照合する。 */
-static size_t successor_input(const ipm_ipc_t *next, unsigned port, ipm_ea01_source_t *source) {
-	const size_t size = ipc_input(port);
-	const ipm_ipc_endpoint_t *side = port == AppPort ? &next->sender : &next->receiver;
-	const ipm_ea01_ref_t vm = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
-	if (!service.active || !same_ref(service.ref, next_service) || service.channel != next || next->closed ||
-	    vm.generation != 1 || !same_ref(side->owner, (ipm_ea01_ref_t){vm.id, 2})) finish(164);
-	*source = (ipm_ea01_source_t){side->owner, side->recipient};
-	return size;
+static const ipm_service_peer_t app_vm = {{3, 1}, AppPort}, system_vm = {{1, 1}, SystemPort};
+
+/* 最後に接続が成功した時の要求を、解除後にも同じバイト列で照合する。 */
+static uint8_t connection_frame[MailboxLimit];
+static size_t connection_size;
+
+static bool detached(uint64_t epoch, ipm_ea01_ref_t ref) {
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
+	return connection_size && !ipm_service_receive(&service, ref, epoch, app_vm, connection_frame,
+						       connection_size, reply, sizeof(reply));
+}
+
+static ipm_service_peer_t incoming_peer(unsigned port) {
+	return (ipm_service_peer_t){{ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)}, port};
+}
+
+/* 実際に受信した要求の内容を変えず、認証済みの送信元と登録の組だけを変える。 */
+static void check_route(uint64_t epoch, size_t size, uint8_t *reply, size_t capacity) {
+	const ipm_service_peer_t other_vm = {{3, 2}, AppPort}, other_port = {{3, 1}, SystemPort};
+	const uint8_t *frame = mailbox + MailboxPrefix;
+	if (ipm_service_receive(&service, first_service, epoch, app_vm, frame, size, reply, capacity) ||
+	    ipm_service_receive(&service, next_service, epoch ^ 1, app_vm, frame, size, reply, capacity) ||
+	    ipm_service_receive(&service, next_service, epoch, other_vm, frame, size, reply, capacity) ||
+	    ipm_service_receive(&service, next_service, epoch, other_port, frame, size, reply, capacity))
+		finish(186);
 }
 
 static void successor_request(ipm_ipc_t *next, unsigned port) {
-	ipm_ea01_source_t peer;
-	const size_t size = successor_input(next, port, &peer);
-	ipm_ea01_scope_t *scope = port == AppPort ? &next->source : &next->target;
-	if (port == SystemPort && next->awaiting && !ipm_ipc_poll(next)) finish(181);
-
+	const size_t size = ipc_input(port);
+	const ipm_service_peer_t peer = incoming_peer(port);
 	uint8_t reply[IpmEa01ReferenceReplyCapacity];
-	const size_t length = ipm_ipc_receive(next, scope, peer, mailbox + MailboxPrefix, size,
-					      reply, sizeof(reply));
+	if (port == AppPort && !next->connected) {
+		check_route(service.epoch, size, reply, sizeof(reply));
+		memcpy(connection_frame, mailbox + MailboxPrefix, size);
+		connection_size = size;
+	}
+
+	const size_t length = ipm_service_receive(&service, next_service, service.epoch, peer,
+						  mailbox + MailboxPrefix, size, reply, sizeof(reply));
 	if (!length) finish(164);
 	if (port == SystemPort && next->awaiting) return;
 	memcpy(mailbox, reply, length);
@@ -76,8 +95,8 @@ static void connect_successor(ipm_ipc_t *next, uint8_t serial) {
 
 /* 初代の短い更新要求では、新しい Buffer も権限も指定できない。 */
 static void replace_successor(ipm_ipc_t *next, uint64_t epoch, bool expected) {
-	ipm_ea01_source_t peer;
-	const size_t size = successor_input(next, AppPort, &peer);
+	const size_t size = ipc_input(AppPort);
+	const ipm_service_peer_t peer = incoming_peer(AppPort);
 	const uint8_t *body = mailbox + MailboxPrefix;
 	bool changed = false;
 	if (size == 17 + sizeof(buffer)) {
@@ -85,7 +104,9 @@ static void replace_successor(ipm_ipc_t *next, uint64_t epoch, bool expected) {
 			.buffer = local_ref((ipm_ea01_ref_t){6, ipm_read_le64(body)}, epoch),
 			.authority = local_ref((ipm_ea01_ref_t){8, ipm_read_le64(body + 8)}, epoch),
 			.epoch = epoch, .previous = body[16], .bytes = {body + 17, sizeof(buffer)}};
-		changed = ipm_ipc_replace(next, peer, update);
+		if (ipm_service_replace(&service, next_service, system_vm, update) ||
+		    ipm_service_replace(&service, first_service, peer, update)) finish(187);
+		changed = ipm_service_replace(&service, next_service, peer, update);
 	}
 	if (changed != expected || next->version != (expected ? 1u : 0u)) finish(166);
 	mailbox[0] = (uint8_t)next->version;
@@ -157,6 +178,7 @@ static void check_service_storage(uint64_t epoch, const ipm_ipc_t *second) {
 	if (third.bound || service.channel || memcmp(buffer, "_xyz_", 5) ||
 	    memcmp(second->storage, "_new_", 5) ||
 	    !ipm_service_bind(&service, ref, &third, &policy, &from, &to, send, receive) ||
+	    !detached(epoch, next_service) || !detached(epoch, ref) || third.connected || client.records[0].serial ||
 	    !ipm_service_unregister(&service, ref)) finish(173);
 	static const char separate[] = "IPM: third service generation preserved both earlier ledgers and buffers\n";
 	call(Console, (uintptr_t)separate, sizeof(separate) - 1);
@@ -237,10 +259,20 @@ static void register_successor(uint64_t epoch) {
 
 	if (!ipm_service_bind(&service, next_service, &next, &policy, &from, &to, send, receive) ||
 	    service.channel != &next || next.connected || next.sent || next.version || next.received) finish(163);
+	const ipm_service_peer_t shared = {{1, 1}, AppPort};
+	if (ipm_service_attach(&service, first_service, epoch, app_vm, system_vm) ||
+	    ipm_service_attach(&service, next_service, epoch, system_vm, app_vm) ||
+	    ipm_service_attach(&service, next_service, epoch, app_vm, shared) ||
+	    !ipm_service_attach(&service, next_service, epoch, app_vm, system_vm) ||
+	    ipm_service_attach(&service, next_service, epoch, app_vm, system_vm)) finish(188);
 	exercise_successor(&next, epoch);
 	if (ipm_service_unregister(&service, first_service) || !ipm_service_unregister(&service, next_service) ||
 	    !next.closed || !channel.closed || channel.sent != 2 || channel.bytes != 6) finish(163);
+	if (!detached(epoch, next_service) || service.client.vm.id || service.server.vm.id ||
+	    ipm_service_attach(&service, next_service, epoch, app_vm, system_vm)) finish(189);
 	check_service_storage(epoch, &next);
+	static const char detached[] = "IPM: service routes checked both VM and port and expired on retirement\n";
+	call(Console, (uintptr_t)detached, sizeof(detached) - 1);
 	static const char registered[] = "IPM: service registered again without prior endpoint or grants\n";
 	call(Console, (uintptr_t)registered, sizeof(registered) - 1);
 }
