@@ -8,6 +8,8 @@
 #include "ea01.h"
 #include "storage_internal.h"
 #include "clock_page.h"
+#include "ipm_endian.h"
+#include "wire_write.h"
 
 #include <string.h>
 
@@ -114,6 +116,20 @@ static bool copy_read(ipm_directory_port_t *port, uint8_t *destination) {
 	return allowed;
 }
 
+/* 成功結果の末尾の null を CBOR のバイト列に置き換える。本文は既にその直後にある。 */
+enum { ContentHeader = 3, ContentExtra = ContentHeader - 1 };
+_Static_assert(IpmDirectoryContent == 256, "directory content uses a two-byte length");
+
+static size_t content_reply(uint8_t *reply, size_t length) {
+	const size_t end = length + ContentExtra + IpmDirectoryContent;
+	uint8_t *value = reply + length - 1;
+	ipm_write_cbor_uint(value, IpmDirectoryContent);
+	value[0] |= 0x40;
+	ipm_write_frame_header(reply, '0', IpmEa01Reply, (uint32_t)(end - IpmFrameHeaderSize),
+			       ipm_read_le64(reply + 16));
+	return end;
+}
+
 size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t source,
 				 const uint8_t *request, size_t size, uint8_t *reply) {
 	ipm_data_volume_t *volume = port->media.volume;
@@ -133,7 +149,8 @@ size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t s
 		if (ipm_ea01_disconnect(file->scope) || !file->closed ||
 		    port->body.control.phase != IpmEa01ControlDraining) return 0;
 #endif
-		const bool copied = length && copy_read(port, reply + length);
+		const bool fits = length > IpmFrameHeaderSize && length + ContentExtra <= IpmEa01ReplyCapacity;
+		const bool copied = fits && copy_read(port, reply + length + ContentExtra);
 		port->body.staged = false;
 		const ipm_storage_delivery_t result = copied ? IpmStorageDelivered : IpmStorageNotDelivered;
 		const bool confirmed = ipm_storage_confirm_read(file, source.reply_endpoint, &file->ticket, result);
@@ -144,8 +161,12 @@ size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t s
 		/* 同じ通番の確定結果だけを取得する。返信の境界が変われば内容を破棄する。 */
 		const size_t final = confirmed ?
 			ipm_ea01_receive(file->scope, source, request, size, reply, IpmEa01ReplyCapacity) : 0;
-		if (final && final == length) return copied ? final + IpmDirectoryContent : final;
-		if (copied) memset(reply + length, 0, IpmDirectoryContent);
+		if (final && final == length && !copied) return final;
+		if (!copied) return 0;
+		if (final == length && reply[final - 1] == 0xf6 && result == IpmStorageDelivered &&
+		    reply[final - 4] == IpmEa01Completed && reply[final - 3] == IpmEa01OutcomeSuccess &&
+		    reply[final - 2] == IpmEa01ReasonNone) return content_reply(reply, final);
+		memset(reply + length + ContentExtra, 0, IpmDirectoryContent);
 		return 0;
 	}
 	if (file->phase != IpmStorageWriting) return length;
