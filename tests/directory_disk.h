@@ -31,7 +31,7 @@ static uint64_t report_directory(void) {
 	page[26] = request.lba >> 16;
 	page[32] = request.sectors;
 	page[36] = request.operation;
-	page[40] = disk.policy.boot_epoch;
+	for (unsigned i = 0; i < 8; i++) page[40 + i] = disk.policy.boot_epoch >> (8 * i);
 	page[48] = disk.exchange + 1;
 	if (fault == WrongExtent && request.operation == IpmDataWrite) page[24] ^= 1;
 	return DataSubmit;
@@ -71,7 +71,7 @@ static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t
 	return report_directory();
 }
 
-static void open_directory_disk(void) {
+static void open_directory_disk_for_epoch(uint64_t epoch) {
 	const uint8_t inventory[48] = {
 		4, 3, 7, 1, 24, 0, 0xf4, 0x1a, 0x42, 0x10,
 		[12] = 2, [16] = 1, [34] = 4, [40] = 1, [44] = 1,
@@ -81,7 +81,7 @@ static void open_directory_disk(void) {
 	static ipm_directory_rule_t rule;
 	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
 	ipm_data_policy_t fixed = {
-		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1}, .boot_epoch = 7,
+		.client = {1, 1}, .adapter = {2, 1}, .group = {1, 1}, .boot_epoch = epoch,
 		.rights = IpmDataRead | IpmDataWrite | IpmDataFlush,
 	};
 	fixed.first = 0;
@@ -99,6 +99,10 @@ static void open_directory_disk(void) {
 
 	const ipm_device_lease_t *lease = ipm_device_bind_data(&directory_devices, inventory, sizeof(inventory));
 	Assert(ipm_data_open(&disk, &fixed, &directory_devices, lease, 0));
+}
+
+static void open_directory_disk(void) {
+	open_directory_disk_for_epoch(7);
 }
 
 #endif
