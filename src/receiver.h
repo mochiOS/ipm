@@ -21,6 +21,7 @@
 #endif
 #include "clock_page.h"
 #include "ea01.h"
+#include "ea01_ref.h"
 #include "ea01_stream.h"
 #include "memory.h"
 #include "frame_access.h"
@@ -294,7 +295,8 @@ static bool read_recovery_stop(ipm_memory_policy_t *policy, ipm_memory_stop_t *s
 static void test_window_write(uint8_t value);
 #endif
 
-static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool active) {
+static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy,
+			     ipm_mapping_release_t *release, bool active) {
 	if (recovery_message(RecoveryDomain, size, subscribe, sizeof(subscribe))) {
 		recovery_subscribed = true;
 		if (!active) close_subscription();
@@ -356,6 +358,8 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy, bool ac
 		/* 旧表を閉じたまま、障害対象だけを単一の新規計画として再検査する。 */
 		policy->batch = NULL;
 		policy->permit = &successor;
+		/* 旧参照を引き継がない。新しい割り当ての引き渡しが確定するまで解除は拒否する。 */
+		policy->release = release;
 		static const char pending[] = "EA recovery: new plan required; mapping remains blocked\n";
 		call(Console, (uintptr_t)pending, sizeof(pending) - 1);
 		return;
@@ -404,7 +408,6 @@ static ipm_clock_t boot_clock = {.page = &clock_page};
 
 #ifdef IPM_TEST_DELEGATE
 #include "../tests/boot_delegation_fixture.h"
-#include "ea01_ref.h"
 #endif
 
 enum { WindowSize = 3 * 4096 };
@@ -443,7 +446,8 @@ static const ipm_memory_permit_t successor = {
 
 static ipm_ea01_result_t submit_mapping(void *context, const ipm_ea01_submit_t *request) {
 	const ipm_memory_policy_t *policy = context;
-	if (policy->permit == &successor &&
+	/* 解除は新世代の割り当てと停止資格を照合する。再発行は元の要求に限定する。 */
+	if (policy->permit == &successor && !ipm_memory_is_unmap(request) &&
 	    (!retired_length || !same_ref(request->authority, recovery_authority) ||
 	     !same_ref(request->principal, recovery_mapping.principal) ||
 	     request->arguments.len != recovery_length ||
@@ -720,19 +724,19 @@ static ipm_memory_capability_t serve(
 	session->boot_epoch = boot_clock.boot_epoch;
 	if (!session->boot_epoch) finish(49);
 	config.reference_epoch = session->boot_epoch;
-#ifndef IPM_RECOVERY
-	/* メモリ窓の既存の停止資格を使う。再発行を伴う構成は復旧用の世代管理を優先する。 */
+	/* メモリ窓の既存の停止資格を使う。復旧契約では再認可後に新世代を登録する。 */
 	ipm_mapping_release_t release = {
 		.mapping = {21, session->boot_epoch}, .scope = config.scope,
 		.control = &control, .observe = observe_mapping};
+#ifdef IPM_RECOVERY
+	recovery_epoch = boot_clock.recovery_epoch;
+	if (!recovery_epoch) finish(49);
+	release.mapping = wire_ref((ipm_ea01_ref_t){21, successor.epoch}, session->boot_epoch);
+#else
 #if IPM_MAPPING_LIMIT > 1
 	release.release_row = release_mapping_row;
 #endif
 	policy.release = &release;
-#endif
-#ifdef IPM_RECOVERY
-	recovery_epoch = boot_clock.recovery_epoch;
-	if (!recovery_epoch) finish(49);
 #endif
 
 #ifdef IPM_TEST_QUERY
@@ -896,7 +900,7 @@ static ipm_memory_capability_t serve(
 			if (size > MailboxLimit) finish(3);
 #ifdef IPM_RECOVERY
 			if (port == RecoveryPort) {
-				receive_recovery(size, &policy, (connected & (UINT64_C(1) << 11)) != 0);
+				receive_recovery(size, &policy, &release, (connected & (UINT64_C(1) << 11)) != 0);
 				require_memory_stop(&policy);
 				continue;
 			}
@@ -1035,7 +1039,8 @@ static ipm_memory_capability_t serve(
 			if (recovery_check_due) {
 				recovery_check_due = false;
 				if (recovery_notified && policy.permit == &successor) {
-					/* 再開失敗後も実体の喪失を取り込む。通知時の証拠は更新しない。 */
+					/* 引き渡しが成功扱いでも、再遮断した割り当ての解除は受け付けない。 */
+					ipm_mapping_closing(&policy);
 					ipm_memory_stop_t current;
 					read_recovery_stop(&policy, &current);
 				} else if (!recovery_notified && !recovery_pending) {

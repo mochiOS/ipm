@@ -85,6 +85,8 @@ typedef struct ipm_mapping_release {
 	ipm_memory_mapping_t single;
 } ipm_mapping_release_t;
 
+bool ipm_memory_is_unmap(const ipm_ea01_submit_t *submit);
+
 /* 強制停止では通常解除を待たない。閉鎖要求だけでは停止済みにしない。 */
 static inline void ipm_mapping_closing(ipm_memory_policy_t *policy) {
 	if (policy->release && policy->release->phase == IpmMappingLive)

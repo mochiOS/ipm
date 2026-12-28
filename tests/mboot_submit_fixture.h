@@ -1303,22 +1303,62 @@ static void test_document(void) {
 }
 #endif
 
-#if defined(IPM_TEST_UNMAP) || defined(IPM_TEST_MULTI_UNMAP)
+#if defined(IPM_TEST_UNMAP) || defined(IPM_TEST_MULTI_UNMAP) || defined(IPM_TEST_RECOVERY_UNMAP)
 enum { MappingAuthority = 8, StopAuthority = 10 };
 
 static size_t unmap_request(uint8_t body[64], uint8_t serial, uint8_t id, uint64_t generation,
 			    uint8_t authority) {
-	const uint8_t prefix[] = {
-		0x8a, 0x82, 11, 1, 8, 0, 0x78, 24,
-		':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':',
+	const uint8_t prefix[] = {0x8a, 0x82, 11, 1};
+	const uint8_t operation[] = {
+		0, 0x78, 24, ':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':',
 		'm', 'e', 'm', 'o', 'r', 'y', '_', 'u', 'n', 'm', 'a', 'p',
 		1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 1, 1,
-		0x81, 0x82, 21};
-	_Static_assert(sizeof(prefix) + 9 <= 64, "unmap request size");
+		0x81, 0x82};
+	_Static_assert(sizeof(prefix) + sizeof(operation) + 2 + 2 + 9 <= 64, "unmap request size");
 	memcpy(body, prefix, sizeof(prefix));
-	body[4] = serial;
-	body[sizeof(prefix) - 1] = id;
-	return sizeof(prefix) + ipm_write_cbor_uint(body + sizeof(prefix), system_generation(generation));
+	size_t at = sizeof(prefix);
+	at += ipm_write_cbor_uint(body + at, serial);
+	memcpy(body + at, operation, sizeof(operation));
+	at += sizeof(operation);
+	at += ipm_write_cbor_uint(body + at, id);
+	return at + ipm_write_cbor_uint(body + at, system_generation(generation));
+}
+#endif
+
+#ifdef IPM_TEST_RECOVERY_UNMAP
+static uint64_t reject_successor_reference(uint64_t sequence, uint8_t serial, uint8_t id,
+					   uint8_t generation, size_t page_index) {
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, 0x18, serial};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 0x18, serial, 0, 2, IpmEa01ReasonDenied, 0xf6};
+	uint8_t body[64];
+	const size_t bytes = unmap_request(body, serial, id, generation, StopAuthority);
+	request(IpmEa01Submit, sequence++, body, bytes, refused, sizeof(refused));
+	for (size_t word = 0; word < WordsPerPage; ++word) {
+		if (window[page_index][word]) finish(135);
+	}
+	request(IpmEa01Ack, sequence++, ack, sizeof(ack), retired, sizeof(retired));
+	return sequence;
+}
+
+static uint64_t release_successor(uint64_t sequence, uint8_t previous, size_t page_index) {
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, previous};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 0x18, 27, 2, 1, 0, 0xf6};
+	request(IpmEa01Ack, sequence++, ack, sizeof(ack), retired, sizeof(retired));
+
+	/* 旧表の先頭と二件目、新世代に存在しない二件目を順に検査する。 */
+	sequence = reject_successor_reference(sequence, 24, 21, 1, page_index);
+	sequence = reject_successor_reference(sequence, 25, 22, 1, page_index);
+	sequence = reject_successor_reference(sequence, 26, 22, 2, page_index);
+
+	uint8_t body[64];
+	const size_t bytes = unmap_request(body, 27, 21, 2, StopAuthority);
+	request(IpmEa01Submit, sequence++, body, bytes, done, sizeof(done));
+	request(IpmEa01Submit, sequence++, body, bytes, done, sizeof(done));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(136);
+	report("EA recovery: stale unmap denied; successor restored before parent stop\n");
+	return sequence;
 }
 #endif
 
@@ -1540,7 +1580,11 @@ static void test_submit(void) {
 	const uint8_t closed[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
 	request(IpmEa01Submit, 7, second, sizeof(second), done, sizeof(done));
 	if (window[0][0] != PrivateWitness || window[1][0] || window[2][0] != PrivateWitness + 2) finish(64);
-	request(IpmEa01ControlStop, 8, revoke, sizeof(revoke), closed, sizeof(closed));
+	uint64_t next = 8;
+#ifdef IPM_TEST_RECOVERY_UNMAP
+	next = release_successor(next, 10, 1);
+#endif
+	request(IpmEa01ControlStop, next, revoke, sizeof(revoke), closed, sizeof(closed));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(65);
 	report("EA recovery: only second mapping retried and revoked\n");
 #else
@@ -1750,10 +1794,13 @@ static void test_submit(void) {
 	uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 2, 1, 0, 0xf6};
 	const uint8_t revoke[] = {0x81, 0x82, 10, 1};
 	const uint8_t closed[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
-	const uint64_t next = request_after_stop(submit, sizeof(submit), done);
+	uint64_t next = request_after_stop(submit, sizeof(submit), done);
 	for (size_t i = 0; i < WordsPerPage; i++) {
 		if (window[FirstPage][i] != 0) finish(8);
 	}
+#ifdef IPM_TEST_RECOVERY_UNMAP
+	next = release_successor(next, submit[4], FirstPage);
+#endif
 	request(IpmEa01ControlStop, next, revoke, sizeof(revoke), closed, sizeof(closed));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(9);
 	report("EA MAP: fresh request mapped and revoked under the second epoch\n");

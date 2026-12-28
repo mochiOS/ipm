@@ -631,17 +631,20 @@ static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submi
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
+bool ipm_memory_is_unmap(const ipm_ea01_submit_t *submit) {
+	static const char name[] = "::ea::core::memory_unmap";
+	return submit && submit->version == 1 && submit->operation.data &&
+	       submit->operation.len == sizeof(name) - 1 && !memcmp(submit->operation.data, name, sizeof(name) - 1);
+}
+
 ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submit) {
 	static const char name[] = "::ea::core::memory_map";
-	static const char remove[] = "::ea::core::memory_unmap";
 	ipm_memory_policy_t *policy = context;
 	if (policy == NULL || policy->objects == NULL ||
 	    policy->close == NULL || submit == NULL || submit->operation.data == NULL)
 		return refuse(IpmEa01ReasonInvalid);
 
-	if (policy->release && submit->version == 1 && submit->operation.len == sizeof(remove) - 1 &&
-	    !memcmp(submit->operation.data, remove, sizeof(remove) - 1))
-		return unmap(policy, submit);
+	if (policy->release && ipm_memory_is_unmap(submit)) return unmap(policy, submit);
 
 	if (policy->share) {
 		const ipm_share_slot_t *slot = policy->share;
