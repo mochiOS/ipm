@@ -67,6 +67,7 @@ typedef struct ipm_directory_policy {
 	ipm_directory_authorize_fn authorize;
 	ipm_directory_status_t (*handoff)(void *, const ipm_directory_change_t *);
 	bool (*can_unlink)(void *, ipm_ea01_ref_t);
+	bool (*disclose)(void *, const ipm_ea01_submit_t *, ipm_ea01_source_t, ipm_ea01_ref_t);
 	void *context;
 	struct ipm_time_limit *limit;
 } ipm_directory_policy_t;

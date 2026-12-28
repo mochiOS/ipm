@@ -29,7 +29,10 @@ struct fixture {
 	uint8_t envelopes[16 * 320];
 	uint64_t sequence, generation;
 	bool dependent, stop, replace;
-	unsigned calls, issued;
+	unsigned calls, issued, disclosures;
+	bool check_reference, permit_reference, stop_at_disclosure, short_reply;
+	ipm_ea01_ref_t expected;
+	ipm_clock_page_t *expire_at_disclosure;
 	ipm_directory_status_t status;
 	ipm_directory_change_t last;
 	const ipm_directory_rule_t *rule;
@@ -94,10 +97,14 @@ static ipm_directory_status_t store_name(void *context, const ipm_directory_chan
 	return test->status;
 }
 
+static bool disclose_created(void *, const ipm_ea01_submit_t *, ipm_ea01_source_t, ipm_ea01_ref_t);
+
 static bool bind_with(struct fixture *test, uint64_t first, size_t count, ipm_directory_entry_t *entries,
 		      ipm_ea01_scope_config_t receiver) {
 	const ipm_directory_policy_t policy = {.directory = test->control.target, .first_file = first,
-		.rule = test->rule, .authorize = authorize, .handoff = store_name, .can_unlink = can_unlink, .context = test, .limit = test->limit};
+		.rule = test->rule, .authorize = authorize, .handoff = store_name, .can_unlink = can_unlink,
+		.disclose = test->check_reference ? disclose_created : NULL,
+		.context = test, .limit = test->limit};
 	return ipm_directory_bind(test->table, &test->directory, &policy, entries, count, &receiver);
 }
 
@@ -127,7 +134,7 @@ enum { InvalidFrame = 254, NoRecord = 255 };
 static unsigned submit(struct fixture *test, uint8_t serial, uint8_t authority, uint8_t parent_generation,
 		       const char *name, size_t length, uint8_t owner) {
 	const char *operation = owner ? "::ea::core::file_create" : "::ea::core::file_unlink";
-	uint8_t frame[IpmFrameHeaderSize + 320], reply[IpmEa01ReplyCapacity];
+	uint8_t frame[IpmFrameHeaderSize + 320], reply[IpmEa01ReferenceReplyCapacity];
 	uint8_t *body = frame + IpmFrameHeaderSize;
 	const uint8_t head[] = {0x8a, 0x82, test->scope, test->scope_generation, serial, 0, (uint8_t)(0x60 + strlen(operation))};
 	const uint8_t args[] = {1, 0x82, 1, 1, 0x82, authority, test->authority_generation, 0xf6, 0x82, 17, 1,
@@ -151,17 +158,24 @@ static unsigned submit(struct fixture *test, uint8_t serial, uint8_t authority, 
 
 	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)at, ++test->sequence);
 	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
+	const size_t capacity = test->short_reply ? IpmEa01ReplyCapacity : sizeof(reply);
 	const size_t size = ipm_directory_receive(test->table, source, frame, IpmFrameHeaderSize + at,
-					     reply, sizeof(reply));
+					     reply, capacity);
 	if (!size) return InvalidFrame;
 	const uint8_t *result = reply + IpmFrameHeaderSize;
 	if (size == IpmFrameHeaderSize + 4) {
 		Assert(!memcmp(result, (uint8_t[]){0x83, 1, 0, 0xf6}, 4));
 		return NoRecord;
 	}
-	Assert(size == IpmFrameHeaderSize + 12 && result[7] == serial);
-	/* 作成権限だけでは、結果の参照を開示しない。 */
-	Assert(result[11] == 0xf6);
+	uint8_t value[19] = {0xf6};
+	size_t bytes = 1;
+	if (test->expected.id) {
+		value[0] = 0x82;
+		bytes += ipm_write_cbor_uint(value + bytes, test->expected.id);
+		bytes += ipm_write_cbor_uint(value + bytes, test->expected.generation);
+	}
+	Assert(size == IpmFrameHeaderSize + 11 + bytes && result[7] == serial);
+	Assert(!memcmp(result + 11, value, bytes));
 	if (result[10] == IpmEa01ReasonResultUnavailable) {
 		Assert(result[8] == IpmEa01IssuedUnknown && result[9] == IpmEa01OutcomeNone);
 		return result[10];
@@ -417,6 +431,78 @@ static unsigned control_request(struct fixture *test, uint16_t kind, uint8_t id,
 	return reply[IpmFrameHeaderSize + 5];
 }
 
+static bool disclose_created(void *context, const ipm_ea01_submit_t *request,
+			     ipm_ea01_source_t source, ipm_ea01_ref_t file) {
+	struct fixture *test = context;
+	test->disclosures++;
+	Assert(test->last.action == IpmFileCreate && test->last.serial == request->serial);
+	Assert(source.principal.id == 1 && source.reply_endpoint.id == 17);
+	Assert(test->last.file.id == file.id && test->last.file.generation == file.generation);
+	if (test->stop_at_disclosure)
+		Assert(control_request(test, IpmEa01ControlStop, 3, 1, source) == NoRecord);
+	if (test->expire_at_disclosure) {
+		test->expire_at_disclosure->sequence++;
+		test->expire_at_disclosure->latest = 20;
+	}
+	return test->permit_reference;
+}
+
+static void created_reference_is_not_replayed(void) {
+	struct fixture test;
+	prepare(&test);
+	test.check_reference = test.permit_reference = true;
+	test.scope_generation = test.authority_generation = 7;
+	ipm_ea01_scope_config_t receiver = receiver_for(&test);
+	receiver.reference_epoch = 7;
+	Assert(bind_with(&test, UINT64_MAX, 1, test.entries, receiver));
+	test.expected = (ipm_ea01_ref_t){UINT64_MAX, 7};
+	Assert(!submit(&test, 1, 8, 7, "x", 1, 1));
+
+	/* 本文を要求する状態照会にも作成時の参照を含めない。 */
+	const uint8_t status[] = {0x83, 0x82, 11, 7, 1, 0xf5};
+	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
+	uint8_t frame[IpmFrameHeaderSize + sizeof(status)], reply[IpmEa01ReferenceReplyCapacity];
+	ipm_write_frame_header(frame, '0', IpmEa01Status, sizeof(status), ++test.sequence);
+	memcpy(frame + IpmFrameHeaderSize, status, sizeof(status));
+	Assert(ipm_directory_receive(test.table, source, frame, sizeof(frame), reply, sizeof(reply)) ==
+	       IpmFrameHeaderSize + 12);
+	Assert(reply[IpmFrameHeaderSize + 11] == 0xf6);
+
+	test.expected = (ipm_ea01_ref_t){0};
+	Assert(!submit(&test, 1, 8, 7, "x", 1, 1));
+	Assert(!submit(&test, 2, 9, 7, "x", 1, 0));
+	Assert(!submit(&test, 1, 8, 7, "x", 1, 1));
+	Assert(test.issued == 2 && test.disclosures == 1 && !test.entries[0].linked);
+}
+
+static void denied_disclosure_preserves_creation(void) {
+	enum { Deny, Stop, ShortReply, Expire };
+	for (unsigned mode = Deny; mode <= Expire; ++mode) {
+		struct fixture test;
+		prepare(&test);
+		ipm_clock_page_t page = {
+			.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
+			.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
+		ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
+		test.check_reference = true;
+		test.permit_reference = mode != Deny;
+		test.stop_at_disclosure = mode == Stop;
+		test.short_reply = mode == ShortReply;
+		test.limit = mode == Expire ? &limit : NULL;
+		test.expire_at_disclosure = mode == Expire ? &page : NULL;
+		Assert(bind_directory(&test, 20, 1));
+		Assert(!submit(&test, 1, 8, 1, "x", 1, 1));
+		Assert(test.entries[0].linked && test.directory.version == 1);
+		Assert(test.directory.closed == test.stop_at_disclosure);
+		Assert(test.disclosures == (unsigned)!test.short_reply);
+
+		test.short_reply = false;
+		test.permit_reference = true;
+		Assert(!submit(&test, 1, 8, 1, "x", 1, 1));
+		Assert(test.issued == 1 && test.disclosures == (unsigned)(mode != ShortReply));
+	}
+}
+
 static void uncertain_creation_stays_quarantined(void) {
 	struct fixture test;
 	prepare(&test);
@@ -598,6 +684,8 @@ int main(void) {
 	RunTest(reservation_matches_the_entire_rule);
 	RunTest(only_the_named_generation_reaches_storage);
 	RunTest(storage_confirms_name_changes);
+	RunTest(created_reference_is_not_replayed);
+	RunTest(denied_disclosure_preserves_creation);
 	RunTest(uncertain_creation_stays_quarantined);
 	RunTest(parents_have_separate_names_and_receipts);
 	RunTest(control_routes_by_kind_and_generation);

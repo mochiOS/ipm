@@ -11,6 +11,7 @@
 #include <stdbool.h>
 
 #define IpmEa01ReplyCapacity 60u
+#define IpmEa01ReferenceReplyCapacity 78u
 #define IpmEa01DelegationReplyCapacity 80u
 
 struct ipm_delegation;
@@ -148,6 +149,8 @@ typedef struct ipm_ea01_scope {
 	/* 受信処理と固定の停止先が一つの発行境界を共有する。 */
 	uint8_t receiving;
 	bool ordered_stop;
+	/* 新規発行だけに適用し、開示した参照を受付台帳に保存しない。 */
+	ipm_ea01_ref_t (*created)(void *, const ipm_ea01_submit_t *, ipm_ea01_source_t);
 } ipm_ea01_scope_t;
 
 /* One serialized receiver owns the protected record and envelope buffers. */

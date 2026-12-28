@@ -43,6 +43,7 @@ bool ipm_directory_registered(const ipm_directory_t *directory) {
 	return slot->reference_epoch == receiver->reference_epoch &&
 	       same_ref(slot->scope, receiver->scope) && same_ref(slot->owner, receiver->owner) &&
 	       same_ref(slot->recipient, receiver->recipient) && receiver->context == directory &&
+	       directory->scope.created == (slot->policy.disclose ? ipm_directory_created : NULL) &&
 	       receiver->issue == ipm_directory_issue && receiver->controls.context == directory &&
 	       receiver->controls.close == close_directory && receiver->controls.observe == stop_status &&
 	       slot->records == receiver->records && slot->count == receiver->count &&
@@ -140,6 +141,7 @@ bool ipm_directory_bind(ipm_directory_catalog_t *catalog, ipm_directory_t *direc
 	if (!ipm_ea01_bind(&directory->scope, &config)) return false;
 
 	directory->scope.ordered_stop = true;
+	if (policy->disclose) directory->scope.created = ipm_directory_created;
 	directory->slot = &catalog->slots[catalog->count];
 	ipm_directory_slot_t *stored = &catalog->slots[catalog->count];
 	*stored = slot;

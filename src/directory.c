@@ -13,6 +13,7 @@
 
 #include <string.h>
 
+static const char create_operation[] = "::ea::core::file_create";
 static const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
 static const ipm_ea01_result_t success = {IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 
@@ -222,6 +223,31 @@ static ipm_ea01_result_t create(ipm_directory_t *directory, const ipm_ea01_submi
 	return success;
 }
 
+/* 作成と参照の開示は別の発行。停止が間に入っても確定した名前は戻さない。 */
+ipm_ea01_ref_t ipm_directory_created(void *context, const ipm_ea01_submit_t *submit,
+				    ipm_ea01_source_t source) {
+	ipm_directory_t *directory = context;
+	const ipm_directory_policy_t *policy = &directory->slot->policy;
+	const ipm_ea01_ref_t hidden = {0};
+	const uint64_t version = directory->version;
+	if (!policy->disclose || submit->operation.len != sizeof(create_operation) - 1 ||
+	    memcmp(submit->operation.data, create_operation, submit->operation.len) ||
+	    !directory->count || !current(directory, policy->directory, version))
+		return hidden;
+
+	/* 受付を解放するまでは、今回作成した行が末尾にある。 */
+	const ipm_directory_entry_t *entry = &directory->slot->entries[directory->count - 1];
+	const ipm_ea01_ref_t file = entry->file;
+	ipm_ea01_end_handoff(&directory->scope);
+	if (file.generation != version || !same_ref(entry->owner, source.principal) ||
+	    !policy->disclose(policy->context, submit, source, file) ||
+	    !current(directory, policy->directory, version) ||
+	    ipm_directory_file(directory, file, source.principal) != entry ||
+	    !ipm_time_permits(policy->limit) || !ipm_ea01_begin_handoff(&directory->scope))
+		return hidden;
+	return file;
+}
+
 static bool idle(const ipm_directory_t *directory, const ipm_directory_entry_t *entry) {
 	const ipm_storage_t *file = entry->reservation;
 	if (!file) return true;
@@ -285,9 +311,9 @@ ipm_ea01_result_t ipm_directory_issue(void *context, const ipm_ea01_submit_t *su
 	parent = local_ref(parent, scope->config.reference_epoch);
 	if (!current(directory, parent, directory->version)) return denied;
 
-	static const char add[] = "::ea::core::file_create", remove[] = "::ea::core::file_unlink";
+	static const char remove[] = "::ea::core::file_unlink";
 	const ipm_cbor_span_t op = submit->operation;
-	if (count == 3 && op.len == sizeof(add) - 1 && !memcmp(op.data, add, op.len) &&
+	if (count == 3 && op.len == sizeof(create_operation) - 1 && !memcmp(op.data, create_operation, op.len) &&
 	    read_ref(&reader, &owner) && ipm_cbor_finish(&reader) == IpmCborOk)
 		return create(directory, submit, name, owner);
 	if (count == 2 && op.len == sizeof(remove) - 1 && !memcmp(op.data, remove, op.len) &&

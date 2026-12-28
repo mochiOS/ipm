@@ -67,7 +67,7 @@ static size_t operation_reply(uint8_t *reply,
 			      const uint64_t sequence,
 			      const ipm_ea01_ref_t scope,
 			      const ipm_ea01_record_t *record,
-			      ipm_delegation_t *grant) {
+			      ipm_delegation_t *grant, const ipm_ea01_ref_t *value) {
 	size_t end = IpmFrameHeaderSize;
 	reply[end++] = 0x83;
 	reply[end++] = 0;
@@ -79,7 +79,10 @@ static size_t operation_reply(uint8_t *reply,
 	reply[end++] = (uint8_t)record->result.phase;
 	reply[end++] = (uint8_t)record->result.outcome;
 	reply[end++] = (uint8_t)record->result.reason;
-	reply[end++] = 0xf6;
+	if (value && valid_ref(*value))
+		end += write_ref(reply + end, *value);
+	else
+		reply[end++] = 0xf6;
 	if (grant != NULL) {
 		if (take_reference(grant, record))
 			end += write_ref(reply + end, grant->ref);
@@ -94,7 +97,7 @@ static size_t minimal_status(uint8_t *reply, uint64_t sequence, ipm_ea01_ref_t s
 			     const ipm_ea01_record_t *record) {
 	ipm_ea01_record_t summary = {.serial = record->serial, .result = record->result};
 	summary.result.reason = IpmEa01ReasonNone;
-	return operation_reply(reply, sequence, scope, &summary, NULL);
+	return operation_reply(reply, sequence, scope, &summary, NULL, NULL);
 }
 
 static size_t
@@ -388,7 +391,7 @@ static bool read_submit(ipm_cbor_reader_t *reader, ipm_ea01_submit_t *submit,
 static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 					    ipm_cbor_reader_t *reader,
 					    const ipm_ea01_source_t source,
-					    const uint64_t serial, bool create) {
+					    const uint64_t serial, bool create, ipm_ea01_ref_t *value) {
 	ipm_ea01_submit_t submit = {.serial = serial, .scope = scope->config.scope};
 	ipm_delegation_t *grant = scope->config.delegation;
 	const bool agent = grant && same_ref(scope->config.scope, grant->agent_scope);
@@ -442,8 +445,13 @@ static const ipm_ea01_record_t *submit_once(const ipm_ea01_scope_t *scope,
 		record->result = ipm_query_accept(&scope->config, free_slot, &submit);
 	else if (agent)
 		ipm_delegation_issue(grant, &submit, record);
-	else
+	else {
 		record->result = ipm_normalize_result(scope->config.issue(scope->config.context, &submit));
+		/* 再送は保存済みの記録を返すため、この開示点を通らない。 */
+		if (value && scope->created && record->result.outcome == IpmEa01OutcomeSuccess)
+			*value = wire_ref(scope->created(scope->config.context, &submit, source),
+					  scope->config.reference_epoch);
+	}
 	return record;
 }
 
@@ -464,10 +472,12 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 
 	int want_payload = 1;
 	const ipm_ea01_record_t *record = NULL;
+	ipm_ea01_ref_t created_ref = {0};
 	const bool create = header.kind == IpmEa01Delegate;
 	if (create && capacity < IpmEa01DelegationReplyCapacity) return 0;
 	if (header.kind == IpmEa01Submit || create) {
-		record = submit_once(scope, &reader, source, serial, create);
+		record = submit_once(scope, &reader, source, serial, create,
+				     capacity >= IpmEa01ReferenceReplyCapacity ? &created_ref : NULL);
 	} else {
 		if (ipm_cbor_read_bool(&reader, &want_payload) != IpmCborOk) return 0;
 		for (size_t i = 0; i < scope->config.count; i++) {
@@ -501,7 +511,7 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 		const bool disclosing = want_payload && record->result.outcome == IpmEa01OutcomeSuccess;
 		if (disclosing) {
 			uint8_t prefix[IpmEa01ReplyCapacity];
-			const size_t length = operation_reply(prefix, header.sequence, requested_scope, record, NULL);
+			const size_t length = operation_reply(prefix, header.sequence, requested_scope, record, NULL, NULL);
 			if (ipm_query_send(scope, value, prefix, length)) return 0;
 		}
 
@@ -520,7 +530,7 @@ static size_t receive_operation(ipm_ea01_scope_t *scope, ipm_ea01_source_t sourc
 	/* 本文を渡せなかった場合も、状態照会には詳細な理由や委任参照を含めない。 */
 	if (header.kind == IpmEa01Status)
 		return minimal_status(reply, header.sequence, requested_scope, record);
-	return operation_reply(reply, header.sequence, requested_scope, record, create ? grant : NULL);
+	return operation_reply(reply, header.sequence, requested_scope, record, create ? grant : NULL, &created_ref);
 }
 
 size_t ipm_ea01_receive(ipm_ea01_scope_t *scope,
