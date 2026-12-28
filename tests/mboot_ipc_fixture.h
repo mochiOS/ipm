@@ -52,14 +52,15 @@ static uint64_t delayed_receive(size_t size) {
 }
 #endif
 
-static void ipc_summary(uint64_t received, uint64_t sequence, uint8_t serial, bool denied, bool withdrawn) {
+static void ipc_summary(uint64_t received, uint64_t sequence, uint8_t serial, bool denied, bool withdrawn, bool created) {
 	const uint8_t scope = 10 + IPM_MBOOT_DOMAIN;
 	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, scope, 1, serial,
 		denied ? IpmEa01NotIssued : IpmEa01Completed,
 		denied || withdrawn ? IpmEa01OutcomeFailure : IpmEa01OutcomeSuccess,
 		denied || withdrawn ? IpmEa01ReasonDenied : IpmEa01ReasonNone, 0xf6};
 	uint8_t expected[MailboxLimit];
-	const size_t size = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
+	size_t size = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
+	if (created) size += ipc_ref(expected + size - 1, 5) - 1;
 	if (memcmp(checked_reply(received, sequence, size), expected, size)) finish(135);
 }
 
@@ -115,7 +116,7 @@ static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size
 	}
 
 #endif
-	ipc_summary(received, sequence, serial, denied, withdrawn);
+	ipc_summary(received, sequence, serial, denied, withdrawn, false);
 }
 
 #if IPM_MBOOT_DOMAIN == 3
@@ -131,7 +132,7 @@ static void leave_unread_reply(void) {
 
 #endif
 
-enum ipc_stale_ref { CurrentConnection, OldScope, OldAuthority, OldSource, OldTarget };
+enum ipc_stale_ref { CurrentConnection, RepeatConnection, OldScope, OldAuthority, OldSource, OldTarget };
 
 /* 通信路は今回の起動のものを使い、要求中の参照だけを一つずつ前回に戻す。 */
 static void ipc_connect(enum ipc_stale_ref stale, uint64_t prior) {
@@ -139,7 +140,7 @@ static void ipc_connect(enum ipc_stale_ref stale, uint64_t prior) {
 	const size_t length = sizeof(name) - 1;
 	_Static_assert(sizeof(name) - 1 < 24, "short CBOR text");
 	const uint64_t epoch = system_generation(1);
-	const uint8_t serial = stale < OldSource ? 1 : stale + 2;
+	const uint8_t serial = stale < OldSource ? 1 : stale + 1;
 	const uint64_t sequence = stale == CurrentConnection ? 1 : 10 + stale;
 	uint8_t *frame = mailbox + MailboxPrefix;
 	uint8_t *body = frame + IpmFrameHeaderSize;
@@ -172,7 +173,7 @@ static void ipc_connect(enum ipc_stale_ref stale, uint64_t prior) {
 		return;
 	}
 
-	ipc_summary(received, sequence, serial, stale != CurrentConnection, false);
+	ipc_summary(received, sequence, serial, stale >= OldSource, false, stale == CurrentConnection);
 }
 
 static void ipc_buffer(uint64_t epoch, const char *bytes, uint8_t previous, uint8_t version) {
@@ -196,6 +197,8 @@ static void test_ipc(void) {
 	report("EA IPC: previous scope, authority and both endpoints rejected\n");
 #endif
 	ipc_connect(CurrentConnection, epoch);
+	ipc_connect(RepeatConnection, epoch);
+	report("EA IPC: channel reference disclosed once\n");
 #ifdef IPM_TEST_IPC_PRIOR
 	ipc_buffer(IPM_TEST_IPC_PRIOR, "_abc_", 0, 0);
 	report("EA IPC: previous boot buffer update rejected\n");

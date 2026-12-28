@@ -25,7 +25,7 @@ struct fixture {
 	unsigned copies;
 	ipm_ipc_transfer_t receipt;
 	ipm_ipc_receipt_t result;
-	bool cancelled;
+	bool cancelled, disclosed;
 	uint32_t denied, stop_at;
 };
 
@@ -36,12 +36,12 @@ static size_t dispatch(struct fixture *test, bool receiver, uint16_t kind, const
 	uint8_t frame[IpmFrameHeaderSize + 96];
 	ipm_write_frame_header(frame, '0', kind, (uint32_t)size, ++test->sequence);
 	memcpy(frame + IpmFrameHeaderSize, body, size);
-	return ipm_ea01_receive(side, source, frame, IpmFrameHeaderSize + size, reply, IpmEa01ReplyCapacity);
+	return ipm_ea01_receive(side, source, frame, IpmFrameHeaderSize + size, reply, IpmEa01ReferenceReplyCapacity);
 }
 
 static void stop(struct fixture *test, bool receiver) {
 	const uint8_t body[] = {0x81, 0x82, 3, 7};
-	uint8_t reply[IpmEa01ReplyCapacity];
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
 	Assert(dispatch(test, receiver, IpmEa01ControlStop, body, sizeof(body), reply));
 }
 
@@ -133,9 +133,11 @@ static bool submit(struct fixture *test, bool receiver, uint8_t serial, const ch
 	memcpy(body + pos, refs, sizeof(refs));
 	pos += sizeof(refs);
 	memcpy(body + pos, args, size);
-	uint8_t reply[IpmEa01ReplyCapacity];
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
 	const size_t n = dispatch(test, receiver, IpmEa01Submit, body, pos + size, reply);
-	return n == 36 && reply[32] == IpmEa01Completed && reply[33] == IpmEa01OutcomeSuccess;
+	test->disclosed = n == 38 && !memcmp(reply + 35, (const uint8_t[]){0x82, 3, 7}, 3);
+	return (test->disclosed || (n == 36 && reply[35] == 0xf6)) &&
+	       reply[32] == IpmEa01Completed && reply[33] == IpmEa01OutcomeSuccess;
 }
 
 static const uint8_t endpoints[] = {0x82, 0x82, 17, 7, 0x82, 18, 7};
@@ -153,6 +155,21 @@ static ipm_ipc_update_t update(const char *bytes, uint64_t previous) {
 static bool connect_channel(struct fixture *test) {
 	if (!submit(test, false, 1, "::ea::core::ipc_connect", endpoints, sizeof(endpoints))) return false;
 	return test->ipc.policy.limit || ipm_ipc_replace(&test->ipc, publisher, update("_abc_", 0));
+}
+
+static void channel_disclosure(void) {
+	for (unsigned i = 0; i < 3; i++) {
+		struct fixture test;
+		setup(&test, 1, 3);
+		if (i == 1) test.denied = IpmIpcSend;
+		if (i == 2) test.stop_at = IpmIpcSend;
+
+		Assert(submit(&test, false, 1, "::ea::core::ipc_connect", endpoints, sizeof(endpoints)));
+		Assert(test.disclosed == (i == 0) && test.ipc.closed == (i == 2));
+		test.denied = test.stop_at = 0;
+		Assert(submit(&test, false, 1, "::ea::core::ipc_connect", endpoints, sizeof(endpoints)));
+		Assert(!test.disclosed && !test.ipc.sent && !test.ipc.bytes);
+	}
 }
 
 static bool enqueue(struct fixture *test, uint8_t serial) {
@@ -330,7 +347,7 @@ static void outstanding(struct fixture *test) {
 	Assert(test->sides[1].records[0].result.phase == IpmEa01IssuedUnknown);
 	Assert(!receive(test, 1) && test->copies == 1 && !test->ipc.received);
 	const uint8_t ack[] = {0x82, 0x82, 12, 7, 1};
-	uint8_t reply[IpmEa01ReplyCapacity];
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
 	Assert(dispatch(test, true, IpmEa01Ack, ack, sizeof(ack), reply) == 28 && reply[27] == 1);
 	Assert(test->sides[1].records[0].serial == 1);
 }
@@ -447,6 +464,7 @@ static void withdrawal_survives_reauthorization(void) {
 }
 
 int main(void) {
+	RunTest(channel_disclosure);
 	RunTest(protected_updates);
 	RunTest(update_version_exhaustion);
 	RunTest(delayed_receipts);

@@ -127,7 +127,7 @@ static void ipc_request(unsigned port) {
 		call(Console, (uintptr_t)message, sizeof(message) - 1);
 	}
 #endif
-	uint8_t reply[IpmEa01ReplyCapacity];
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
 	const size_t length = ipm_ea01_receive(scope, source, mailbox + MailboxPrefix, size, reply, sizeof(reply));
 	if (!length) finish(129);
 #ifdef IPM_TEST_IPC_ASYNC
@@ -174,6 +174,8 @@ static void exercise_ipc(uint64_t epoch) {
 	}
 #endif
 	ipc_request(AppPort);
+	ipc_request(AppPort);
+	if (!channel.connected || channel.closed || channel.sent) finish(155);
 #ifdef IPM_TEST_IPC_PRIOR
 	replace_buffer(false);
 #elif defined(IPM_TEST_IPC_RETIRE)

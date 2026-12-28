@@ -111,7 +111,7 @@ static void serve_process_ipc(const struct process_root *root, unsigned port, ip
 
 	/* 受信本文は返信ページを占有する。受領票確認後の同一要求には結果だけを返す。 */
 	if (!child && ipc->awaiting) ipm_ipc_poll(ipc);
-	uint8_t reply[IpmEa01ReplyCapacity];
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
 	const bool queued = child && ipc->pending.serial;
 	const size_t len = ipm_ea01_receive(scope, source, frame, size, reply, sizeof(reply));
 	if (queued && ipc->closed) report_cancelled(ipc);

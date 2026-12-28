@@ -74,6 +74,8 @@ static bool commit(ipm_ipc_t *ipc) {
 	return ipm_ea01_begin_handoff(&ipc->source) && ipm_ea01_begin_handoff(&ipc->target);
 }
 
+static const char connect_name[] = "::ea::core::ipc_connect";
+
 static bool connect_channel(ipm_ipc_t *ipc, ipm_ea01_ref_t authority, ipm_cbor_reader_t *reader) {
 	const uint64_t epoch = ipc->source.config.reference_epoch;
 	const ipm_ea01_ref_t from = ipc->source.config.recipient, to = ipc->target.config.recipient;
@@ -270,7 +272,7 @@ static bool named(ipm_cbor_span_t name, const char *expected, size_t length) {
 }
 
 static bool operate(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, bool sender) {
-	static const char connect[] = "::ea::core::ipc_connect", send[] = "::ea::core::ipc_send";
+	static const char send[] = "::ea::core::ipc_send";
 	static const char receive[] = "::ea::core::ipc_receive", disconnect[] = "::ea::core::ipc_disconnect";
 	ipm_cbor_reader_t reader = {request->arguments.data, request->arguments.len, 0};
 	const ipm_cbor_span_t name = request->operation;
@@ -279,7 +281,7 @@ static bool operate(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, bool sende
 	if (__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE) ||
 	    ipm_cbor_read_array(&reader, &count) != IpmCborOk) return false;
 
-	if (sender && count == 2 && named(name, connect, sizeof(connect) - 1))
+	if (sender && count == 2 && named(name, connect_name, sizeof(connect_name) - 1))
 		return connect_channel(ipc, request->authority, &reader);
 	if (!ipc->connected || !matches(&reader, channel, ipc->source.config.reference_epoch)) return false;
 	if (sender && count == 4 && named(name, send, sizeof(send) - 1))
@@ -309,6 +311,27 @@ static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *request) 
 	if (!sender && ipc->awaiting)
 		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
 	return completed;
+}
+
+/* 接続と参照の開示は別の確定点。再送には保存された成否だけを返す。 */
+static ipm_ea01_ref_t created_channel(void *context, const ipm_ea01_submit_t *request,
+				      ipm_ea01_source_t source) {
+	ipm_ipc_t *ipc = context;
+	const ipm_ea01_ref_t hidden = {0};
+	if (!named(request->operation, connect_name, sizeof(connect_name) - 1) ||
+	    !same_ref(source.principal, ipc->source.config.owner) ||
+	    !same_ref(source.reply_endpoint, ipc->source.config.recipient)) return hidden;
+
+	ipm_ea01_end_handoff(&ipc->source);
+	if (!ipm_ea01_begin_observation(&ipc->target)) return hidden;
+
+	const ipm_ea01_ref_t channel = ipc->policy.channel;
+	const bool disclose = ipc->connected && !__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE) &&
+		allows(ipc, request->authority, IpmIpcLink, ipc->source.config.recipient) &&
+		allows(ipc, request->authority, IpmIpcLink, ipc->target.config.recipient) &&
+		allows(ipc, request->authority, IpmIpcSend, channel) && commit(ipc);
+	ipm_ea01_finish_receive(&ipc->target);
+	return disclose ? channel : hidden;
 }
 
 static bool bind_side(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_scope_config_t config) {
@@ -350,5 +373,6 @@ bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 	ipc->bound = bind_side(ipc, &ipc->source, *source) && bind_side(ipc, &ipc->target, *target) &&
 		     ipm_ea01_independent(&ipc->source, &ipc->target) &&
 		     separate_buffer(ipc, (ipm_cbor_span_t){policy->storage, policy->capacity});
+	if (ipc->bound) ipc->source.created = created_channel;
 	return ipc->bound;
 }
