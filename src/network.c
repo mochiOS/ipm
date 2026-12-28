@@ -145,10 +145,14 @@ static ipm_ea01_result_t close_endpoint(ipm_network_t *net, const ipm_ea01_submi
 
 	endpoint = net->endpoint;
 	ipm_ea01_control_record_t *control = net->scope->config.controls.records;
-	const ipm_ea01_ref_t scope = net->scope->config.scope;
-	if (!net->authorize_close(net->context, submit, endpoint) || !bound(net) ||
-	    !same_ref(scope, net->scope->config.scope) || !same_ref(submit->principal, net->scope->config.owner) ||
-	    control != net->scope->config.controls.records || control->closed || !ipm_time_permits(net->close_limit) ||
+	ipm_ea01_scope_t *scope = net->scope;
+	ipm_time_limit_t *limit = net->close_limit;
+	if (control->closed || !ipm_network_close_target(&net->registration, &scope->config, endpoint, IpmOutbound) ||
+	    !net->authorize_close(net->context, submit, endpoint) || scope != net->scope || !bound(net) ||
+	    !ipm_network_close_target(&net->registration, &scope->config, net->endpoint, IpmOutbound) ||
+	    !same_ref(submit->principal, scope->config.owner) || !same_ref(submit->scope, scope->config.scope) ||
+	    !same_ref(endpoint, net->endpoint) || net->closed || control != scope->config.controls.records ||
+	    control->closed || limit != net->close_limit || !ipm_time_permits(limit) ||
 	    !ipm_ea01_begin_handoff(net->scope) || !ipm_network_close(net, endpoint))
 		return denied;
 

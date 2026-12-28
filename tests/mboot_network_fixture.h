@@ -108,26 +108,33 @@ static void test_network(void) {
 	network_submit(5, 6, SendDatagram, 8, IpmEa01IssuedUnknown, false);
 	network_submit(5, 7, SendDatagram, 8, IpmEa01IssuedUnknown, false);
 	network_submit(6, 8, CloseEndpoint, 8, IpmEa01NotIssued, false);
-	network_submit(7, 9, CloseEndpoint, 9, IpmEa01Completed, false);
-	network_submit(5, 10, SendDatagram, 8, IpmEa01IssuedUnknown, false);
-	network_submit(5, 11, SendDatagram, 8, IpmEa01Completed, false);
-	network_submit(8, 12, SendDatagram, 8, IpmEa01NotIssued, false);
+	network_submit(7, 9, CloseEndpoint, 9, IpmEa01NotIssued, false);
+	network_submit(8, 10, CloseEndpoint, 9, IpmEa01Completed, false);
+	network_submit(5, 11, SendDatagram, 8, IpmEa01IssuedUnknown, false);
+	network_submit(5, 12, SendDatagram, 8, IpmEa01Completed, false);
+	network_submit(9, 13, SendDatagram, 8, IpmEa01NotIssued, false);
 	report("EA network: send replay resolved after close\n");
 }
 
 static void test_network_receive(void) {
-	network_submit(1, 13, OpenWrongDirection, 10, IpmEa01NotIssued, false);
-	network_submit(2, 14, OpenWrongProtocol, 10, IpmEa01NotIssued, false);
-	network_submit(3, 15, OpenReceiver, 10, IpmEa01Completed, true);
-	network_submit(3, 16, OpenReceiver, 10, IpmEa01Completed, false);
+	network_submit(1, 14, OpenWrongDirection, 10, IpmEa01NotIssued, false);
+	network_submit(2, 15, OpenWrongProtocol, 10, IpmEa01NotIssued, false);
+	network_submit(3, 16, OpenReceiver, 10, IpmEa01Completed, true);
+	network_submit(3, 17, OpenReceiver, 10, IpmEa01Completed, false);
 	report("EA network: inbound UDP endpoint disclosed once\n");
 
-	network_submit(4, 17, ReceiveDatagram, 9, IpmEa01NotIssued, false);
-	network_submit(5, 18, ReceiveDatagram, 7, IpmEa01NotIssued, false);
-	network_submit(6, 19, ReceiveDatagram, 7, IpmEa01Completed, true);
-	network_submit(6, 20, ReceiveDatagram, 7, IpmEa01Completed, false);
-	network_submit(7, 21, CloseReceiver, 7, IpmEa01NotIssued, false);
-	network_submit(8, 22, CloseReceiver, 9, IpmEa01Completed, false);
-	network_submit(9, 23, ReceiveDatagram, 7, IpmEa01NotIssued, false);
+	network_submit(4, 18, ReceiveDatagram, 9, IpmEa01NotIssued, false);
+	network_submit(5, 19, ReceiveDatagram, 7, IpmEa01NotIssued, false);
+	network_submit(6, 20, ReceiveDatagram, 7, IpmEa01NotIssued, false);
+	network_submit(6, 21, ReceiveDatagram, 7, IpmEa01NotIssued, false);
+	report("EA network: changed receive buffer generation and replay denied\n");
+
+	network_submit(7, 22, ReceiveDatagram, 7, IpmEa01Completed, true);
+	network_submit(7, 23, ReceiveDatagram, 7, IpmEa01Completed, false);
+	network_submit(8, 24, CloseReceiver, 7, IpmEa01NotIssued, false);
+	network_submit(9, 25, CloseReceiver, 9, IpmEa01NotIssued, false);
+	report("EA network: recipient change denied both close requests\n");
+	network_submit(10, 26, CloseReceiver, 9, IpmEa01Completed, false);
+	network_submit(11, 27, ReceiveDatagram, 7, IpmEa01NotIssued, false);
 	report("EA network: original UDP bytes received once\n");
 }

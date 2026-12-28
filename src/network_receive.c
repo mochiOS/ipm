@@ -53,6 +53,7 @@ static bool receiver_current(const void *context) {
 	const ipm_network_route_t *route = &receiver->registration.route;
 	const ipm_receive_policy_t *policy = &receiver->policy;
 	return !receiver->closed && route->direction == IpmInbound &&
+	       same_ref(receiver->registered_buffer, policy->buffer) &&
 	       ipm_network_same_scope(route, &receiver->scope.config) && same_ref(route->endpoint, policy->endpoint) &&
 	       same_ref(route->adapter, policy->adapter) && route->port == policy->port &&
 	       ipm_network_address_equal(&route->address, &policy->address) &&
@@ -119,9 +120,14 @@ static ipm_ea01_result_t request_close(ipm_network_receiver_t *receiver, const i
 	const ipm_ea01_ref_t endpoint = policy->endpoint;
 	ipm_time_limit_t *limit = policy->close_limit;
 	ipm_ea01_control_record_t *control = receiver->scope.config.controls.records;
-	if (!policy->authorize_close || receiver->closed || control->closed ||
+	const ipm_ea01_scope_config_t *config = &receiver->scope.config;
+	if (!policy->authorize_close || receiver->closed || !control || control->closed ||
+	    !ipm_network_close_target(&receiver->registration, config, endpoint, IpmInbound) ||
 	    !policy->authorize_close(policy->context, request, endpoint) ||
-	    control != receiver->scope.config.controls.records || control->closed ||
+	    !ipm_network_close_target(&receiver->registration, config, policy->endpoint, IpmInbound) ||
+	    !same_ref(request->principal, config->owner) || !same_ref(request->scope, config->scope) ||
+	    !same_ref(endpoint, policy->endpoint) || receiver->closed ||
+	    control != config->controls.records || control->closed ||
 	    !same_ref(control->target, endpoint) || limit != policy->close_limit || !ipm_time_permits(limit) ||
 	    !ipm_ea01_begin_handoff(&receiver->scope) || !close_receiver(receiver, endpoint)) return denied;
 
@@ -191,6 +197,7 @@ static bool bind_receiver(ipm_network_receiver_t *receiver, const ipm_receive_po
 	if (!ipm_ea01_bind(&receiver->scope, &config)) return false;
 	receiver->scope.ordered_stop = true;
 	receiver->policy = fixed;
+	receiver->registered_buffer = fixed.buffer;
 	ipm_network_registration_t *slot = &receiver->registration;
 	slot->route = (ipm_network_route_t){
 		.scope = config.scope, .owner = config.owner, .recipient = config.recipient,

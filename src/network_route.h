@@ -15,6 +15,14 @@ static inline bool ipm_network_same_scope(const ipm_network_route_t *route, cons
 	       same_ref(route->recipient, config->recipient) && route->reference_epoch == config->reference_epoch;
 }
 
+/* 通常の閉鎖は登録した主体と端点に限定する。通信経路が変わっても旧端点の停止は妨げない。 */
+static inline bool ipm_network_close_target(const ipm_network_registration_t *slot,
+					    const ipm_ea01_scope_config_t *config,
+					    ipm_ea01_ref_t endpoint, uint8_t direction) {
+	return slot->active && slot->route.direction == direction &&
+	       same_ref(slot->route.endpoint, endpoint) && ipm_network_same_scope(&slot->route, config);
+}
+
 /* 残量の引き下げは許す。登録した総量から消費済みの分を取り戻すことはできない。 */
 static inline bool ipm_network_within_budget(const ipm_network_registration_t *slot, uint64_t packets, uint64_t bytes) {
 	return packets <= slot->route.packets && slot->charged_packets <= slot->route.packets - packets &&

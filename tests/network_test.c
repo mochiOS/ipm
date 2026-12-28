@@ -146,6 +146,23 @@ static void closing_retains_unconfirmed_send(void) {
 	Assert(exchange(&test, IpmEa01Ack, ack, sizeof(ack), reply) && reply[27] == 0);
 }
 
+static bool replace_close_limit(void *context, const ipm_ea01_submit_t *submit, ipm_ea01_ref_t endpoint) {
+	struct fixture *test = context;
+	test->network.close_limit = NULL;
+	return allow_close(context, submit, endpoint);
+}
+
+static void closing_keeps_the_original_limit(void) {
+	struct fixture test;
+	setup(&test);
+	uint8_t reply[IpmEa01ReplyCapacity];
+	ipm_time_limit_t expired = {.closed = true};
+	test.network.close_limit = &expired;
+	test.network.authorize_close = replace_close_limit;
+	Assert(request_close(&test, 1, 9, 1, reply) == 36 && reply[32] == IpmEa01NotIssued);
+	Assert(!test.network.closed && !test.control.closed);
+}
+
 static void full_ledger_and_expiry_preserve_stop(void) {
 	struct fixture test;
 	setup(&test);
@@ -494,6 +511,7 @@ int main(void) {
 	RunTest(loopback_loses_adapter);
 #endif
 	RunTest(closing_retains_unconfirmed_send);
+	RunTest(closing_keeps_the_original_limit);
 	RunTest(full_ledger_and_expiry_preserve_stop);
 	RunTest(loss_keeps_a_single_handoff);
 	RunTest(evidence_is_bound_to_peer_and_range);

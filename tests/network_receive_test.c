@@ -172,7 +172,7 @@ static void receipt_never_discloses_twice(void) {
 }
 
 static void registration_survives_first_disclosure(void) {
-	for (unsigned change = 0; change < 6; ++change) {
+	for (unsigned change = 0; change < 8; ++change) {
 		struct fixture test;
 		setup(&test);
 		ipm_network_receiver_t *receiver = &test.receiver;
@@ -187,6 +187,8 @@ static void registration_survives_first_disclosure(void) {
 		case 3: config->reference_epoch++; test.packet.epoch++; break;
 		case 4: receiver->policy.packets++; break;
 		case 5: receiver->policy.bytes++; break;
+		case 6: receiver->policy.buffer.generation++; break;
+		case 7: receiver->policy.buffer.id++; break;
 		}
 
 		test.packet.version++;
@@ -194,6 +196,24 @@ static void registration_survives_first_disclosure(void) {
 		Assert(!receiver->length && test.deliveries == 1);
 		Assert(receiver->registration.charged_packets == 1 && receiver->registration.charged_bytes == 3);
 	}
+}
+
+static void staged_bytes_keep_the_registered_buffer(void) {
+	struct fixture test;
+	setup(&test);
+	ipm_network_receiver_t *receiver = &test.receiver;
+	Assert(ipm_network_arrive(receiver, adapter, &test.packet));
+
+	receiver->policy.buffer.generation++;
+	Assert(request(&test, 1, 9, 7) == IpmEa01NotIssued);
+	receiver->policy.buffer.generation--;
+	Assert(request(&test, 1, 9, 7) == IpmEa01NotIssued);
+	Assert(!test.requests && !test.deliveries && !test.checks);
+	Assert(!receiver->registration.charged_packets && !receiver->registration.charged_bytes);
+	Assert(receiver->length == 3 && !memcmp(receiver->snapshot, "abc", 3));
+
+	Assert(request(&test, 2, 9, 7) == IpmEa01Completed);
+	Assert(test.deliveries == 1 && !memcmp(test.output, "abc", 3));
 }
 
 static void fixed_peer_and_private_buffer(void) {
@@ -396,6 +416,7 @@ int main(void) {
 	RunTest(closing_requires_control);
 	RunTest(receipt_never_discloses_twice);
 	RunTest(registration_survives_first_disclosure);
+	RunTest(staged_bytes_keep_the_registered_buffer);
 	RunTest(fixed_peer_and_private_buffer);
 	RunTest(revocation_discards_pending_data);
 	return ipm_test_end();

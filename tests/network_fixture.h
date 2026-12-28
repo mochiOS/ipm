@@ -12,8 +12,8 @@ static struct {
 	ipm_network_t sender;
 	ipm_ea01_scope_t scope;
 	ipm_ea01_control_record_t control;
-	ipm_ea01_record_t records[8];
-	uint8_t envelopes[8 * MailboxLimit];
+	ipm_ea01_record_t records[9];
+	uint8_t envelopes[9 * MailboxLimit];
 	ipm_send_ticket_t receipt;
 	struct network_test_frame frame;
 	unsigned handoffs, checks;
@@ -38,6 +38,7 @@ static bool allow_datagram(void *context, const ipm_ea01_submit_t *submit, const
 }
 
 static bool allow_network_close(void *context, const ipm_ea01_submit_t *submit, ipm_ea01_ref_t endpoint) {
+	if (submit->serial == 7) datagram.scope.config.recipient.generation++;
 	return context == &datagram && submit->authority.id == 9 && submit->authority.generation == 1 &&
 	       endpoint.id == 3 && endpoint.generation == 1;
 }
@@ -107,7 +108,7 @@ static void reserve_datagram(uint64_t epoch, uint8_t *input, size_t size) {
 		.handoff = take_datagram, .context = &datagram};
 	const ipm_ea01_scope_config_t config = {
 		.scope = {15, 1}, .owner = {1, 1}, .recipient = {1, 1}, .reference_epoch = epoch,
-		.records = datagram.records, .count = 8, .envelopes = datagram.envelopes,
+		.records = datagram.records, .count = 9, .envelopes = datagram.envelopes,
 		.envelope_capacity = sizeof(datagram.envelopes), .issue = ipm_network_issue, .context = net,
 		.controls = {&datagram.control, 1, ipm_network_close, ipm_network_stop_status, net}};
 	const ipm_network_open_policy_t opening = {
@@ -144,6 +145,11 @@ static void exercise_network(uint64_t epoch) {
 	network_request(&datagram.scope);
 	if (net->closed || !net->uncertain || memcmp(net->snapshot, "abc", 3) ||
 	    !one_datagram_charged(&net->registration)) finish(178);
+	/* 閉鎖の認可中に受取先の世代が変わっても、未確認の送信履歴を残す。 */
+	network_request(&datagram.scope);
+	if (datagram.scope.config.recipient.generation != 2 || datagram.control.closed ||
+	    net->closed || !net->uncertain || memcmp(net->snapshot, "abc", 3)) finish(213);
+	datagram.scope.config.recipient.generation = 1;
 	network_request(&datagram.scope);
 	network_request(&datagram.scope);
 	settle_datagram(net);

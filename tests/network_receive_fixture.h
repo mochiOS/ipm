@@ -10,8 +10,8 @@
 static struct {
 	ipm_network_receiver_t receiver;
 	ipm_ea01_control_record_t control;
-	ipm_ea01_record_t records[9];
-	uint8_t envelopes[9 * MailboxLimit];
+	ipm_ea01_record_t records[11];
+	uint8_t envelopes[11 * MailboxLimit];
 	unsigned checks, requests, disclosures, receipts;
 } inbound;
 
@@ -40,16 +40,17 @@ static bool allow_receive(void *context, ipm_receive_boundary_t boundary, const 
 
 	/* 最初の版は受付後に失効する。次の版に限って開示を許可する。 */
 	inbound.disclosures++;
-	return boundary == IpmReceiveDisclosure && grant->version == 2 && grant->serial == 6;
+	return boundary == IpmReceiveDisclosure && grant->version == 2 && grant->serial == 7;
 }
 
 static bool allow_receive_close(void *context, const ipm_ea01_submit_t *submit, ipm_ea01_ref_t endpoint) {
+	if (submit->serial == 9) inbound.receiver.scope.config.recipient.generation++;
 	return context == &inbound && submit->authority.id == 9 && submit->authority.generation == 1 &&
 	       endpoint.id == 6 && endpoint.generation == 1;
 }
 
 static void deliver_udp(void *context, const ipm_receive_grant_t *grant, ipm_cbor_span_t bytes) {
-	if (context != &inbound || grant->serial != 6 || inbound.receipts || bytes.len != 3 ||
+	if (context != &inbound || grant->serial != 7 || inbound.receipts || bytes.len != 3 ||
 	    memcmp(bytes.data, "xyz", 3)) finish(185);
 
 	const uint64_t epoch = inbound.receiver.scope.config.reference_epoch;
@@ -77,7 +78,7 @@ static void bind_inbound(uint64_t epoch) {
 		.deliver = deliver_udp, .context = &inbound};
 	const ipm_ea01_scope_config_t config = {
 		.scope = {16, 1}, .owner = {1, 1}, .recipient = {1, 1}, .reference_epoch = epoch,
-		.records = inbound.records, .count = 9, .envelopes = inbound.envelopes,
+		.records = inbound.records, .count = 11, .envelopes = inbound.envelopes,
 		.envelope_capacity = sizeof(inbound.envelopes), .controls = {.records = &inbound.control, .count = 1}};
 	const ipm_network_open_policy_t opening = {
 		.root = {21, 1}, .authorize = allow_inbound, .context = &inbound};
@@ -136,6 +137,16 @@ static void exercise_network_receive(uint64_t epoch) {
 	    inbound_packet(receiver)) finish(193);
 
 	if (!inbound_packet(receiver)) finish(194);
+
+	/* 世代が違う要求を拒否する。元の世代に戻っても同じ受付では開示しない。 */
+	receiver->policy.buffer.generation++;
+	network_request(&receiver->scope);
+	receiver->policy.buffer.generation--;
+	network_request(&receiver->scope);
+	if (inbound.requests != 1 || inbound.disclosures != 1 || inbound.receipts ||
+	    receiver->registration.charged_packets || receiver->registration.charged_bytes ||
+	    receiver->length != 3 || memcmp(receiver->snapshot, "xyz", 3)) finish(212);
+
 	network_request(&receiver->scope);
 	if (!inbound_empty() || inbound.receipts != 1 || !one_datagram_charged(&receiver->registration)) finish(195);
 
@@ -144,6 +155,10 @@ static void exercise_network_receive(uint64_t epoch) {
 	network_request(&receiver->scope);
 	network_request(&receiver->scope);
 	if (receiver->closed || receiver->length != 3 || memcmp(receiver->snapshot, "end", 3)) finish(197);
+	network_request(&receiver->scope);
+	if (receiver->scope.config.recipient.generation != 2 || inbound.control.closed ||
+	    receiver->closed || receiver->length != 3 || memcmp(receiver->snapshot, "end", 3)) finish(214);
+	receiver->scope.config.recipient.generation = 1;
 	network_request(&receiver->scope);
 	network_request(&receiver->scope);
 	if (!receiver->closed || !inbound_empty() || inbound_packet(receiver) ||

@@ -45,6 +45,8 @@ typedef struct ipm_network_receiver {
 	ipm_ea01_scope_t scope;
 	ipm_receive_policy_t policy;
 	ipm_network_registration_t registration;
+	/* 受信本文は登録時のバッファにだけ属する。 */
+	ipm_ea01_ref_t registered_buffer;
 	uint64_t version;
 	size_t length;
 	bool bound, closed;
