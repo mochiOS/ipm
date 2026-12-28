@@ -6,6 +6,7 @@
 #ifndef IPM_TEST_DATA_FILE_FIXTURE_H
 #define IPM_TEST_DATA_FILE_FIXTURE_H
 
+#include "../src/data_volume.h"
 #include "../src/storage.h"
 #include "../src/directory.h"
 #include "../src/wire_write.h"
@@ -14,7 +15,7 @@
 enum { DataTestFile = 0x45410136 };
 
 /* コピー上の試験ファイルだけを登録する。セクターはイメージ作成時に固定する。 */
-enum { FileRequests = 9, FileEnvelopeSize = 96 };
+enum { FileRequests = 11, FileEnvelopeSize = 96 };
 
 static struct {
 	ipm_ea01_scope_t scope;
@@ -209,7 +210,7 @@ static bool seal_data_file(uint8_t serial, bool permitted) {
 static bool pending_write(uint8_t serial, ipm_storage_phase_t phase) {
 	const ipm_storage_t *file = &sample.file;
 	const uint64_t issued = file->registry->volume->issued;
-	if (file->phase != phase || !seal_data_file(serial, false) ||
+	if (file->phase != phase || ipm_data_extent_synced(file) || !seal_data_file(serial, false) ||
 	    !read_data_file(serial + 1, false)) return false;
 
 	return file->registry->volume->issued == issued && file->phase == phase &&
@@ -225,7 +226,8 @@ static bool write_data_file(void) {
 	/* 初期内容を媒体から採用しない。前回の更新が残っていればここで止める。 */
 	memset(sample.input, '0', sizeof(sample.input));
 	if (!measure_sample(sample.input, sizeof(sample.input), sample.digest.bytes) ||
-	    ipm_storage_visible(file, file->file, 1) || !read_data_file(1, true) ||
+	    ipm_storage_visible(file, file->file, 1) || ipm_data_extent_synced(file) ||
+	    !read_data_file(1, true) || !ipm_data_extent_synced(file) ||
 	    !ipm_storage_visible(file, file->file, 1)) return false;
 
 	memset(sample.input, 'B', sizeof(sample.input));
@@ -239,8 +241,18 @@ static bool write_data_file(void) {
 	if (!seal_data_file(3, false) || !read_data_file(4, false) ||
 	    !seal_data_file(5, false) || !read_data_file(6, false)) return false;
 
-	return seal_data_file(7, true) && read_data_file(8, true) &&
-	       file_request(9, 8, write, sizeof(write) - 1, args, sizeof(args),
+	static const char seal[] = "::ea::core::file_seal";
+	const uint8_t target[] = {0x81, 0x82, 3, 1};
+	const uint64_t issued = file->registry->volume->issued;
+	if (!ipm_data_extent_synced(file) ||
+	    !file_request(7, 8, seal, sizeof(seal) - 1, target, sizeof(target),
+			  IpmEa01NotIssued, IpmEa01OutcomeFailure) || file->sealed ||
+	    !seal_data_file(8, true) || !seal_data_file(8, true) ||
+	    !file_request(9, 9, seal, sizeof(seal) - 1, target, sizeof(target),
+			  IpmEa01NotIssued, IpmEa01OutcomeFailure)) return false;
+
+	return file->sealed && file->registry->volume->issued == issued && read_data_file(10, true) &&
+	       file_request(11, 8, write, sizeof(write) - 1, args, sizeof(args),
 			    IpmEa01NotIssued, IpmEa01OutcomeFailure);
 }
 

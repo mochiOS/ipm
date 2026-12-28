@@ -325,6 +325,24 @@ static bool transfer_snapshot(void *context, const ipm_storage_ticket_t *ticket,
 	return ipm_data_transfer_file(&file->storage);
 }
 
+/* 公開後に同期記録が欠けた場合も、版番号だけで封印してはならない。 */
+static void check_seal_evidence(struct fixture *file, ipm_data_volume_t *disk) {
+	ipm_storage_t *storage = &file->storage;
+	const uint64_t serial = storage->synced_serial;
+	Assert(serial && serial == storage->data_serial);
+	storage->synced_serial = 0;
+	Assert(submit(file, 2, 9, true, 0, 0).phase == IpmEa01NotIssued && !storage->sealed);
+	storage->synced_serial = serial;
+
+	/* 更新した第 21 セクターの隣も同じファイルに属する。第 19 セクターは範囲外。 */
+	disk->unflushed.groups = 1;
+	disk->unflushed.words[0] = 1;
+	disk->unflushed.sectors[0] = UINT64_C(1) << 20;
+	Assert(submit(file, 3, 9, true, 0, 0).phase == IpmEa01NotIssued && !storage->sealed);
+	disk->unflushed.sectors[0] = UINT64_C(1) << 19;
+	Assert(submit(file, 4, 9, true, 0, 0).outcome == IpmEa01OutcomeSuccess && storage->sealed);
+}
+
 static void paired_file_transfer(void) {
 	for (transfer_fault = 0; transfer_fault < 7; ++transfer_fault) {
 		struct fixture file;
@@ -346,6 +364,7 @@ static void paired_file_transfer(void) {
 		if (!transfer_fault) {
 			Assert(result.phase == IpmEa01InProgress && !disk.stopped);
 			Assert(complete(&file, 512, true) && ipm_storage_publish(&file.storage));
+			check_seal_evidence(&file, &disk);
 			continue;
 		}
 		Assert(result.phase == IpmEa01IssuedUnknown && disk.stopped && disk.pending.serial);

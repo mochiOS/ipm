@@ -257,6 +257,7 @@ static ipm_ea01_result_t seal(ipm_storage_t *storage, const ipm_ea01_submit_t *s
 	const ipm_change_t change = {0, 1};
 	const ipm_storage_ticket_t target = binding(storage);
 	if (!permitted(storage, IpmStorageSeal, submit, &target) || storage->phase != IpmStorageReady ||
+	    (storage->registry->volume && !ipm_data_extent_synced(storage)) ||
 	    !ipm_storage_begin_handoff(storage))
 		return denied;
 

@@ -140,14 +140,18 @@ static bool valid_files(const ipm_data_policy_t *policy) {
 }
 
 /* 公開前の予約や名前を外した範囲も同じように除外する。 */
+static uint64_t extent_mask(uint64_t first, uint64_t end) {
+	const unsigned offset = first % 64;
+	const uint64_t count = end - first < 64 - offset ? end - first : 64 - offset;
+	return (UINT64_MAX >> (64 - count)) << offset;
+}
+
 static void reserve_file(ipm_data_volume_t *volume, const ipm_storage_extent_t *file) {
 	uint64_t first = file->backing.base + file->first_block;
 	const uint64_t end = first + file->blocks;
 	while (first < end) {
-		const unsigned offset = first % 64;
-		const uint64_t count = end - first < 64 - offset ? end - first : 64 - offset;
-		volume->reserved[first / 64] |= (UINT64_MAX >> (64 - count)) << offset;
-		first += count;
+		volume->reserved[first / 64] |= extent_mask(first, end);
+		first += 64 - first % 64;
 	}
 }
 
@@ -324,6 +328,33 @@ bool ipm_data_issue(ipm_data_volume_t *volume, ipm_resource_ref_t client,
 }
 
 /* ファイル側は時刻を渡さない。通常起動の無期限の媒体契約に限定する。 */
+/* 封印する範囲だけを調べる。別のファイルや通常領域の同期は要求しない。 */
+static bool extent_clean(const ipm_data_volume_t *volume, const ipm_storage_extent_t *entry) {
+	if (!volume->unflushed.groups) return true;
+
+	uint64_t first = entry->backing.base + entry->first_block;
+	const uint64_t end = first + entry->blocks;
+	while (first < end) {
+		if (ipm_data_unflushed_word(volume, first / 64) & extent_mask(first, end)) return false;
+		first += 64 - first % 64;
+	}
+	return true;
+}
+
+bool ipm_data_extent_synced(const ipm_storage_t *file) {
+	if (!file || !file->registry || !file->registry->volume) return false;
+	ipm_data_volume_t *volume = file->registry->volume;
+	if (!enter(volume)) return false;
+
+	const bool synced = volume->policy.files == file->registry && ipm_storage_registered(file) &&
+		!volume->metadata_pending && active(volume, volume->last_time) &&
+		file->phase == IpmStorageReady && file->version && !file->unverified_blocks &&
+		volume->writer != file && __atomic_load_n(&file->synced_serial, __ATOMIC_ACQUIRE) == file->data_serial &&
+		extent_clean(volume, &file->registry->entries[file->slot]);
+	leave(volume);
+	return synced;
+}
+
 static bool begin_write(ipm_data_volume_t *volume, ipm_storage_t *file, const ipm_storage_ticket_t *ticket) {
 	if (volume->policy.files != file->registry || file->unverified_blocks || !ipm_storage_registered(file) ||
 	    volume->original.contract.expires != UINT64_MAX ||
