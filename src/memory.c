@@ -50,7 +50,7 @@ static bool covers(ipm_memory_range_t outer, ipm_memory_range_t inner) {
 	       contains(outer.start, outer.length, inner.start, inner.length);
 }
 
-static bool read_mapping(ipm_cbor_span_t args, ipm_memory_mapping_t *mapping) {
+bool ipm_read_mapping(ipm_cbor_span_t args, ipm_memory_mapping_t *mapping) {
 	ipm_cbor_reader_t reader = {.buf = args.data, .len = args.len};
 	uint64_t fields;
 	return args.data != NULL &&
@@ -826,7 +826,7 @@ ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submi
 
 	ipm_memory_mapping_t mapping = {.principal = submit->principal};
 	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
-	if (!read_mapping(submit->arguments, &mapping))
+	if (!ipm_read_mapping(submit->arguments, &mapping))
 		return refuse(IpmEa01ReasonInvalid);
 	if (!ipm_memory_certify(policy) ||
 	    !resolve_mapping(policy, submit->principal, &mapping) ||

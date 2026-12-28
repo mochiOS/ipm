@@ -8,7 +8,7 @@
 
 #include "ea01_pending.h"
 
-enum { ApplicationRegion = 22, ApplicationTransfer = 27, ApplicationResource = 28 };
+enum { ApplicationRegion = 22, ApplicationTransfer = 27, ApplicationResource = 28, ApplicationMap = 29 };
 
 /* 申請の記録と実ページの公開は別の操作。ここでは System の割り当てを変更しない。 */
 static ipm_ea01_result_t request_share(void *context, const ipm_ea01_submit_t *submit) {
@@ -29,9 +29,52 @@ static ipm_ea01_result_t request_share(void *context, const ipm_ea01_submit_t *s
 	/* 応答待ちの実行主体と予約時の物理ページを mBoot が確認してから確定する。 */
 	if (call3(ReserveProcessShare, root->epoch, root->template.id, submit->serial) != 0) return denied;
 
+	memcpy(root->offer_digest, page, sizeof(root->offer_digest));
 	slot->claim = (ipm_share_candidate_t){
 		.transfer = slot->grant, .lineage = {{submit->authority, 1}}, .count = 1};
 	slot->serial = submit->serial;
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
+static bool matches_offer(const struct process_root *root, const ipm_ea01_submit_t *submit) {
+	static const char name[] = "::ea::core::memory_map";
+	const ipm_share_slot_t *slot = &root->share;
+	const ipm_memory_transfer_t *claim = &slot->claim.transfer;
+	if (!submit->serial || submit->delegated || submit->version != 1 ||
+	    !submit->operation.data || submit->operation.len != sizeof(name) - 1 ||
+	    memcmp(submit->operation.data, name, sizeof(name) - 1) ||
+	    !same_ref(submit->scope, slot->recipient_scope) || !same_ref(submit->principal, root->holder) ||
+	    !same_ref(submit->authority, (ipm_ea01_ref_t){ApplicationMap, 1})) return false;
+
+	ipm_memory_mapping_t map = {0};
+	return slot->claim.count == 1 && same_ref(claim->sender, slot->grant.sender) &&
+	       same_ref(claim->recipient, root->holder) && same_ref(claim->region, slot->grant.region) &&
+	       claim->version == slot->grant.version && claim->rights == IpmMemoryRead &&
+	       claim->extent.resource.id == ApplicationResource && claim->extent.resource.generation == root->epoch &&
+	       claim->extent.start == 0 && claim->extent.length == WindowSize &&
+	       ipm_read_mapping(submit->arguments, &map) &&
+	       same_ref(map.space, (ipm_ea01_ref_t){3, root->epoch}) &&
+	       same_ref(map.region, wire_ref(claim->region, root->epoch)) &&
+	       map.gpa == 0x32000 && !map.offset && map.length == WindowSize && map.rights == IpmMemoryRead;
+}
+
+static ipm_ea01_result_t accept_offer(void *context, const ipm_ea01_submit_t *submit) {
+	struct process_root *root = context;
+	const uint64_t serial = root->share.serial;
+	const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+	if (!serial || root->share.closed || root->map_serial || root->control.closed ||
+	    root->phase != ProcessRunning || !process_pair(root, ThreadRunning) ||
+	    !ipm_ea01_pending(&root->acceptance, submit) || !matches_offer(root, submit)) return denied;
+
+	/* 凍結した全ページと受信要求の両方が一致してから公開する。 */
+	const ipm_observation_t view = {.request = submit};
+	if (call3(InspectProcessShare, root->epoch, root->template.id, serial) != 0 ||
+	    memcmp(page, root->offer_digest, sizeof(root->offer_digest)) ||
+	    ipm_boot_check_request(root->rules, &root->state, &root->state, &view) != IpmPolicyPass ||
+	    !ipm_ea01_begin_handoff(&root->acceptance) ||
+	    call3(PublishProcessShare, root->epoch, root->template.id, serial) != 0) return denied;
+
+	root->map_serial = submit->serial;
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
@@ -57,24 +100,31 @@ static ipm_ea01_control_phase_t observe_offer(void *context, ipm_ea01_ref_t targ
 	return IpmEa01ControlStopped;
 }
 
-static bool bind_process_offer(struct process_root *root) {
-	static struct process_endpoint child;
-	ipm_ea01_scope_config_t config = process_endpoint(&child, root->epoch, ChildPort);
-	root->share = (ipm_share_slot_t){
-		.scope = config.scope,
-		.grant = {.sender = config.owner, .recipient = root->holder,
-			  .region = {ApplicationRegion, 1}, .version = 1,
-			  .extent = {{ApplicationResource, root->epoch}, 0, WindowSize}, .rights = IpmMemoryRead}};
-	child.control.target = root->share.grant.region;
-	config.issue = request_share;
+static bool bind_share_side(struct process_root *root, ipm_ea01_scope_t *scope,
+			    ipm_ea01_scope_config_t config, ipm_ea01_issue_fn issue) {
+	config.controls.records->target = root->share.grant.region;
+	config.issue = issue;
 	config.context = root;
 	config.controls.context = root;
 	config.controls.close = cancel_offer;
 	config.controls.observe = observe_offer;
-	if (!ipm_ea01_bind(&root->offer, &config) || !ipm_ea01_independent(&root->scope, &root->offer))
-		return false;
-	root->offer.ordered_stop = true;
+	if (!ipm_ea01_bind(scope, &config) || !ipm_ea01_independent(&root->scope, scope)) return false;
+	scope->ordered_stop = true;
 	return true;
+}
+
+static bool bind_process_offer(struct process_root *root) {
+	static struct process_endpoint child, parent;
+	ipm_ea01_scope_config_t receiver = process_endpoint(&parent, root->epoch, ParentPort);
+	ipm_ea01_scope_config_t config = process_endpoint(&child, root->epoch, ChildPort);
+	root->share = (ipm_share_slot_t){
+		.scope = config.scope, .recipient_scope = receiver.scope,
+		.grant = {.sender = config.owner, .recipient = root->holder,
+			  .region = {ApplicationRegion, 1}, .version = 1,
+			  .extent = {{ApplicationResource, root->epoch}, 0, WindowSize}, .rights = IpmMemoryRead}};
+	return bind_share_side(root, &root->offer, config, request_share) &&
+	       bind_share_side(root, &root->acceptance, receiver, accept_offer) &&
+	       ipm_ea01_independent(&root->offer, &root->acceptance);
 }
 
 #endif

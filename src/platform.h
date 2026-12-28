@@ -44,6 +44,8 @@ enum {
 	ConfirmProcessStop = 0x4541014a,
 	ReserveProcessShare = 0x4541014b,
 	CloseProcessShare = 0x4541014c,
+	InspectProcessShare = 0x4541014d,
+	PublishProcessShare = 0x4541014e,
 	LogicalStop = 0x4541012b,
 	CheckLogicalResume = 0x4541012c,
 	SealLogicalResume = 0x4541012d,

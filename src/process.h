@@ -19,7 +19,9 @@ enum process_phase {
 /* 生成権限と子の実行権限は別の寿命を持つ。System には保存状態を渡さない。 */
 struct process_root {
 #ifdef IPM_APPLICATION_SHARE
-	ipm_ea01_scope_t offer;
+	ipm_ea01_scope_t offer, acceptance;
+	uint8_t offer_digest[32];
+	uint64_t map_serial;
 	ipm_share_slot_t share;
 #endif
 	ipm_ea01_scope_t scope;
