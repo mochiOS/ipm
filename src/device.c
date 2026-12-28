@@ -198,11 +198,11 @@ static ipm_device_access_t observed_access(const uint8_t *frame) {
 /* 起動中に再割り当てしない、単一機能の PCI 資源窓。 */
 static bool valid_window(const ipm_device_access_t *access) {
 	return access->dma_bytes && access->dma_bytes <= IpmDeviceMaxDmaBytes &&
-	       access->mmio_bytes && access->mmio_bytes <= IpmDeviceMaxMmioBytes && access->bar < 6 &&
+	       access->mmio_bytes && access->mmio_offset < IpmDeviceMaxMmioBytes &&
+	       access->mmio_bytes <= IpmDeviceMaxMmioBytes - access->mmio_offset && access->bar < 6 &&
 	       !(access->dma_bytes & 4095) && !(access->mmio_bytes & 4095) &&
 	       !(access->mmio_offset & 4095) &&
 	       access->interrupts >= 1 && access->interrupts <= IpmDeviceMaxInterrupts &&
-	       access->mmio_bytes <= UINT64_MAX - access->mmio_offset &&
 	       access->dma_permissions == (IpmMemoryRead | IpmMemoryWrite) && !access->reset;
 }
 

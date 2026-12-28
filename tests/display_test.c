@@ -201,6 +201,17 @@ static void invalid_contract(void) {
 	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
 	policy[34] = 0;
 
+	/* 長さは 1 ページのまま、末尾の次のページから開始する。 */
+	policy[46] = 4;
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	policy[46] = 0;
+	policy[45] = 0xf0;
+	policy[46] = 3;
+	policy[33] = 0x20;
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	policy[33] = 0x10;
+	policy[45] = policy[46] = 0;
+
 	/* mBoot の割り込み表に収まらない本数は、署名済みでも受け付けない。 */
 	policy[41] = 0;
 	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
