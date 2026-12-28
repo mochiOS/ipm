@@ -364,8 +364,9 @@ static void test_submit(void) {
 	reject_moved_alias();
 	reject_residual_data();
 #endif
-#if defined(IPM_MBOOT_CLOCK_WRITE) || defined(IPM_MBOOT_CLOCK_EXECUTE)
+	/* 通常起動と同じく、最初の要求を受ける前に保護された時計から起動世代を取得する。 */
 	if (!ipm_clock_read(&boot_clock, NULL)) finish(49);
+#if defined(IPM_MBOOT_CLOCK_WRITE) || defined(IPM_MBOOT_CLOCK_EXECUTE)
 #ifdef IPM_MBOOT_CLOCK_WRITE
 	report("EA CLOCK: attempting write\n");
 	*(volatile uint64_t *)(uintptr_t)&clock_page = 0;
@@ -1227,39 +1228,48 @@ static void test_submit(void) {
 #endif
 }
 #else
-#if IPM_MBOOT_DOMAIN == 1 && (defined(IPM_TEST_TRANSFER) || defined(IPM_TEST_RECOVERABLE_WINDOW) || \
-			     IPM_TEST_MAPPING_LIMIT > 1 || defined(IPM_TEST_RECOVERY) || defined(IPM_TEST_BATCH_CUTOFF))
-static inline size_t mapping_reply(uint8_t *encoded, const uint8_t expected[12], uint64_t id, uint64_t epoch) {
-	size_t end = system_body(IpmEa01Reply, expected, 12, encoded);
-	if (expected[8] != 2 || expected[9] != 1) return end;
+#if IPM_MBOOT_DOMAIN == 1
+/* 応答を回収した後も使う参照は、通信ページを再利用する前に取り出す。 */
+static inline bool mapping_reply(uint64_t received, uint64_t sequence, const uint8_t expected[12],
+				 ipm_ea01_ref_t *ref) {
+	if (received < IpmFrameHeaderSize || received > MailboxLimit) finish(156);
+	const size_t size = received - IpmFrameHeaderSize;
+	const uint8_t *reply = checked_reply(received, sequence, size);
+	uint8_t encoded[MailboxLimit];
+	const size_t prefix = system_body(IpmEa01Reply, expected, 12, encoded);
+	if (expected[8] != 2 || expected[9] != 1)
+		return size == prefix && !memcmp(reply, encoded, prefix);
 
-	encoded[end - 1] = 0x82;
-	end += ipm_write_cbor_uint(encoded + end, id);
-	return end + ipm_write_cbor_uint(encoded + end, system_generation(epoch));
+	encoded[prefix - 1] = 0x82;
+	if (size <= prefix || memcmp(reply, encoded, prefix)) return false;
+	ipm_cbor_reader_t reader = {reply, size, prefix};
+	return ref && ipm_cbor_read_uint(&reader, &ref->id) == IpmCborOk &&
+	       ipm_cbor_read_uint(&reader, &ref->generation) == IpmCborOk && reader.offset == size;
 }
 
-static inline void request_mapping(uint64_t sequence, const uint8_t *submit, size_t size,
-				   const uint8_t expected[12], uint64_t id, uint64_t epoch) {
-	uint8_t encoded[MailboxLimit];
-	const size_t length = mapping_reply(encoded, expected, id, epoch);
+static inline ipm_ea01_ref_t request_mapping(uint64_t sequence, const uint8_t *submit, size_t size,
+					    const uint8_t expected[12], uint64_t id, uint64_t epoch) {
 	const size_t bytes = client_frame(IpmEa01Submit, sequence, submit, size);
-	if (memcmp(exchange_message(bytes, sequence, length), encoded, length)) finish(156);
+	if (sequence == 1) CheckChannel(mapping, bytes);
+	ipm_ea01_ref_t ref = {0};
+	if (!mapping_reply(receive_message(bytes), sequence, expected, &ref)) finish(156);
+	if (expected[8] == 2 && expected[9] == 1 &&
+	    (ref.id != id || ref.generation != system_generation(epoch))) finish(156);
+	return ref;
 }
 #endif
 
 #if defined(IPM_TEST_SECOND_USE) && defined(IPM_TEST_RECOVERY) && IPM_MBOOT_DOMAIN == 1
 /* 復旧 VM とは非同期。旧計画との競合が確定した場合だけ ACK 後に新しい番号で申請する。 */
-static uint64_t request_after_stop(uint8_t *submit, size_t size, uint8_t expected[12]) {
+static uint64_t request_after_stop(uint8_t *submit, size_t size, uint8_t expected[12], ipm_ea01_ref_t *ref) {
 	uint64_t sequence = 5;
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 	for (uint8_t serial = 8; serial < 24; serial++) {
 		submit[4] = expected[7] = serial;
 		uint8_t encoded[MailboxLimit];
-		const size_t length = mapping_reply(encoded, expected, 21, 2);
 		const size_t bytes = client_frame(IpmEa01Submit, sequence, submit, size);
 		const uint64_t received = receive_message(bytes);
-		if (received == IpmFrameHeaderSize + length &&
-		    !memcmp(checked_reply(received, sequence, length), encoded, length)) return sequence + 1;
+		if (mapping_reply(received, sequence, expected, ref)) return sequence + 1;
 
 		const uint8_t conflict[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, serial, 0, 2, 3, 0xf6};
 		const size_t denied = system_body(IpmEa01Reply, conflict, sizeof(conflict), encoded);
@@ -1331,8 +1341,7 @@ static void test_document(void) {
 #if defined(IPM_TEST_UNMAP) || defined(IPM_TEST_MULTI_UNMAP) || defined(IPM_TEST_RECOVERY_UNMAP)
 enum { MappingAuthority = 8, StopAuthority = 10 };
 
-static size_t unmap_request(uint8_t body[64], uint8_t serial, uint8_t id, uint64_t generation,
-			    uint8_t authority) {
+static size_t unmap_reference(uint8_t body[64], uint8_t serial, ipm_ea01_ref_t ref, uint8_t authority) {
 	const uint8_t prefix[] = {0x8a, 0x82, 11, 1};
 	const uint8_t operation[] = {
 		0, 0x78, 24, ':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':',
@@ -1345,8 +1354,14 @@ static size_t unmap_request(uint8_t body[64], uint8_t serial, uint8_t id, uint64
 	at += ipm_write_cbor_uint(body + at, serial);
 	memcpy(body + at, operation, sizeof(operation));
 	at += sizeof(operation);
-	at += ipm_write_cbor_uint(body + at, id);
-	return at + ipm_write_cbor_uint(body + at, system_generation(generation));
+	if (ref.id > 23) finish(156);
+	at += ipm_write_cbor_uint(body + at, ref.id);
+	return at + ipm_write_cbor_uint(body + at, ref.generation);
+}
+
+static inline size_t unmap_request(uint8_t body[64], uint8_t serial, uint8_t id, uint64_t generation,
+			    uint8_t authority) {
+	return unmap_reference(body, serial, (ipm_ea01_ref_t){id, system_generation(generation)}, authority);
 }
 #endif
 
@@ -1366,7 +1381,7 @@ static uint64_t reject_successor_reference(uint64_t sequence, uint8_t serial, ui
 	return sequence;
 }
 
-static uint64_t release_successor(uint64_t sequence, uint8_t previous, size_t page_index) {
+static uint64_t release_successor(uint64_t sequence, uint8_t previous, size_t page_index, ipm_ea01_ref_t successor) {
 	const uint8_t ack[] = {0x82, 0x82, 11, 1, previous};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 0x18, 27, 2, 1, 0, 0xf6};
@@ -1378,7 +1393,7 @@ static uint64_t release_successor(uint64_t sequence, uint8_t previous, size_t pa
 	sequence = reject_successor_reference(sequence, 26, 22, 2, page_index);
 
 	uint8_t body[64];
-	const size_t bytes = unmap_request(body, 27, 21, 2, StopAuthority);
+	const size_t bytes = unmap_reference(body, 27, successor, StopAuthority);
 	request(IpmEa01Submit, sequence++, body, bytes, done, sizeof(done));
 	request(IpmEa01Submit, sequence++, body, bytes, done, sizeof(done));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(136);
@@ -1388,7 +1403,7 @@ static uint64_t release_successor(uint64_t sequence, uint8_t previous, size_t pa
 #endif
 
 #ifdef IPM_TEST_UNMAP_ALL
-static void release_remaining_mappings(void) {
+static void release_remaining_mappings(const ipm_ea01_ref_t mappings[3]) {
 	const uint8_t ack[] = {0x82, 0x82, 11, 1, 12};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 13, 0, 2, IpmEa01ReasonDenied, 0xf6};
@@ -1397,17 +1412,17 @@ static void release_remaining_mappings(void) {
 
 	/* 応答の回収後でも、別の要求番号で同じ割り当てを再び解除することはできない。 */
 	request(IpmEa01Ack, 23, ack, sizeof(ack), retired, sizeof(retired));
-	size_t bytes = unmap_request(body, 13, 22, 1, StopAuthority);
+	size_t bytes = unmap_reference(body, 13, mappings[1], StopAuthority);
 	request(IpmEa01Submit, 24, body, bytes, refused, sizeof(refused));
 	if (window[0][0] || window[1][0] || window[2][0] != PrivateWitness + 2) finish(131);
 
-	bytes = unmap_request(body, 14, 23, 1, StopAuthority);
+	bytes = unmap_reference(body, 14, mappings[2], StopAuthority);
 	request(IpmEa01Submit, 25, body, bytes, done, sizeof(done));
 	if (window[0][0] || window[1][0] != PrivateWitness + 1 || window[2][0] != PrivateWitness + 2)
 		finish(132);
 
 	done[7] = 15;
-	bytes = unmap_request(body, 15, 21, 1, StopAuthority);
+	bytes = unmap_reference(body, 15, mappings[0], StopAuthority);
 	request(IpmEa01Submit, 26, body, bytes, done, sizeof(done));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(133);
 	report("EA unmap: retired reference denied; all pages restored before parent stop\n");
@@ -1415,7 +1430,7 @@ static void release_remaining_mappings(void) {
 #endif
 
 #ifdef IPM_TEST_MULTI_UNMAP
-static void release_second_mapping(void) {
+static void release_second_mapping(ipm_ea01_ref_t mapping) {
 	const uint8_t ack[] = {0x82, 0x82, 11, 1, 9};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 #ifdef IPM_TEST_UNMAP_LOSS
@@ -1424,7 +1439,7 @@ static void release_second_mapping(void) {
 	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 12, 2, 1, 0, 0xf6};
 #endif
 	uint8_t body[64];
-	const size_t bytes = unmap_request(body, 12, 22, 1, StopAuthority);
+	const size_t bytes = unmap_reference(body, 12, mapping, StopAuthority);
 	request(IpmEa01Ack, 20, ack, sizeof(ack), retired, sizeof(retired));
 	request(IpmEa01Submit, 21, body, bytes, done, sizeof(done));
 #ifdef IPM_TEST_UNMAP_LOSS
@@ -1479,7 +1494,7 @@ static void transfer_mapping(void) {
 }
 #endif
 
-static void release_mapping(void) {
+static void release_mapping(ipm_ea01_ref_t mapping) {
 	uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
 	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 0, 2, IpmEa01ReasonDenied, 0xf6};
@@ -1496,7 +1511,7 @@ static void release_mapping(void) {
 	ack[4] = 8;
 	request(IpmEa01Ack, 22, ack, sizeof(ack), retired, sizeof(retired));
 
-	bytes = unmap_request(body, 9, 21, 1, StopAuthority);
+	bytes = unmap_reference(body, 9, mapping, StopAuthority);
 	request(IpmEa01Submit, 23, body, bytes, done, sizeof(done));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(127);
 	request(IpmEa01Submit, 24, body, bytes, done, sizeof(done));
@@ -1659,14 +1674,15 @@ static void test_submit(void) {
 	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 10, 2, 1, 0, 0xf6};
 	const uint8_t revoke[] = {0x81, 0x82, 10, 1};
 	const uint8_t closed[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
-	request_mapping(7, second, sizeof(second), done, 21, 2);
+	const ipm_ea01_ref_t successor = request_mapping(7, second, sizeof(second), done, 21, 2);
+	if (!successor.id) finish(156);
 	if (window[0][0] != PrivateWitness || window[1][0] || window[2][0] != PrivateWitness + 2) finish(64);
 	uint64_t next = 8;
 	const uint8_t retry_status[] = {0x83, 0x82, 11, 1, 10, 0xf4};
 	request(IpmEa01Submit, next++, second, sizeof(second), done, sizeof(done));
 	request_summary(next++, retry_status, done);
 #ifdef IPM_TEST_RECOVERY_UNMAP
-	next = release_successor(next, 10, 1);
+	next = release_successor(next, 10, 1, successor);
 #endif
 	request(IpmEa01ControlStop, next, revoke, sizeof(revoke), closed, sizeof(closed));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(65);
@@ -1687,7 +1703,9 @@ static void test_submit(void) {
 	const uint8_t conflict[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 0, 2, 3, 0xf6};
 	const uint8_t ack[] = {0x82, 0x82, 11, 1, 8};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
-	request_mapping(1, submit, sizeof(submit), done, 21, 1);
+	ipm_ea01_ref_t mappings[IPM_TEST_MAPPING_LIMIT];
+	mappings[0] = request_mapping(1, submit, sizeof(submit), done, 21, 1);
+	if (!mappings[0].id) finish(156);
 	if (window[0][0] || window[1][0] != PrivateWitness + 1) finish(61);
 
 	submit[4] = 8;
@@ -1697,7 +1715,7 @@ static void test_submit(void) {
 
 #ifdef IPM_TEST_EARLY_UNMAP
 	uint8_t body[64];
-	size_t bytes = unmap_request(body, 9, 21, 1, MappingAuthority);
+	size_t bytes = unmap_reference(body, 9, mappings[0], MappingAuthority);
 	done[7] = 9;
 #if !defined(IPM_TEST_UNMAP_RIGHTS) || defined(IPM_TEST_UNMAP_REJECT)
 	/* 解除が拒否された後も読み取りが続き、拒否の応答を回収できる。 */
@@ -1717,7 +1735,7 @@ static void test_submit(void) {
 	return;
 #endif
 	report("EA unmap: MAP alone denied; issued page still readable\n");
-	bytes = unmap_request(body, 10, 21, 1, StopAuthority);
+	bytes = unmap_reference(body, 10, mappings[0], StopAuthority);
 	done[7] = 10;
 #endif
 	request(IpmEa01Submit, 8, body, bytes, done, sizeof(done));
@@ -1753,7 +1771,7 @@ static void test_submit(void) {
 			done[10] = IPM_EXPECT_POLICY_REASON;
 		}
 #endif
-		request_mapping(5 + i, more, sizeof(more), done, 22 + i, 1);
+		mappings[i + 1] = request_mapping(5 + i, more, sizeof(more), done, 22 + i, 1);
 		request(IpmEa01Submit, 5 + i, more, sizeof(more), done, sizeof(done));
 		if (window[0][0] || window[2][0] || window[1][0] != (i && ExpectedMappings == 3 ? 0 : PrivateWitness + 1)) finish(62);
 	}
@@ -1771,10 +1789,10 @@ static void test_submit(void) {
 	request_summary(9, status, exhausted);
 	if (window[0][0] || window[2][0]) finish(66);
 #ifdef IPM_TEST_MULTI_UNMAP
-	release_second_mapping();
+	release_second_mapping(mappings[1]);
 #endif
 #ifdef IPM_TEST_UNMAP_ALL
-	release_remaining_mappings();
+	release_remaining_mappings(mappings);
 #endif
 
 	request(IpmEa01ControlStop, 10, stop, sizeof(stop), stopped, sizeof(stopped));
@@ -1868,7 +1886,7 @@ static void test_submit(void) {
 #ifdef IPM_TEST_RESUME_CLOSE
 	/* 再開の公開直後に閉鎖。重複要求と状態照会でも新しい操作を発行しない。 */
 	uint8_t failed[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 2, 2, 6, 0xf6};
-	const uint64_t next = request_after_stop(submit, sizeof(submit), failed);
+	const uint64_t next = request_after_stop(submit, sizeof(submit), failed, NULL);
 	const uint8_t retry_status[] = {0x83, 0x82, 11, 1, submit[4], 0xf4};
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(8);
 	request(IpmEa01Submit, next, submit, sizeof(submit), failed, sizeof(failed));
@@ -1879,7 +1897,9 @@ static void test_submit(void) {
 	uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 2, 1, 0, 0xf6};
 	const uint8_t revoke[] = {0x81, 0x82, 10, 1};
 	const uint8_t closed[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
-	uint64_t next = request_after_stop(submit, sizeof(submit), done);
+	ipm_ea01_ref_t successor = {0};
+	uint64_t next = request_after_stop(submit, sizeof(submit), done, &successor);
+	if (successor.id != 21 || successor.generation != system_generation(2)) finish(156);
 	const uint8_t retry_status[] = {0x83, 0x82, 11, 1, submit[4], 0xf4};
 	request(IpmEa01Submit, next++, submit, sizeof(submit), done, sizeof(done));
 	request_summary(next++, retry_status, done);
@@ -1887,7 +1907,7 @@ static void test_submit(void) {
 		if (window[FirstPage][i] != 0) finish(8);
 	}
 #ifdef IPM_TEST_RECOVERY_UNMAP
-	next = release_successor(next, submit[4], FirstPage);
+	next = release_successor(next, submit[4], FirstPage, successor);
 #endif
 	request(IpmEa01ControlStop, next, revoke, sizeof(revoke), closed, sizeof(closed));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(9);
@@ -1953,14 +1973,11 @@ static void test_submit(void) {
 	submit[generation] = 1;
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(7);
 
-#if defined(IPM_TEST_TRANSFER) || defined(IPM_TEST_RECOVERABLE_WINDOW)
 	/* 初回だけ解除対象を受け取る。同一要求の再送と状態照会では再開示しない。 */
-	request_mapping(1, submit, sizeof(submit), done, 21, 1);
+	const ipm_ea01_ref_t mapping = request_mapping(1, submit, sizeof(submit), done, 21, 1);
+	if (!mapping.id || !mapping.generation) finish(156);
 #ifdef IPM_TEST_TRANSFER
 	report("EA transfer: mapping reference verified before release\n");
-#endif
-#else
-	ChannelRequest(mapping, IpmEa01Submit, 1, submit, done);
 #endif
 #ifdef IPM_MBOOT_SERVICE
 	for (size_t i = 0; i < WordsPerPage; i++) {
@@ -2009,7 +2026,7 @@ static void test_submit(void) {
 	ChannelRequest(status, IpmEa01Status, 5, status, done);
 	report("EA01 SUBMIT: mapped page observed; replay and STATUS match\n");
 #ifdef IPM_TEST_UNMAP
-	release_mapping();
+	release_mapping(mapping);
 #ifdef IPM_TEST_TRANSFER
 	transfer_mapping();
 #endif

@@ -8,7 +8,10 @@
 
 #include "ea01_pending.h"
 
-enum { ApplicationRegion = 22, ApplicationTransfer = 27, ApplicationResource = 28, ApplicationMap = 29 };
+enum {
+	ApplicationRegion = 22, ApplicationTransfer = 27, ApplicationResource = 28,
+	ApplicationMap = 29, ApplicationMapping = 30
+};
 
 /* 申請の記録と実ページの公開は別の操作。ここでは System の割り当てを変更しない。 */
 static ipm_ea01_result_t request_share(void *context, const ipm_ea01_submit_t *submit) {
@@ -37,12 +40,9 @@ static ipm_ea01_result_t request_share(void *context, const ipm_ea01_submit_t *s
 }
 
 static bool matches_offer(const struct process_root *root, const ipm_ea01_submit_t *submit) {
-	static const char name[] = "::ea::core::memory_map";
 	const ipm_share_slot_t *slot = &root->share;
 	const ipm_memory_transfer_t *claim = &slot->claim.transfer;
-	if (!submit->serial || submit->delegated || submit->version != 1 ||
-	    !submit->operation.data || submit->operation.len != sizeof(name) - 1 ||
-	    memcmp(submit->operation.data, name, sizeof(name) - 1) ||
+	if (!submit->serial || submit->delegated || !ipm_memory_is_map(submit) ||
 	    !same_ref(submit->scope, slot->recipient_scope) || !same_ref(submit->principal, root->holder) ||
 	    !same_ref(submit->authority, (ipm_ea01_ref_t){ApplicationMap, 1})) return false;
 
@@ -76,6 +76,31 @@ static ipm_ea01_result_t accept_offer(void *context, const ipm_ea01_submit_t *su
 
 	root->map_serial = submit->serial;
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
+/* 領域の提供と System への割り当ては別の寿命を持つ。参照は受信側にだけ返す。 */
+static ipm_ea01_ref_t created_application_mapping(void *context, const ipm_ea01_submit_t *submit,
+						 ipm_ea01_source_t source) {
+	struct process_root *root = context;
+	const ipm_ea01_ref_t hidden = {0};
+	if (!same_ref(source.principal, root->holder) ||
+	    !same_ref(source.reply_endpoint, root->acceptance.config.recipient) ||
+	    !submit->serial || root->map_serial != submit->serial) return hidden;
+
+	ipm_ea01_end_handoff(&root->acceptance);
+	if (!ipm_ea01_begin_observation(&root->scope)) return hidden;
+	if (!ipm_ea01_begin_observation(&root->offer)) {
+		ipm_ea01_finish_receive(&root->scope);
+		return hidden;
+	}
+
+	const bool disclose = !root->control.closed && root->phase == ProcessRunning &&
+		process_pair(root, ThreadRunning) && root->share.serial && !root->share.closed &&
+		ipm_ea01_begin_handoff(&root->scope) && ipm_ea01_begin_handoff(&root->offer) &&
+		ipm_ea01_begin_handoff(&root->acceptance);
+	ipm_ea01_finish_receive(&root->offer);
+	ipm_ea01_finish_receive(&root->scope);
+	return disclose ? (ipm_ea01_ref_t){ApplicationMapping, 1} : hidden;
 }
 
 static bool cancel_offer(void *context, ipm_ea01_ref_t target) {
@@ -122,9 +147,12 @@ static bool bind_process_offer(struct process_root *root) {
 		.grant = {.sender = config.owner, .recipient = root->holder,
 			  .region = {ApplicationRegion, 1}, .version = 1,
 			  .extent = {{ApplicationResource, root->epoch}, 0, WindowSize}, .rights = IpmMemoryRead}};
-	return bind_share_side(root, &root->offer, config, request_share) &&
-	       bind_share_side(root, &root->acceptance, receiver, accept_offer) &&
-	       ipm_ea01_independent(&root->offer, &root->acceptance);
+	if (!bind_share_side(root, &root->offer, config, request_share) ||
+	    !bind_share_side(root, &root->acceptance, receiver, accept_offer) ||
+	    !ipm_ea01_independent(&root->offer, &root->acceptance)) return false;
+
+	root->acceptance.created = created_application_mapping;
+	return true;
 }
 
 #endif

@@ -595,7 +595,7 @@ static unsigned clear_attempts;
 static bool clear_mapping(void *context, ipm_ea01_ref_t region);
 #endif
 
-#if defined(IPM_MEMORY_TRANSFER) || IPM_MAPPING_LIMIT > 1 || defined(IPM_RECOVERY)
+#ifndef IPM_MEMORY_ALLOCATE
 /* 解除用の記録は応答回収後も保持する。参照を返すのは公開が確定した初回だけ。 */
 static ipm_ea01_ref_t created_mapping(void *context, const ipm_ea01_submit_t *submit,
 				     ipm_ea01_source_t source) {
@@ -904,12 +904,11 @@ static ipm_memory_capability_t serve(
 	configure_sample(&config, session->boot_epoch);
 #endif
 	if (!ipm_ea01_bind(&scope, &config)) finish(2);
+	scope.ordered_stop = true;
 #ifdef IPM_MEMORY_ALLOCATE
-	scope.ordered_stop = true;
 	scope.created = created_region;
-#elif defined(IPM_MEMORY_TRANSFER) || IPM_MAPPING_LIMIT > 1 || defined(IPM_RECOVERY)
+#else
 	release.receiver = &scope;
-	scope.ordered_stop = true;
 	scope.created = created_mapping;
 #endif
 #ifdef IPM_PROCESS_CREATE
