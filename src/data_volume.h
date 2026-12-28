@@ -26,6 +26,9 @@ typedef struct ipm_data_metadata {
 
 bool ipm_data_decode_metadata(ipm_data_metadata_t *ranges, size_t count, const uint8_t *bytes, size_t size);
 
+/* 専用領域は末尾の一ページ。通常の読み書きと管理情報の範囲には含めない。 */
+enum { IpmDirectorySectors = 8 };
+
 /* IPM が起動時に固定する。先頭位置は専用媒体内の LBA。 */
 typedef struct ipm_data_policy {
 	ipm_resource_ref_t client, adapter, group;

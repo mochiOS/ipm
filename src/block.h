@@ -66,9 +66,13 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 #ifdef IPM_TEST_FILE_SECTOR
 	if (count || !register_data_file(&policy)) return false;
 #endif
-	/* 署名だけで親や媒体の割当を作らない。対応する予約がなければ機器を起動しない。 */
-	if (data_rule.parent.id && !ipm_directory_reserved(policy.files, &data_rule, boot_epoch))
+	/* 専用領域は通常の入出力から切り離す。従来の規則には既存の予約が必要。 */
+	if (data_rule.reserved_tail) {
+		if (policy.files || !count) finish(142);
+		policy.sectors -= IpmDirectorySectors;
+	} else if (data_rule.parent.id && !ipm_directory_reserved(policy.files, &data_rule, boot_epoch)) {
 		finish(142);
+	}
 	return ipm_data_open(&data_volume, &policy, &devices, lease, 0);
 }
 

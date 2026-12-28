@@ -49,6 +49,7 @@ typedef enum ipm_directory_status {
 typedef struct ipm_directory_rule {
 	ipm_ea01_ref_t system, parent, file;
 	ipm_ea01_ref_t create, unlink;
+	bool reserved_tail;
 	uint8_t name[IpmEntryNameMax];
 	size_t length;
 } ipm_directory_rule_t;

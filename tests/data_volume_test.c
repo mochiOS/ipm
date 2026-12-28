@@ -152,6 +152,28 @@ static void inventory_and_frames(void) {
 	Assert(volume.last_write == 1 && !volume.flushed_write);
 }
 
+static void ordinary_io_excludes_directory(void) {
+	const ipm_device_lease_t *lease = fresh_lease();
+	ipm_data_policy_t limits = policy;
+	limits.first = 0;
+	limits.sectors = IpmDataSectors - IpmDirectorySectors;
+	ipm_data_volume_t disk = {0};
+	Assert(ipm_data_open(&disk, &limits, &table, lease, 1));
+
+	const uint64_t end = limits.sectors;
+	const ipm_data_request_t denied[] = {
+		{1, end, 1, IpmDataRead}, {1, end - 1, 2, IpmDataRead},
+		{1, end, 8, IpmDataWrite}, {1, end - 7, 8, IpmDataWrite},
+	};
+	for (size_t i = 0; i < sizeof(denied) / sizeof(*denied); ++i)
+		Assert(!ipm_data_issue(&disk, limits.client, denied[i], 2));
+	Assert(!disk.issued && !disk.last_write && !disk.pending.serial);
+
+	const ipm_data_request_t last = {1, end - 8, 8, IpmDataWrite};
+	Assert(ipm_data_issue(&disk, limits.client, last, 3));
+	Assert(ipm_data_complete(&disk, limits.adapter, last, true, 4));
+}
+
 static void policy_must_fit_medium(void) {
 	const ipm_device_lease_t *lease = fresh_lease();
 	ipm_data_volume_t range = {0};
@@ -489,6 +511,7 @@ static void file_round_trip(void) {
 int main(void) {
 	RunTest(inventory_and_frames);
 	RunTest(policy_must_fit_medium);
+	RunTest(ordinary_io_excludes_directory);
 	RunTest(extent_and_rights);
 	RunTest(owner_and_sequence);
 	RunTest(uncertain_result);

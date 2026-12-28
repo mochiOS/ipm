@@ -193,14 +193,17 @@ static void directory_rule_has_no_implicit_rights(void) {
 	uint8_t bytes[] = {1,0,0,0, 3,0,0,0, 20,0,0,0, 1, 'a'};
 	ipm_directory_rule_t rule;
 	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
-	Assert(rule.create.id == 8 && !rule.unlink.id);
+	Assert(rule.create.id == 8 && !rule.unlink.id && !rule.reserved_tail);
+	bytes[12] = 0x81;
+	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+	Assert(rule.create.id == 8 && !rule.unlink.id && rule.reserved_tail);
 	bytes[12] = 2;
 	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
 	Assert(!rule.create.id && rule.unlink.id == 9);
 
 	for (size_t length = 0; length < sizeof(bytes); ++length)
 		Assert(!ipm_directory_decode_rule(&rule, bytes, length));
-	const uint8_t invalid[][2] = {{0, 2}, {4, 0}, {8, 3}, {12, 0}, {12, 4},
+	const uint8_t invalid[][2] = {{0, 2}, {4, 0}, {8, 3}, {12, 0}, {12, 4}, {12, 0x80}, {12, 0x84},
 				      {13, 0}, {13, '.'}, {13, '/'}, {13, 0xff}};
 	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
 		const uint8_t at = invalid[i][0], original = bytes[at];
