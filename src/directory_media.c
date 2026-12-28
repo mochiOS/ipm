@@ -124,17 +124,19 @@ size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t s
 		return 0;
 	const ipm_data_volume_t *volume = port->media.volume;
 	if (volume->metadata_pending || volume->pending.serial || volume->stopped) return 0;
+
+	/* mBoot が固定した私有ページから包絡だけを退避する。書き込み本文はスタックに残さない。 */
+	const bool content = size == IpmDirectoryFrame && !memcmp(frame, "FIO", 3);
 	uint8_t request[IpmDirectoryFrame];
-	memcpy(request, frame, size);
+	memcpy(request, frame, content ? IpmDirectoryContent : size);
 	const uint8_t *message = request;
-	const bool content = size == IpmDirectoryFrame && !memcmp(request, "FIO", 3);
 	if (content) {
 		if (!volume->policy.directory_rule->write.id || (request[3] != 1 && request[3] != 2)) return 0;
 		size = ipm_read_le32(request + 4);
 		if (size < IpmEa01ReplyCapacity || size > IpmDirectoryContent - 8) return 0;
 		message += 8;
 		for (size_t i = size + 8; i < (request[3] == 1 ? IpmDirectoryContent : IpmDirectoryFrame); ++i)
-			if (request[i]) return 0;
+			if (frame[i]) return 0;
 	}
 
 	ipm_frame_header_t header;
@@ -156,7 +158,7 @@ size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t s
 	if (content) {
 		body->writing = request[3] == 1;
 		body->reading = request[3] == 2;
-		if (body->writing) memcpy(body->input, request + IpmDirectoryContent, IpmDirectoryContent);
+		if (body->writing) memcpy(body->input, frame + IpmDirectoryContent, IpmDirectoryContent);
 	}
 	const size_t length = ipm_directory_bind_extent(port, source, message, size, frame);
 	memset(body->input, 0, sizeof(body->input));
