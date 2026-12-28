@@ -28,7 +28,10 @@ struct fixture {
 	uint8_t envelopes[16 * 320];
 	uint64_t sequence, generation;
 	bool dependent, stop, replace;
-	unsigned calls;
+	unsigned calls, issued;
+	ipm_directory_status_t status;
+	ipm_directory_change_t last;
+	const ipm_directory_rule_t *rule;
 #ifdef IPM_TEST_CONCURRENCY
 	pthread_barrier_t *pause;
 #endif
@@ -82,10 +85,18 @@ static ipm_ea01_scope_config_t receiver_for(struct fixture *test) {
 		.envelope_capacity = sizeof(test->envelopes), .controls = {.records = &test->control, .count = 1}};
 }
 
+static ipm_directory_status_t store_name(void *context, const ipm_directory_change_t *change) {
+	struct fixture *test = context;
+	Assert(change->version == test->directory.version && change->parent.id == test->parent);
+	test->issued++;
+	test->last = *change;
+	return test->status;
+}
+
 static bool bind_with(struct fixture *test, uint64_t first, size_t count, ipm_directory_entry_t *entries,
 		      ipm_ea01_scope_config_t receiver) {
 	const ipm_directory_policy_t policy = {.directory = test->control.target, .first_file = first,
-		.authorize = authorize, .can_unlink = can_unlink, .context = test, .limit = test->limit};
+		.rule = test->rule, .authorize = authorize, .handoff = store_name, .can_unlink = can_unlink, .context = test, .limit = test->limit};
 	return ipm_directory_bind(test->table, &test->directory, &policy, entries, count, &receiver);
 }
 
@@ -94,7 +105,7 @@ static bool bind_directory(struct fixture *test, uint64_t first, size_t count) {
 }
 
 static void prepare(struct fixture *test) {
-	*test = (struct fixture){.control = {
+	*test = (struct fixture){.status = IpmDirectoryCommitted, .control = {
 		.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}}, .generation = 1, .scope = 11, .parent = 3,
 		.scope_generation = 1, .authority_generation = 1};
 	test->catalog = (ipm_directory_catalog_t){.slots = test->slots, .capacity = 2};
@@ -148,9 +159,109 @@ static unsigned submit(struct fixture *test, uint8_t serial, uint8_t authority, 
 		return NoRecord;
 	}
 	Assert(size == IpmFrameHeaderSize + 12 && result[7] == serial);
+	if (result[10] == IpmEa01ReasonResultUnavailable) {
+		Assert(result[8] == IpmEa01IssuedUnknown && result[9] == IpmEa01OutcomeNone);
+		return result[10];
+	}
+	if (result[10] == IpmEa01ReasonDeviceFailure) {
+		Assert(result[8] == IpmEa01Completed && result[9] == IpmEa01OutcomeFailure);
+		return result[10];
+	}
 	Assert(result[8] == (result[10] ? IpmEa01NotIssued : IpmEa01Completed));
 	Assert(result[9] == (result[10] ? IpmEa01OutcomeFailure : IpmEa01OutcomeSuccess));
 	return result[10];
+}
+
+static void directory_rule_has_no_implicit_rights(void) {
+	uint8_t bytes[] = {1,0,0,0, 3,0,0,0, 20,0,0,0, 1, 'a'};
+	ipm_directory_rule_t rule;
+	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+	Assert(rule.create.id == 8 && !rule.unlink.id);
+	bytes[12] = 2;
+	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+	Assert(!rule.create.id && rule.unlink.id == 9);
+
+	for (size_t length = 0; length < sizeof(bytes); ++length)
+		Assert(!ipm_directory_decode_rule(&rule, bytes, length));
+	const uint8_t invalid[][2] = {{0, 2}, {4, 0}, {8, 3}, {12, 0}, {12, 4},
+				      {13, 0}, {13, '.'}, {13, '/'}, {13, 0xff}};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+		const uint8_t at = invalid[i][0], original = bytes[at];
+		bytes[at] = invalid[i][1];
+		Assert(!ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+		bytes[at] = original;
+	}
+}
+
+static void reservation_matches_the_entire_rule(void) {
+	const uint8_t bytes[] = {1, 0, 0, 0, 3, 0, 0, 0, 20, 0, 0, 0, 3, 'a'};
+	ipm_directory_rule_t rule;
+	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+
+	struct fixture test;
+	prepare(&test);
+	test.rule = &rule;
+	ipm_ea01_scope_config_t receiver = receiver_for(&test);
+	receiver.reference_epoch = 7;
+	Assert(bind_with(&test, 20, 2, test.entries, receiver));
+	Assert(ipm_directory_matches_rule(&test.directory, &rule, 7));
+	Assert(!ipm_directory_matches_rule(&test.directory, &rule, 0));
+	Assert(!ipm_directory_matches_rule(&test.directory, &rule, 8));
+
+	rule.name[0] = 'b';
+	Assert(!ipm_directory_matches_rule(&test.directory, &rule, 7));
+	rule.name[0] = 'a';
+	rule.unlink.generation++;
+	Assert(!ipm_directory_matches_rule(&test.directory, &rule, 7));
+	rule.unlink.generation--;
+	test.directory.closed = true;
+	Assert(!ipm_directory_matches_rule(&test.directory, &rule, 7));
+}
+
+static void only_the_named_generation_reaches_storage(void) {
+	const uint8_t bytes[] = {1,0,0,0, 3,0,0,0, 20,0,0,0, 3, 'a'};
+	ipm_directory_rule_t rule;
+	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+	struct fixture test;
+	prepare(&test);
+	test.rule = &rule;
+	Assert(!bind_directory(&test, 21, 2));
+	Assert(bind_directory(&test, 20, 2));
+	/* 起動時の入力を再利用しても、登録された名前と権限は変化しない。 */
+	memset(&rule, 0, sizeof(rule));
+	Assert(submit(&test, 1, 8, 1, "b", 1, 1) == IpmEa01ReasonDenied);
+	Assert(submit(&test, 2, 9, 1, "a", 1, 1) == IpmEa01ReasonDenied);
+	Assert(submit(&test, 3, 8, 1, "a", 1, 2) == IpmEa01ReasonDenied);
+	Assert(!test.issued && !submit(&test, 4, 8, 1, "a", 1, 1));
+	Assert(submit(&test, 5, 8, 1, "a", 1, 0) == IpmEa01ReasonDenied);
+	Assert(!submit(&test, 6, 9, 1, "a", 1, 0));
+	Assert(submit(&test, 7, 8, 1, "a", 1, 1) == IpmEa01ReasonDenied);
+	Assert(test.issued == 2 && test.directory.version == 2);
+}
+
+static void storage_confirms_name_changes(void) {
+	struct fixture test;
+	prepare(&test);
+	Assert(bind_directory(&test, 20, 2));
+	test.status = IpmDirectoryUnchanged;
+	Assert(submit(&test, 1, 8, 1, "a", 1, 1) == IpmEa01ReasonDeviceFailure);
+	Assert(!test.directory.count && !test.directory.version && test.issued == 1);
+
+	test.status = IpmDirectoryCommitted;
+	Assert(submit(&test, 1, 8, 1, "a", 1, 1) == IpmEa01ReasonDeviceFailure);
+	Assert(!submit(&test, 2, 8, 1, "a", 1, 1));
+	Assert(test.issued == 2 && test.last.serial == 2 && test.last.action == IpmFileCreate);
+	Assert(test.last.length == 1 && test.last.name[0] == 'a' && test.last.file.id == 20);
+
+	test.dependent = true;
+	Assert(submit(&test, 3, 9, 1, "a", 1, 0) == IpmEa01ReasonDenied);
+	Assert(test.issued == 2);
+	test.dependent = false;
+	test.status = IpmDirectoryUnknown;
+	Assert(submit(&test, 4, 9, 1, "a", 1, 0) == IpmEa01ReasonResultUnavailable);
+	Assert(test.directory.closed && test.directory.version == 1 && test.entries[0].linked);
+	Assert(test.issued == 3 && test.last.action == IpmFileUnlink);
+	Assert(submit(&test, 5, 8, 1, "b", 1, 1) != 0 && test.issued == 3);
 }
 
 static void names_are_exact_bytes(void) {
@@ -457,6 +568,10 @@ int main(void) {
 #ifdef IPM_TEST_CONCURRENCY
 	RunTest(stop_during_name_change);
 #endif
+	RunTest(directory_rule_has_no_implicit_rights);
+	RunTest(reservation_matches_the_entire_rule);
+	RunTest(only_the_named_generation_reaches_storage);
+	RunTest(storage_confirms_name_changes);
 	RunTest(parents_have_separate_names_and_receipts);
 	RunTest(control_routes_by_kind_and_generation);
 	RunTest(boot_generation_binds_directory_requests);

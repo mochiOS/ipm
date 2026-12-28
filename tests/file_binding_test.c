@@ -38,6 +38,12 @@ struct named_file {
 #endif
 };
 
+static ipm_directory_status_t commit_name(void *context, const ipm_directory_change_t *change) {
+	const struct named_file *test = context;
+	Assert(change->version == test->parent.version);
+	return IpmDirectoryCommitted;
+}
+
 static bool name_permission(void *context, const ipm_ea01_submit_t *submit, ipm_directory_action_t action,
 			    ipm_ea01_ref_t parent, const ipm_directory_entry_t *entry) {
 	(void)context;
@@ -114,7 +120,7 @@ static void prepare_parent_at(struct named_file *test, uint64_t parent_epoch, ui
 	prepare_epoch(&test->file, 11, 3, file_epoch);
 	test->catalog = (ipm_directory_catalog_t){.slots = &test->slot, .capacity = 1};
 	const ipm_directory_policy_t policy = {.directory = {5, 1}, .first_file = 3,
-		.authorize = name_permission, .can_unlink = no_dependents, .context = test};
+		.authorize = name_permission, .handoff = commit_name, .can_unlink = no_dependents, .context = test};
 	const ipm_ea01_scope_config_t config = {
 		.scope = {13, parent_epoch}, .owner = {1, 1}, .recipient = {17, 1},
 		.records = test->records, .count = 8, .envelopes = test->envelopes,

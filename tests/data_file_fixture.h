@@ -14,13 +14,15 @@
 enum { DataTestFile = 0x45410136 };
 
 /* コピー上の試験ファイルだけを登録する。セクターはイメージ作成時に固定する。 */
+enum { FileRequests = 9, FileEnvelopeSize = 96 };
+
 static struct {
 	ipm_ea01_scope_t scope;
-	ipm_ea01_record_t records[5];
+	ipm_ea01_record_t records[FileRequests];
 	ipm_storage_digest_t digest;
 	bool received;
 	ipm_ea01_control_record_t control;
-	uint8_t envelope[480], input[IpmStorageBlock];
+	uint8_t envelope[FileRequests * FileEnvelopeSize], input[IpmStorageBlock];
 	ipm_storage_t file;
 	ipm_storage_extent_t extent;
 	ipm_storage_registry_t registry;
@@ -117,7 +119,7 @@ static bool register_data_file(ipm_data_policy_t *policy) {
 	};
 	const ipm_ea01_scope_config_t config = {
 		.scope = {11, policy->boot_epoch}, .owner = {1, 1}, .recipient = {17, 1},
-		.records = sample.records, .count = 5, .envelopes = sample.envelope,
+		.records = sample.records, .count = FileRequests, .envelopes = sample.envelope,
 		.envelope_capacity = sizeof(sample.envelope), .issue = ipm_storage_issue,
 		.context = &sample.file,
 		.controls = {&sample.control, 1, ipm_storage_close, ipm_storage_stop_status, &sample.file},
@@ -157,7 +159,7 @@ static void observe_data_file(void) {
 /* 毎起動で異なるスコープを使い、内容版の検査と更新を別の権限で申請する。 */
 static bool file_request(uint8_t serial, uint8_t authority, const char *name, size_t length,
 			 const uint8_t *args, size_t count, uint8_t phase, uint8_t outcome) {
-	uint8_t frame[IpmFrameHeaderSize + 96] = {0}, reply[IpmEa01ReplyCapacity];
+	uint8_t frame[IpmFrameHeaderSize + FileEnvelopeSize] = {0}, reply[IpmEa01ReplyCapacity];
 	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
 	uint8_t *payload = frame + IpmFrameHeaderSize;
 	memcpy(payload, (const uint8_t[]){0x8a, 0x82, 11}, 3);
@@ -167,7 +169,7 @@ static bool file_request(uint8_t serial, uint8_t authority, const char *name, si
 	payload[at++] = 0;
 	payload[at++] = (uint8_t)(0x60 + length);
 	const uint8_t refs[] = {1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 17, 1};
-	if (length > 23 || count > 96 - at - length - sizeof(refs)) return false;
+	if (length > 23 || count > FileEnvelopeSize - at - length - sizeof(refs)) return false;
 	memcpy(payload + at, name, length);
 	at += length;
 	memcpy(payload + at, refs, sizeof(refs));
@@ -178,39 +180,68 @@ static bool file_request(uint8_t serial, uint8_t authority, const char *name, si
 	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)at, serial);
 	const size_t size = ipm_ea01_receive(&sample.scope, source, frame, IpmFrameHeaderSize + at, reply, sizeof(reply));
 	const uint8_t *body = reply + IpmFrameHeaderSize;
+	const uint8_t reason = phase == IpmEa01NotIssued ? IpmEa01ReasonDenied : IpmEa01ReasonNone;
 	return size == IpmFrameHeaderSize + 11 + width && !memcmp(body + 6, payload + 3, width) &&
-	       body[6 + width] == serial && body[7 + width] == phase && body[8 + width] == outcome;
+	       body[6 + width] == serial && body[7 + width] == phase && body[8 + width] == outcome &&
+	       body[9 + width] == reason;
 }
 
-static bool read_data_file(uint8_t serial) {
+static bool read_data_file(uint8_t serial, bool permitted) {
 	static const char name[] = "::ea::core::file_read";
 	const uint8_t args[] = {0x84, 0x82, 3, 1, 5, 11, 0x82, 17, 1};
 	sample.received = false;
 	return file_request(serial, 7, name, sizeof(name) - 1, args, sizeof(args),
-			    IpmEa01Completed, IpmEa01OutcomeSuccess) && sample.received;
+			    permitted ? IpmEa01Completed : IpmEa01NotIssued,
+			    permitted ? IpmEa01OutcomeSuccess : IpmEa01OutcomeFailure) &&
+	       sample.received == permitted;
+}
+
+static bool seal_data_file(uint8_t serial, bool permitted) {
+	static const char seal[] = "::ea::core::file_seal";
+	const uint8_t target[] = {0x81, 0x82, 3, 1};
+	return file_request(serial, 9, seal, sizeof(seal) - 1, target, sizeof(target),
+			    permitted ? IpmEa01Completed : IpmEa01NotIssued,
+			    permitted ? IpmEa01OutcomeSuccess : IpmEa01OutcomeFailure) &&
+	       sample.file.sealed == permitted;
+}
+
+/* 媒体の同期は完了済み。完了記録の前後とも公開までは封印も読み取りも認めない。 */
+static bool pending_write(uint8_t serial, ipm_storage_phase_t phase) {
+	const ipm_storage_t *file = &sample.file;
+	const uint64_t issued = file->registry->volume->issued;
+	if (file->phase != phase || !seal_data_file(serial, false) ||
+	    !read_data_file(serial + 1, false)) return false;
+
+	return file->registry->volume->issued == issued && file->phase == phase &&
+	       file->ticket.serial == 2 && file->version == 1 &&
+	       !ipm_storage_visible(file, file->file, 1) && !ipm_storage_visible(file, file->file, 2);
 }
 
 static bool write_data_file(void) {
-	static const char write[] = "::ea::core::file_write", seal[] = "::ea::core::file_seal";
+	static const char write[] = "::ea::core::file_write";
 	const uint8_t args[] = {0x84, 0x82, 3, 1, 0, 0x19, 2, 0, 0x82, 4, 1};
-	const uint8_t target[] = {0x81, 0x82, 3, 1};
 	ipm_storage_t *file = &sample.file;
 
 	/* 初期内容を媒体から採用しない。前回の更新が残っていればここで止める。 */
 	memset(sample.input, '0', sizeof(sample.input));
 	if (!measure_sample(sample.input, sizeof(sample.input), sample.digest.bytes) ||
-	    ipm_storage_visible(file, file->file, 1) || !read_data_file(1) ||
+	    ipm_storage_visible(file, file->file, 1) || !read_data_file(1, true) ||
 	    !ipm_storage_visible(file, file->file, 1)) return false;
 
 	memset(sample.input, 'B', sizeof(sample.input));
 	if (!file_request(2, 8, write, sizeof(write) - 1, args, sizeof(args), IpmEa01InProgress, IpmEa01OutcomeNone) ||
+	    !pending_write(3, IpmStorageWriting) ||
 	    !ipm_storage_observe(file, file->adapter, &file->ticket, IpmStorageBlock, true) ||
+	    !pending_write(5, IpmStorageRecorded) ||
 	    !ipm_storage_publish(file) || !ipm_storage_visible(file, file->file, 2)) return false;
 
-	return file_request(3, 9, seal, sizeof(seal) - 1, target, sizeof(target),
-			    IpmEa01Completed, IpmEa01OutcomeSuccess) && file->sealed &&
-	       read_data_file(4) && file_request(5, 8, write, sizeof(write) - 1, args, sizeof(args),
-					       IpmEa01NotIssued, IpmEa01OutcomeFailure);
+	/* 公開後も拒否済みの要求番号では再評価しない。新規の要求だけを受け付ける。 */
+	if (!seal_data_file(3, false) || !read_data_file(4, false) ||
+	    !seal_data_file(5, false) || !read_data_file(6, false)) return false;
+
+	return seal_data_file(7, true) && read_data_file(8, true) &&
+	       file_request(9, 8, write, sizeof(write) - 1, args, sizeof(args),
+			    IpmEa01NotIssued, IpmEa01OutcomeFailure);
 }
 
 #endif

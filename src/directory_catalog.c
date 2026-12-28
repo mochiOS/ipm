@@ -30,6 +30,7 @@ bool ipm_directory_registered(const ipm_directory_t *directory) {
 		return false;
 	if (__atomic_load_n(&directory->count, __ATOMIC_RELAXED) > slot->capacity) return false;
 	if (receiver->query || receiver->delegation || receiver->disclosure) return false;
+	if (slot->policy.rule != (slot->rule.parent.id ? &slot->rule : NULL)) return false;
 
 	return slot->reference_epoch == receiver->reference_epoch &&
 	       same_ref(slot->scope, receiver->scope) && same_ref(slot->owner, receiver->owner) &&
@@ -104,7 +105,7 @@ bool ipm_directory_bind(ipm_directory_catalog_t *catalog, ipm_directory_t *direc
 	    !same_ref(receiver->controls.records->target, policy->directory))
 		return false;
 
-	const ipm_directory_slot_t slot = {
+	ipm_directory_slot_t slot = {
 		.directory = directory, .policy = *policy, .scope = receiver->scope,
 		.owner = receiver->owner, .recipient = receiver->recipient,
 		.reference_epoch = receiver->reference_epoch,
@@ -115,6 +116,13 @@ bool ipm_directory_bind(ipm_directory_catalog_t *catalog, ipm_directory_t *direc
 		.envelopes = receiver->envelopes, .bytes = receiver->envelope_capacity};
 	if (!available(catalog, &slot)) return false;
 
+	if (policy->rule && (!policy->handoff || !same_ref(policy->rule->parent, policy->directory) ||
+			     !same_ref(policy->rule->system, receiver->owner) ||
+			     policy->rule->file.id < policy->first_file ||
+			     policy->rule->file.id - policy->first_file >= capacity))
+		return false;
+
+	if (policy->rule) slot.rule = *policy->rule;
 	ipm_ea01_scope_config_t config = *receiver;
 	config.issue = ipm_directory_issue;
 	config.context = directory;
@@ -125,7 +133,10 @@ bool ipm_directory_bind(ipm_directory_catalog_t *catalog, ipm_directory_t *direc
 
 	directory->scope.ordered_stop = true;
 	directory->slot = &catalog->slots[catalog->count];
-	catalog->slots[catalog->count++] = slot;
+	ipm_directory_slot_t *stored = &catalog->slots[catalog->count];
+	*stored = slot;
+	if (slot.policy.rule) stored->policy.rule = &stored->rule;
+	catalog->count++;
 	return true;
 }
 

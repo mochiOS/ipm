@@ -12,6 +12,8 @@
 #include "device_review.h"
 #include "exec_review.h"
 #include "data_volume.h"
+#include "directory.h"
+#include "storage.h"
 #include "display.h"
 #include "input.h"
 #include "code_source.h"
@@ -27,6 +29,7 @@ static ipm_device_table_t devices __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *block_lease;
 static ipm_nvme_batch_t isolated;
 static ipm_data_volume_t data_volume __attribute__((section(".ipm_devices")));
+static ipm_directory_rule_t data_rule;
 static ipm_data_metadata_t data_ranges[IpmDataMetadataLimit] __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *display_lease;
 static const ipm_device_lease_t *input_lease;
@@ -63,6 +66,18 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 #ifdef IPM_TEST_FILE_SECTOR
 	if (count || !register_data_file(&policy)) return false;
 #endif
+	/* 署名だけで親や媒体の割当を作らない。対応する予約がなければ機器を起動しない。 */
+	if (data_rule.parent.id) {
+		if (!policy.files || !policy.files->entries || !policy.files->count) finish(142);
+		const ipm_directory_t *parent = NULL;
+		for (size_t i = 0; i < policy.files->count; ++i) {
+			const ipm_directory_t *candidate = policy.files->entries[i].directory;
+			if (!ipm_directory_matches_rule(candidate, &data_rule, boot_epoch)) continue;
+			if (parent && parent != candidate) finish(142);
+			parent = candidate;
+		}
+		if (!parent) finish(142);
+	}
 	return ipm_data_open(&data_volume, &policy, &devices, lease, 0);
 }
 
@@ -102,12 +117,20 @@ static bool bind_devices(uint64_t boot_epoch) {
 	if (!inventory) return true;
 
 	const size_t size = (uint32_t)inventory;
-	const size_t count = inventory >> 32;
+	const size_t count = (uint16_t)(inventory >> 32);
+	const size_t rule_size = inventory >> 48;
 	if (size < 2 || size > sizeof(page) || count > (sizeof(page) - size) / IpmDataMetadataBytes)
 		return false;
 	if (count && (page[1] != 3 ||
 		      !ipm_data_decode_metadata(data_ranges, count, page + size, count * IpmDataMetadataBytes)))
 		return false;
+
+	if (rule_size) {
+		const size_t offset = size + count * IpmDataMetadataBytes;
+		if (!count || rule_size > sizeof(page) - offset ||
+		    !ipm_directory_decode_rule(&data_rule, page + offset, rule_size))
+			return false;
+	}
 
 	if (page[1] == 3) return bind_desktop(size, boot_epoch, count);
 	if (page[1] == 2)

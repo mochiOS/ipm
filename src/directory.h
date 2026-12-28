@@ -8,6 +8,8 @@
 
 #include "ea01_dispatch.h"
 
+struct ipm_directory;
+
 enum { IpmEntryNameMax = 255 };
 
 typedef struct ipm_directory_entry {
@@ -28,10 +30,40 @@ typedef enum ipm_directory_action {
 typedef bool (*ipm_directory_authorize_fn)(void *, const ipm_ea01_submit_t *, ipm_directory_action_t,
 					  ipm_ea01_ref_t, const ipm_directory_entry_t *);
 
+/* ストレージへの要求には IPM 内の予約や要求元のポインタを含めない。 */
+typedef struct ipm_directory_change {
+	ipm_ea01_ref_t scope, parent, file, owner;
+	uint64_t serial, version;
+	ipm_directory_action_t action;
+	size_t length;
+	uint8_t name[IpmEntryNameMax];
+} ipm_directory_change_t;
+
+typedef enum ipm_directory_status {
+	IpmDirectoryUnknown,
+	IpmDirectoryCommitted,
+	IpmDirectoryUnchanged,
+} ipm_directory_status_t;
+
+/* 検証済み起動設定から固定する一つの名前。未指定の操作には権限を割り当てない。 */
+typedef struct ipm_directory_rule {
+	ipm_ea01_ref_t system, parent, file;
+	ipm_ea01_ref_t create, unlink;
+	uint8_t name[IpmEntryNameMax];
+	size_t length;
+} ipm_directory_rule_t;
+
+bool ipm_directory_matches_rule(const struct ipm_directory *, const ipm_directory_rule_t *, uint64_t);
+bool ipm_directory_decode_rule(ipm_directory_rule_t *, const uint8_t *, size_t);
+bool ipm_directory_permits(const ipm_directory_rule_t *, const ipm_ea01_submit_t *,
+			   ipm_directory_action_t, ipm_ea01_ref_t, const ipm_directory_entry_t *);
+
 typedef struct ipm_directory_policy {
 	ipm_ea01_ref_t directory;
 	uint64_t first_file;
+	const ipm_directory_rule_t *rule;
 	ipm_directory_authorize_fn authorize;
+	ipm_directory_status_t (*handoff)(void *, const ipm_directory_change_t *);
 	bool (*can_unlink)(void *, ipm_ea01_ref_t);
 	void *context;
 	struct ipm_time_limit *limit;
@@ -49,6 +81,7 @@ typedef struct ipm_directory {
 typedef struct ipm_directory_slot {
 	ipm_directory_t *directory;
 	ipm_directory_policy_t policy;
+	ipm_directory_rule_t rule;
 	ipm_ea01_ref_t scope, owner, recipient;
 	uint64_t reference_epoch;
 	ipm_ea01_ref_t control, stopper, observer;

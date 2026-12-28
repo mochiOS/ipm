@@ -9,6 +9,7 @@
 #include "ea01_pending.h"
 #include "ea01_gate.h"
 #include "ea01_ref.h"
+#include "ipm_endian.h"
 
 #include <string.h>
 
@@ -24,6 +25,61 @@ static bool valid_name(const ipm_cbor_span_t *name) {
 		if (!name->data[i] || name->data[i] == '/') return false;
 	}
 	return true;
+}
+
+/* 署名済みの媒体設定に続く一件。権限番号はこの受付の内側だけで解決する。 */
+bool ipm_directory_decode_rule(ipm_directory_rule_t *out, const uint8_t *bytes, size_t size) {
+	if (!out || !bytes || size <= 13 || size - 13 > IpmEntryNameMax) return false;
+
+	const uint32_t system = ipm_read_le32(bytes), parent = ipm_read_le32(bytes + 4);
+	const uint32_t file = ipm_read_le32(bytes + 8);
+	const uint8_t rights = bytes[12];
+	const ipm_cbor_span_t name = {bytes + 13, size - 13};
+	if (system != 1 || !parent || !file || parent == file || !rights || (rights & ~3u) ||
+	    !valid_name(&name) || !ipm_valid_utf8(name.data, name.len))
+		return false;
+
+	ipm_directory_rule_t rule = {
+		.system = {system, 1}, .parent = {parent, 1}, .file = {file, 1}, .length = name.len};
+	if (rights & 1) rule.create = (ipm_ea01_ref_t){8, 1};
+	if (rights & 2) rule.unlink = (ipm_ea01_ref_t){9, 1};
+	memcpy(rule.name, name.data, name.len);
+	*out = rule;
+	return true;
+}
+
+/* 起動時の媒体予約は、同じ受付世代に登録済みの規則とのみ結び付ける。 */
+bool ipm_directory_matches_rule(const ipm_directory_t *directory, const ipm_directory_rule_t *rule,
+				uint64_t epoch) {
+	if (!directory || !rule || !epoch || !ipm_directory_registered(directory) ||
+	    directory->closed || directory->slot->stop->closed || directory->slot->reference_epoch != epoch)
+		return false;
+
+	const ipm_directory_rule_t *bound = directory->slot->policy.rule;
+	return bound && same_ref(bound->system, rule->system) && same_ref(bound->parent, rule->parent) &&
+	       same_ref(bound->file, rule->file) && same_ref(bound->create, rule->create) &&
+	       same_ref(bound->unlink, rule->unlink) && bound->length == rule->length &&
+	       rule->length <= IpmEntryNameMax && !memcmp(bound->name, rule->name, rule->length);
+}
+
+/* 申請元は受付が確認した VM。サービス名や要求内のパスを本人確認に使わない。 */
+bool ipm_directory_permits(const ipm_directory_rule_t *rule, const ipm_ea01_submit_t *submit,
+			   ipm_directory_action_t action, ipm_ea01_ref_t parent,
+			   const ipm_directory_entry_t *entry) {
+	if (!rule || !submit || !entry || !valid_ref(rule->system) || !valid_ref(rule->parent) ||
+	    !valid_ref(rule->file) || !same_ref(rule->system, submit->principal) ||
+	    !same_ref(rule->system, entry->owner) || !same_ref(rule->parent, parent) ||
+	    !same_ref(rule->file, entry->file) || rule->length != entry->length)
+		return false;
+
+	const ipm_cbor_span_t name = {rule->name, rule->length};
+	if (!valid_name(&name) || memcmp(rule->name, entry->name, rule->length) ||
+	    !valid_ref(submit->authority) || same_ref(rule->create, rule->unlink))
+		return false;
+
+	if (action == IpmFileCreate) return same_ref(rule->create, submit->authority);
+	if (action == IpmFileUnlink) return same_ref(rule->unlink, submit->authority);
+	return false;
 }
 
 static bool read_name(ipm_cbor_reader_t *reader, ipm_cbor_span_t *name) {
@@ -82,12 +138,35 @@ static bool allowed(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
 		    ipm_directory_action_t action, const ipm_directory_entry_t *entry) {
 	const ipm_directory_policy_t *policy = &directory->slot->policy;
 	const uint64_t version = directory->version;
-	if (!current(directory, policy->directory, version) ||
+	if (policy->rule && !ipm_directory_permits(policy->rule, submit, action, policy->directory, entry))
+		return false;
+	if (!policy->handoff || !current(directory, policy->directory, version) ||
 	    !policy->authorize(policy->context, submit, action, policy->directory, entry))
 		return false;
 	if (action == IpmFileUnlink && !policy->can_unlink(policy->context, entry->file)) return false;
 
 	return current(directory, policy->directory, version) && ipm_time_permits(policy->limit);
+}
+
+/* 親の受付と対象の予約を保持したまま、確定した変更だけを名前表へ反映する。 */
+static ipm_ea01_result_t persist(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
+				ipm_directory_action_t action, const ipm_directory_entry_t *entry) {
+	const ipm_directory_policy_t *policy = &directory->slot->policy;
+	if (!policy->handoff || entry->length > IpmEntryNameMax) return denied;
+
+	ipm_directory_change_t change = {
+		.scope = submit->scope, .parent = policy->directory, .file = entry->file, .owner = entry->owner,
+		.serial = submit->serial, .version = directory->version, .action = action, .length = entry->length};
+	memcpy(change.name, entry->name, entry->length);
+
+	const ipm_directory_status_t status = policy->handoff(policy->context, &change);
+	if (status == IpmDirectoryCommitted) return success;
+	if (status == IpmDirectoryUnchanged)
+		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
+
+	/* 結果が確定しない親は旧状態で再利用できない。 */
+	__atomic_store_n(&directory->closed, true, __ATOMIC_RELEASE);
+	return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
 }
 
 static ipm_ea01_result_t create(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
@@ -107,6 +186,9 @@ static ipm_ea01_result_t create(ipm_directory_t *directory, const ipm_ea01_submi
 	if (!allowed(directory, submit, IpmFileCreate, &entry) || directory->count != slot ||
 	    !ipm_ea01_begin_handoff(&directory->scope))
 		return denied;
+
+	const ipm_ea01_result_t result = persist(directory, submit, IpmFileCreate, &entry);
+	if (result.outcome != IpmEa01OutcomeSuccess) return result;
 
 	directory->slot->entries[slot] = entry;
 	__atomic_store_n(&directory->count, slot + 1, __ATOMIC_RELEASE);
@@ -135,6 +217,9 @@ static ipm_ea01_result_t commit_unlink(ipm_directory_t *directory, const ipm_ea0
 	    entry->length != target.length || memcmp(entry->name, target.name, target.length) ||
 	    !ipm_ea01_begin_handoff(&directory->scope) || !idle(directory, entry))
 		return denied;
+
+	const ipm_ea01_result_t result = persist(directory, submit, IpmFileUnlink, &target);
+	if (result.outcome != IpmEa01OutcomeSuccess) return result;
 
 	__atomic_store_n(&entry->linked, false, __ATOMIC_RELEASE);
 	directory->version++;
