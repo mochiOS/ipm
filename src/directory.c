@@ -34,9 +34,10 @@ bool ipm_directory_decode_rule(ipm_directory_rule_t *out, const uint8_t *bytes, 
 
 	const uint32_t system = ipm_read_le32(bytes), parent = ipm_read_le32(bytes + 4);
 	const uint32_t file = ipm_read_le32(bytes + 8);
-	const uint8_t rights = bytes[12] & 0x3f;
+	const uint8_t rights = bytes[12] & 0x0f;
 	const bool bind = (bytes[12] & 0x40) != 0;
-	if (bind && bytes[12] != 0xc1) return false;
+	const bool content = bytes[12] == 0xf1;
+	if (!content && (bind || (bytes[12] & 0x30)) && bytes[12] != 0xc1) return false;
 	const ipm_cbor_span_t name = {bytes + 13, size - 13};
 	if (system != 1 || !parent || !file || parent == file || !rights || (rights & ~3u) ||
 	    !valid_name(&name) || !ipm_valid_utf8(name.data, name.len))
@@ -45,6 +46,10 @@ bool ipm_directory_decode_rule(ipm_directory_rule_t *out, const uint8_t *bytes, 
 	ipm_directory_rule_t rule = {
 		.system = {system, 1}, .parent = {parent, 1}, .file = {file, 1}, .length = name.len};
 	rule.reserved_tail = (bytes[12] & 0x80) != 0;
+	if (content) {
+		rule.write = (ipm_ea01_ref_t){8, 1};
+		rule.read = (ipm_ea01_ref_t){7, 1};
+	}
 	if (bind) rule.bind = (ipm_ea01_ref_t){10, 1};
 	if (rights & 1) rule.create = (ipm_ea01_ref_t){8, 1};
 	if (rights & 2) rule.unlink = (ipm_ea01_ref_t){9, 1};
@@ -64,6 +69,7 @@ bool ipm_directory_matches_rule(const ipm_directory_t *directory, const ipm_dire
 	return bound && bound->reserved_tail == rule->reserved_tail &&
 	       same_ref(bound->system, rule->system) && same_ref(bound->parent, rule->parent) &&
 	       same_ref(bound->file, rule->file) && same_ref(bound->create, rule->create) &&
+	       same_ref(bound->write, rule->write) && same_ref(bound->read, rule->read) &&
 	       same_ref(bound->bind, rule->bind) && same_ref(bound->unlink, rule->unlink) &&
 	       bound->length == rule->length &&
 	       rule->length <= IpmEntryNameMax && !memcmp(bound->name, rule->name, rule->length);

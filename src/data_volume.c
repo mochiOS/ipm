@@ -232,7 +232,8 @@ enum origin { Direct, SystemFrame, ProtectedFile, Metadata, Directory };
 
 static bool permitted_origin(const ipm_data_policy_t *policy, ipm_data_request_t request, enum origin origin) {
 	if (origin == ProtectedFile && policy->directory_rule && policy->directory_rule->bind.id) {
-		return policy->files && request.lba == policy->sectors && request.sectors == IpmDirectorySectors &&
+		return policy->files && request.lba == policy->sectors &&
+		       (request.sectors == IpmDirectorySectors || (policy->directory_rule->write.id && request.sectors == 1)) &&
 		       (request.operation == IpmDataRead || request.operation == IpmDataWrite);
 	}
 	if (origin != Directory) return permitted(policy, request);
@@ -519,7 +520,7 @@ static bool read_plan(ipm_data_volume_t *volume, const ipm_storage_t *file,
 			.serial = volume->issued + i + 1, .lba = ticket->first_block + i * 8,
 			.sectors = left < 8 ? (uint32_t)left : 8, .operation = IpmDataRead,
 		};
-		if (!permitted(&volume->policy, plan[i]) || !accept_transfer(volume, plan[i], ProtectedFile)) return false;
+		if (!permitted_origin(&volume->policy, plan[i], ProtectedFile) || !accept_transfer(volume, plan[i], ProtectedFile)) return false;
 	}
 	return true;
 }
@@ -638,18 +639,19 @@ bool ipm_data_attach_extent(ipm_data_volume_t *volume, ipm_storage_registry_t *f
 
 /* 同期の通知だけで公開せず、全セクターを読み戻してから共有ページを消去する。 */
 bool ipm_data_confirm_extent(ipm_storage_t *file) {
-	if (!file || !file->registry || file->phase != IpmStorageRecorded || file->version ||
+	if (!file || !file->registry || file->phase != IpmStorageRecorded || file->version > 1 ||
 	    file->initialized_blocks != IpmDirectorySectors) return false;
 	ipm_data_volume_t *volume = file->registry->volume;
 	if (!enter(volume)) return false;
 	const ipm_data_request_t read = {
-		volume->issued + 1, volume->policy.sectors, IpmDirectorySectors, IpmDataRead,
+		volume->issued + 1, volume->policy.sectors, file->version ? 1 : IpmDirectorySectors, IpmDataRead,
 	};
 	static const uint8_t zeros[IpmStorageLimit];
 	const bool read_ok = volume->policy.directory_rule && volume->policy.directory_rule->bind.id &&
 		volume->policy.files == file->registry && ipm_storage_registered(file) &&
 		read_page(volume, read, ProtectedFile);
-	const bool ok = read_ok && !memcmp(volume->policy.page, zeros, sizeof(zeros));
+	const uint8_t *expected = file->version ? file->snapshot : zeros;
+	const bool ok = read_ok && !memcmp(volume->policy.page, expected, read.sectors * IpmStorageBlock);
 	memset(volume->policy.page, 0, IpmStorageLimit);
 	if (!ok) ipm_data_stop(volume);
 	leave(volume);

@@ -48,7 +48,7 @@ typedef enum ipm_directory_status {
 /* 検証済み起動設定から固定する一つの名前。未指定の操作には権限を割り当てない。 */
 typedef struct ipm_directory_rule {
 	ipm_ea01_ref_t system, parent, file;
-	ipm_ea01_ref_t create, unlink, bind;
+	ipm_ea01_ref_t create, unlink, bind, write, read;
 	bool reserved_tail;
 	uint8_t name[IpmEntryNameMax];
 	size_t length;

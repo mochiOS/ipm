@@ -22,15 +22,20 @@ bool ipm_directory_bind_media(ipm_directory_catalog_t *, ipm_directory_media_t *
 			      ipm_data_volume_t *, const ipm_ea01_scope_config_t *);
 
 /* System 専用の受付。制御ページは転送ごとに上書きされるため、要求は私有領域に退避する。 */
-enum { IpmDirectoryFrame = 512, IpmDirectoryReceipts = 16 };
+enum { IpmDirectoryFrame = 512, IpmDirectoryReceipts = 16, IpmDirectoryContent = 256 };
 typedef struct ipm_directory_extent {
 	ipm_storage_t file;
 	ipm_storage_registry_t registry;
 	ipm_storage_extent_t extent;
 	ipm_ea01_scope_t scope;
 	ipm_ea01_control_record_t control;
-	ipm_ea01_record_t records[4];
-	uint8_t envelopes[4 * IpmDirectoryFrame];
+	ipm_ea01_record_t records[8];
+	uint8_t envelopes[8 * IpmDirectoryFrame];
+	ipm_storage_digest_t digests[IpmDirectorySectors];
+	bool (*measure)(const uint8_t *, size_t, uint8_t *);
+	uint8_t input[IpmStorageBlock], output[IpmDirectoryContent];
+	uint64_t write_serial;
+	bool writing, reading, delivered, consumed;
 } ipm_directory_extent_t;
 
 typedef struct ipm_directory_port {

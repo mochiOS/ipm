@@ -56,6 +56,16 @@ static inline bool transfer_data_file(struct ipm_storage *file) {
 #include "../tests/data_file_fixture.h"
 #endif
 
+/* 測定のために共有したセクターは成否にかかわらず消去する。 */
+static bool measure_content(const uint8_t *bytes, size_t size, uint8_t *digest) {
+	if (size != IpmStorageBlock) return false;
+	memcpy(page, bytes, size);
+	const bool ok = call(Measure, size, 0) == 32;
+	if (ok) memcpy(digest, page, 32);
+	memset(page, 0, size);
+	return ok;
+}
+
 static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 	const ipm_device_lease_t *lease = ipm_device_bind_data(&devices, page, size);
 	ipm_data_policy_t policy = {
@@ -73,6 +83,7 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 		if (policy.files || !count) finish(142);
 		policy.sectors -= data_rule.bind.id ? 2 * IpmDirectorySectors : IpmDirectorySectors;
 		policy.directory_rule = &data_rule;
+		if (data_rule.read.id) data_port.body.measure = measure_content;
 	} else if (data_rule.parent.id && !ipm_directory_reserved(policy.files, &data_rule, boot_epoch)) {
 		finish(142);
 	}

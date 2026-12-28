@@ -5,6 +5,7 @@
 
 #include "directory_media.h"
 #include "ea01_ref.h"
+#include "ipm_endian.h"
 #include "ea01.h"
 #include "wire_write.h"
 
@@ -104,22 +105,58 @@ bool ipm_directory_open(ipm_directory_port_t *port, ipm_data_volume_t *volume) {
 	return ipm_directory_bind_media(&port->catalog, &port->media, volume, &receiver);
 }
 
+/* EA01 の台帳が保持するのはバッファ参照まで。再送時は参照先の内容も照合する。 */
+static bool same_write(ipm_directory_extent_t *body, const uint8_t *message, size_t payload, bool write) {
+	if (!body->write_serial) return true;
+	ipm_cbor_reader_t reader = {message + IpmFrameHeaderSize, payload, 0};
+	ipm_ea01_ref_t scope;
+	uint64_t fields, serial;
+	if (ipm_cbor_read_array(&reader, &fields) != IpmCborOk || !read_ref(&reader, &scope) ||
+	    ipm_cbor_read_uint(&reader, &serial) != IpmCborOk) return false;
+	if (serial != body->write_serial) return true;
+	ipm_storage_digest_t digest;
+	return write && body->measure && body->measure(body->input, sizeof(body->input), digest.bytes) &&
+	       !memcmp(digest.bytes, body->digests[0].bytes, sizeof(digest.bytes));
+}
+
 /* 呼び出し元は mBoot が System に限定する。停止・委任や任意の返信先を受け付けない。 */
 size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t size) {
 	if (!port || !port->media.volume || !frame || size < IpmEa01ReplyCapacity || size > IpmDirectoryFrame)
 		return 0;
 	const ipm_data_volume_t *volume = port->media.volume;
 	if (volume->metadata_pending || volume->pending.serial || volume->stopped) return 0;
-	ipm_frame_header_t header;
-	if (ipm_decode_frame(IpmFrameEa01Request, frame, size, &header) != IpmFrameOk ||
-	    header.kind != IpmEa01Submit) return 0;
-
 	uint8_t request[IpmDirectoryFrame];
 	memcpy(request, frame, size);
-	const ipm_ea01_source_t source = {port->slot.owner, port->slot.recipient};
+	const uint8_t *message = request;
+	const bool content = size == IpmDirectoryFrame && !memcmp(request, "FIO", 3);
+	if (content) {
+		if (!volume->policy.directory_rule->write.id || (request[3] != 1 && request[3] != 2)) return 0;
+		size = ipm_read_le32(request + 4);
+		if (size < IpmEa01ReplyCapacity || size > IpmDirectoryContent - 8) return 0;
+		message += 8;
+		for (size_t i = size + 8; i < (request[3] == 1 ? IpmDirectoryContent : IpmDirectoryFrame); ++i)
+			if (request[i]) return 0;
+	}
+
+	ipm_frame_header_t header;
 	ipm_ea01_ref_t scope;
-	if (!request_reference(request, size, &header, &scope)) return 0;
-	if (scope.id == 13 && scope.generation == volume->policy.boot_epoch)
-		return ipm_directory_bind_extent(port, source, request, size, frame);
-	return ipm_directory_receive(&port->catalog, source, request, size, frame, IpmEa01ReplyCapacity);
+	if (!request_reference(message, size, &header, &scope) || header.kind != IpmEa01Submit) return 0;
+	const ipm_ea01_source_t source = {port->slot.owner, port->slot.recipient};
+	if (scope.id != 13 || scope.generation != volume->policy.boot_epoch)
+		return content ? 0 : ipm_directory_receive(&port->catalog, source, message, size, frame, IpmEa01ReplyCapacity);
+
+	ipm_directory_extent_t *body = &port->body;
+	if (content) {
+		body->writing = request[3] == 1;
+		body->reading = request[3] == 2;
+		if (body->writing) memcpy(body->input, request + IpmDirectoryContent, IpmDirectoryContent);
+	}
+	const size_t length = same_write(body, message, header.payload_len, body->writing) ?
+		ipm_directory_bind_extent(port, source, message, size, frame) : 0;
+	const bool disclosed = body->delivered && body->reading && length && !volume->stopped;
+	if (disclosed) memcpy(frame + length, body->output, sizeof(body->output));
+	memset(body->input, 0, sizeof(body->input));
+	memset(body->output, 0, sizeof(body->output));
+	body->delivered = body->writing = body->reading = false;
+	return disclosed ? length + IpmDirectoryContent : length;
 }
