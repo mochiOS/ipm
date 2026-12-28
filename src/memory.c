@@ -438,7 +438,8 @@ static ipm_ea01_result_t accept_share(ipm_memory_policy_t *policy, const ipm_ea0
 static bool binds_release(const ipm_mapping_release_t *release, const ipm_ea01_submit_t *submit,
 			  const ipm_memory_mapping_t *mapping) {
 	const ipm_ea01_control_record_t *control = release->control;
-	if (!control || !release->observe || release->phase != IpmMappingUnused || control->closed ||
+	if (!control || !release->observe || control->closed || release->released ||
+	    (release->phase != IpmMappingUnused && release->phase != IpmMappingLive) ||
 	    !valid_ref(release->mapping) || !valid_ref(release->scope) || submit->delegated ||
 	    !same_ref(release->scope, submit->scope) || !same_ref(control->stopper, mapping->principal) ||
 	    !same_ref(control->observer, mapping->principal)) return false;
@@ -460,7 +461,8 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 	}
 
 	ipm_memory_batch_t *batch = policy->batch;
-	if (policy->release && (batch || !binds_release(policy->release, submit, mapping)))
+	if (policy->release && ((batch && !policy->release->release_row) ||
+				!binds_release(policy->release, submit, mapping)))
 		return refuse(IpmEa01ReasonDenied);
 	if (!batch && policy->plan_size) return refuse(IpmEa01ReasonConflict);
 	if (!policy->permit) return refuse(IpmEa01ReasonResourceLimit);
@@ -523,10 +525,43 @@ static bool shared_ancestors(const ipm_share_candidate_t *claim, ipm_memory_obje
 	return true;
 }
 
+static bool select_mapping(const ipm_memory_policy_t *policy, ipm_ea01_ref_t mapping, size_t *index) {
+	const ipm_mapping_release_t *release = policy->release;
+	const ipm_memory_batch_t *batch = policy->batch;
+	if (!batch) return same_ref(mapping, release->mapping);
+	if (!release->release_row || batch->closed || batch->count > batch->limit ||
+	    batch->limit > IpmMemoryMaxMappings || !policy->permit ||
+	    mapping.generation != release->mapping.generation || mapping.id < release->mapping.id)
+		return false;
+
+	const uint64_t offset = mapping.id - release->mapping.id;
+	if (offset >= batch->count || (release->released & (1u << offset))) return false;
+	*index = (size_t)offset;
+	return true;
+}
+
+static bool release_selected(ipm_memory_policy_t *policy, size_t index) {
+	ipm_mapping_release_t *release = policy->release;
+	const ipm_ea01_ref_t target = release->control->target;
+	release->phase = IpmMappingClosing;
+	if (!policy->batch) {
+		if (!policy->close(policy->context, target) ||
+		    release->observe(policy, target) != IpmEa01ControlStopped) return false;
+		release->phase = IpmMappingStopped;
+		return true;
+	}
+
+	if (!release->release_row(policy->context, index, policy->permit->epoch)) return false;
+	release->released |= 1u << index;
+	const unsigned all = (1u << policy->batch->count) - 1;
+	release->phase = release->released == all ? IpmMappingStopped : IpmMappingLive;
+	return true;
+}
+
 static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit) {
 	ipm_mapping_release_t *release = policy->release;
 	const ipm_ea01_control_record_t *control = release->control;
-	if (!control || !release->observe || control->closed || policy->batch || policy->gate_closed ||
+	if (!control || !release->observe || control->closed || policy->gate_closed ||
 	    !policy->plan_size || release->phase != IpmMappingLive || !submit->serial || submit->delegated ||
 	    !same_ref(release->scope, submit->scope) || !same_ref(control->target, submit->authority) ||
 	    !same_ref(control->stopper, submit->principal) || !same_ref(control->observer, submit->principal))
@@ -538,7 +573,8 @@ static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submi
 	if (!reader.buf || ipm_cbor_read_array(&reader, &fields) != IpmCborOk || fields != 1 ||
 	    !read_ref(&reader, &mapping) || ipm_cbor_finish(&reader) != IpmCborOk)
 		return refuse(IpmEa01ReasonInvalid);
-	if (!same_ref(mapping, release->mapping) || !ipm_memory_certify(policy) ||
+	size_t index = 0;
+	if (!select_mapping(policy, mapping, &index) || !ipm_memory_certify(policy) ||
 	    !active(policy, submit->principal, IpmPrincipal))
 		return refuse(IpmEa01ReasonDenied);
 
@@ -550,15 +586,12 @@ static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submi
 		if (result != IpmPolicyPass) return refuse(policy_reason(result));
 	}
 
-	release->phase = IpmMappingClosing;
-	if (!policy->close(policy->context, control->target) ||
-	    release->observe(policy, control->target) != IpmEa01ControlStopped) {
+	if (!release_selected(policy, index)) {
 		policy->quarantined = true;
 		ipm_invalidate(&policy->registry);
 		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
 	}
 
-	release->phase = IpmMappingStopped;
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 

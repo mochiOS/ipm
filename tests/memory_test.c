@@ -1203,13 +1203,27 @@ static ipm_ea01_control_phase_t pending_mapping(void *context, ipm_ea01_ref_t ta
 	return IpmEa01ControlDraining;
 }
 
-static ipm_ea01_submit_t setup_release(struct fixture *test, ipm_mapping_release_t *release) {
+static bool release_first_row(void *context, size_t index, uint64_t epoch) {
+	struct fixture *test = context;
+	Assert(index == 0 && epoch == permit.epoch);
+	Assert(test->policy.release->phase == IpmMappingClosing);
+	return ++test->closes > 1;
+}
+
+static ipm_ea01_submit_t setup_release_policy(struct fixture *test, ipm_mapping_release_t *release,
+					    ipm_memory_batch_t *batch) {
 	static const ipm_ea01_control_record_t control = {
 		.target = {5, 1}, .id = {9, 1}, .stopper = {1, 1}, .observer = {1, 1}};
 	setup(test);
 	*release = (ipm_mapping_release_t){
 		.mapping = {21, 3}, .scope = {11, 1}, .control = &control, .observe = stopped_mapping};
 	test->policy.release = release;
+	if (batch) {
+		test->policy.batch = batch;
+		release->release_row = release_first_row;
+		test->objects[4].value.capability.remaining = batch->limit;
+		test->expected_remaining = batch->limit - 1;
+	}
 
 	ipm_ea01_submit_t map = request;
 	map.scope = release->scope;
@@ -1222,6 +1236,33 @@ static ipm_ea01_submit_t setup_release(struct fixture *test, ipm_mapping_release
 		.scope = release->scope, .serial = 8, .principal = control.stopper,
 		.authority = control.target, .version = 1,
 		.operation = {name, sizeof(name) - 1}, .arguments = {args, sizeof(args)}};
+}
+
+static ipm_ea01_submit_t setup_release(struct fixture *test, ipm_mapping_release_t *release) {
+	return setup_release_policy(test, release, NULL);
+}
+
+static void unmap_before_capacity_requires_a_confirmed_row(void) {
+	for (unsigned confirmed = 0; confirmed < 2; ++confirmed) {
+		struct fixture test;
+		ipm_mapping_release_t release;
+		ipm_memory_batch_t batch = {.limit = 3};
+		const ipm_ea01_submit_t valid = setup_release_policy(&test, &release, &batch);
+		const uint8_t absent[] = {0x81, 0x82, 22, 3};
+		ipm_ea01_submit_t wrong = valid;
+		wrong.arguments.data = absent;
+		Assert(ipm_memory_issue(&test.policy, &wrong).phase == IpmEa01NotIssued);
+		Assert(!test.closes && !release.released && release.phase == IpmMappingLive);
+
+		test.closes = confirmed;
+		const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &valid);
+		Assert(result.phase == (confirmed ? IpmEa01Completed : IpmEa01IssuedUnknown));
+		Assert(release.phase == (confirmed ? IpmMappingStopped : IpmMappingClosing));
+		Assert(release.released == confirmed && test.policy.quarantined == !confirmed);
+		Assert(ipm_memory_issue(&test.policy, &valid).phase == IpmEa01NotIssued);
+		Assert(test.closes == confirmed + 1 && test.issued == 1);
+		Assert(test.objects[4].value.capability.remaining == 2);
+	}
 }
 
 static void unmap_requires_current_stop_credential(void) {
@@ -2044,6 +2085,7 @@ int main(void) {
 	RunTest(prepares_authorized_share);
 	RunTest(commits_share_once);
 	RunTest(maps_only_current_share);
+	RunTest(unmap_before_capacity_requires_a_confirmed_row);
 	RunTest(unmap_requires_current_stop_credential);
 	RunTest(unmap_needs_stop_evidence);
 	RunTest(unmap_constraint_cannot_block_forced_stop);

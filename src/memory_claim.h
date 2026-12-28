@@ -78,6 +78,9 @@ typedef struct ipm_mapping_release {
 	const ipm_ea01_control_record_t *control;
 	ipm_ea01_control_phase_t (*observe)(void *, ipm_ea01_ref_t);
 	ipm_mapping_phase_t phase;
+	/* 確定した発行順の各行を区別し、解除済みの位置は再利用しない。 */
+	bool (*release_row)(void *, size_t, uint64_t);
+	unsigned released;
 } ipm_mapping_release_t;
 
 /* 強制停止では通常解除を待たない。閉鎖要求だけでは停止済みにしない。 */

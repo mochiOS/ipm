@@ -1303,25 +1303,54 @@ static void test_document(void) {
 }
 #endif
 
-#ifdef IPM_TEST_UNMAP
-static void release_mapping(void) {
-	uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
-	const uint8_t retired[] = {0x83, 0, 3, 0};
-	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 0, 2, IpmEa01ReasonDenied, 0xf6};
-	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 9, 2, 1, 0, 0xf6};
+#if defined(IPM_TEST_UNMAP) || defined(IPM_TEST_MULTI_UNMAP)
+static size_t unmap_request(uint8_t body[64], uint8_t serial, uint8_t id, uint64_t generation) {
 	const uint8_t prefix[] = {
 		0x8a, 0x82, 11, 1, 8, 0, 0x78, 24,
 		':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':',
 		'm', 'e', 'm', 'o', 'r', 'y', '_', 'u', 'n', 'm', 'a', 'p',
 		1, 0x82, 1, 1, 0x82, 10, 1, 0xf6, 0x82, 1, 1,
 		0x81, 0x82, 21};
-	uint8_t body[sizeof(prefix) + 9];
+	_Static_assert(sizeof(prefix) + 9 <= 64, "unmap request size");
 	memcpy(body, prefix, sizeof(prefix));
-	const size_t generation = sizeof(prefix);
+	body[4] = serial;
+	body[sizeof(prefix) - 1] = id;
+	return sizeof(prefix) + ipm_write_cbor_uint(body + sizeof(prefix), system_generation(generation));
+}
+#endif
+
+#ifdef IPM_TEST_MULTI_UNMAP
+static void release_second_mapping(void) {
+	const uint8_t ack[] = {0x82, 0x82, 11, 1, 9};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 12, 2, 1, 0, 0xf6};
+	uint8_t body[64];
+	const size_t bytes = unmap_request(body, 12, 22, 1);
+	request(IpmEa01Ack, 20, ack, sizeof(ack), retired, sizeof(retired));
+	request(IpmEa01Submit, 21, body, bytes, done, sizeof(done));
+	request(IpmEa01Submit, 22, body, bytes, done, sizeof(done));
+
+	/* 発行順は先頭、末尾、中央。解除した末尾だけが元の私有ページに戻る。 */
+	if (window[2][0] != PrivateWitness + 2 || window[2][WordsPerPage - 1] != PrivateWitness - 2)
+		finish(127);
+	for (size_t i = 0; i < WordsPerPage; ++i) {
+		if (window[0][i] || window[1][i]) finish(128);
+	}
+	report("EA unmap: second mapping restored; first and third still readable\n");
+}
+#endif
+
+#ifdef IPM_TEST_UNMAP
+static void release_mapping(void) {
+	uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 0, 2, IpmEa01ReasonDenied, 0xf6};
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 9, 2, 1, 0, 0xf6};
+	uint8_t body[64];
 	request(IpmEa01Ack, 20, ack, sizeof(ack), retired, sizeof(retired));
 
 	/* 旧応答を回収しても別世代の割り当てを解除できない。 */
-	size_t bytes = generation + ipm_write_cbor_uint(body + generation, system_generation(2));
+	size_t bytes = unmap_request(body, 8, 21, 2);
 	request(IpmEa01Submit, 21, body, bytes, refused, sizeof(refused));
 	for (size_t i = 0; i < WordsPerPage; i++) {
 		if (window[FirstPage][i] != 0) finish(126);
@@ -1329,8 +1358,7 @@ static void release_mapping(void) {
 	ack[4] = 8;
 	request(IpmEa01Ack, 22, ack, sizeof(ack), retired, sizeof(retired));
 
-	body[4] = 9;
-	bytes = generation + ipm_write_cbor_uint(body + generation, system_generation(1));
+	bytes = unmap_request(body, 9, 21, 1);
 	request(IpmEa01Submit, 23, body, bytes, done, sizeof(done));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(127);
 	request(IpmEa01Submit, 24, body, bytes, done, sizeof(done));
@@ -1509,6 +1537,20 @@ static void test_submit(void) {
 	request(IpmEa01Ack, 3, ack, sizeof(ack), retired, sizeof(retired));
 	request(IpmEa01Submit, 4, submit, sizeof(submit), denied, sizeof(denied));
 
+#ifdef IPM_TEST_EARLY_UNMAP
+	uint8_t body[64];
+	const size_t bytes = unmap_request(body, 9, 21, 1);
+	done[7] = 9;
+	request(IpmEa01Submit, 5, body, bytes, done, sizeof(done));
+	request(IpmEa01Submit, 6, body, bytes, done, sizeof(done));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(129);
+
+	request(IpmEa01ControlStop, 7, stop, sizeof(stop), stopped, sizeof(stopped));
+	request(IpmEa01ControlStop, 8, stop, sizeof(stop), stopped, sizeof(stopped));
+	report("EA unmap: only issued page restored before capacity\n");
+	return;
+#endif
+
 	/* 第三、第二ページの順に追加する。先に公開したページを置き換えない。 */
 #ifdef IPM_EXPECT_POLICY_REASON
 	enum { ExpectedMappings = 2 };
@@ -1548,6 +1590,9 @@ static void test_submit(void) {
 	request(IpmEa01Submit, 8, submit, sizeof(submit), denied, sizeof(denied));
 	request_summary(9, status, exhausted);
 	if (window[0][0] || window[2][0]) finish(66);
+#ifdef IPM_TEST_MULTI_UNMAP
+	release_second_mapping();
+#endif
 
 	request(IpmEa01ControlStop, 10, stop, sizeof(stop), stopped, sizeof(stopped));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(64);

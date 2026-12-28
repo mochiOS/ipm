@@ -528,6 +528,13 @@ static bool shorten_parent(void *context, ipm_ea01_ref_t target) {
 #endif
 
 /* 停止応答を失ったまま次の要求や受信待ちへ進まない。再試行でも不明なら監視を終了する。 */
+#ifdef IPM_TEST_MULTI_UNMAP
+static bool release_mapping_row(void *context, size_t index, uint64_t epoch) {
+	const ipm_eap1_status_session_t *session = context;
+	return call3(ReleaseMapping, index, session->boot_epoch, epoch) == 0;
+}
+#endif
+
 static void require_memory_stop(ipm_memory_policy_t *policy) {
 	if (policy->quarantined && !policy->gate_closed && !ipm_memory_confirm_quarantine(policy))
 		finish(91);
@@ -710,10 +717,13 @@ static ipm_memory_capability_t serve(
 	session->boot_epoch = boot_clock.boot_epoch;
 	if (!session->boot_epoch) finish(49);
 	config.reference_epoch = session->boot_epoch;
-#ifdef IPM_TEST_UNMAP
+#if defined(IPM_TEST_UNMAP) || defined(IPM_TEST_MULTI_UNMAP)
 	ipm_mapping_release_t release = {
 		.mapping = {21, session->boot_epoch}, .scope = config.scope,
 		.control = &control, .observe = observe_mapping};
+#ifdef IPM_TEST_MULTI_UNMAP
+	release.release_row = release_mapping_row;
+#endif
 	policy.release = &release;
 #endif
 #ifdef IPM_RECOVERY
@@ -1147,6 +1157,15 @@ static ipm_memory_capability_t serve(
 		finish(124);
 	static const char revoked[] = "EA share: recipient mapping stopped; both uses charged\n";
 	call(Console, (uintptr_t)revoked, sizeof(revoked) - 1);
+#endif
+#ifdef IPM_TEST_MULTI_UNMAP
+#ifdef IPM_TEST_EARLY_UNMAP
+	enum { ReleasedMask = 1 };
+#else
+	enum { ReleasedMask = 2 };
+#endif
+	if (release.released != ReleasedMask || !control.closed || control.phase != IpmEa01ControlStopped)
+		finish(126);
 #endif
 	return objects[5].value.capability;
 }
