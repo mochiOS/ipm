@@ -174,10 +174,8 @@ size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t s
 	}
 	const size_t length = same_write(body, message, header.payload_len, body->writing) ?
 		ipm_directory_bind_extent(port, source, message, size, frame) : 0;
-	const bool disclosed = body->delivered && body->reading && length && !volume->stopped;
-	if (disclosed) memcpy(frame + length, body->output, sizeof(body->output));
 	memset(body->input, 0, sizeof(body->input));
 	memset(body->output, 0, sizeof(body->output));
-	body->delivered = body->writing = body->reading = false;
-	return disclosed ? length + IpmDirectoryContent : length;
+	body->staged = body->writing = body->reading = false;
+	return length;
 }

@@ -6,10 +6,13 @@
 #include "directory_media.h"
 #include "ea01_ref.h"
 #include "ea01.h"
+#include "storage_internal.h"
+#include "clock_page.h"
 
 #include <string.h>
 
-static ipm_storage_delivery_t deliver(void *context, const ipm_storage_ticket_t *ticket, ipm_cbor_span_t bytes) {
+/* ここでは IPM 内に退避するだけで、返信先への引き渡しはまだ確定しない。 */
+static ipm_storage_delivery_t stage_read(void *context, const ipm_storage_ticket_t *ticket, ipm_cbor_span_t bytes) {
 	ipm_directory_port_t *port = context;
 	ipm_directory_extent_t *body = &port->body;
 	if (!body->reading || body->consumed || ticket->serial != body->file.ticket.serial ||
@@ -17,9 +20,9 @@ static ipm_storage_delivery_t deliver(void *context, const ipm_storage_ticket_t 
 	    ticket->version != 2 || ticket->offset || bytes.data != body->file.snapshot ||
 	    bytes.len != sizeof(body->output)) return IpmStorageNotDelivered;
 	memcpy(body->output, bytes.data, bytes.len);
-	body->delivered = true;
+	body->staged = true;
 	body->consumed = true;
-	return IpmStorageDelivered;
+	return IpmStorageUncertain;
 }
 
 static bool authorize(void *context, ipm_storage_boundary_t action,
@@ -38,7 +41,8 @@ static bool authorize(void *context, ipm_storage_boundary_t action,
 	if (ticket->blocks != 1) return false;
 	if (action == IpmStorageWrite || action == IpmStoragePublish)
 		return body->writing && ticket->version == 1 && rule->write.id && same_ref(submit->authority, rule->write);
-	return (action == IpmStorageRead || action == IpmStorageDisclose) && body->reading && !body->consumed &&
+	return (action == IpmStorageRead || action == IpmStorageDisclose) && body->reading &&
+	       (!body->consumed || (action == IpmStorageDisclose && body->staged)) &&
 	       ticket->version == 2 && !ticket->offset && ticket->length == IpmDirectoryContent &&
 	       rule->read.id && same_ref(submit->authority, rule->read);
 }
@@ -75,7 +79,7 @@ static bool prepare(ipm_directory_port_t *port) {
 		file->input = (ipm_cbor_span_t){body->input, sizeof(body->input)};
 		file->input_version = 1;
 		file->reader = (ipm_storage_reader_t){
-			.deliver = deliver, .measure = body->measure,
+			.deliver = stage_read, .measure = body->measure,
 			.digests = body->digests, .count = IpmDirectorySectors};
 	}
 	const ipm_ea01_scope_config_t config = {
@@ -88,6 +92,26 @@ static bool prepare(ipm_directory_port_t *port) {
 	return ipm_ea01_bind(&body->scope, &config) &&
 	       ipm_storage_register(&body->registry, &body->extent, 1) &&
 	       ipm_data_attach_extent(volume, &body->registry);
+}
+
+/* 読み取りの受付を解放した後に確定した停止や版の変更も、返信前に反映する。 */
+static bool copy_read(ipm_directory_port_t *port, uint8_t *destination) {
+	ipm_directory_extent_t *body = &port->body;
+	ipm_storage_t *file = &body->file;
+	const ipm_storage_ticket_t *ticket = &file->ticket;
+	if (!ipm_ea01_begin_observation(&body->scope)) return false;
+
+	const bool allowed = body->consumed && file->scope == &body->scope &&
+		file->registry == &body->registry && body->registry.volume == port->media.volume &&
+		file->phase == IpmStorageUnconfirmed && same_ref(ticket->recipient, body->scope.config.recipient) &&
+		file->request.serial == ticket->serial && same_ref(ticket->recipient, port->slot.recipient) &&
+		same_ref(file->request.principal, port->slot.owner) &&
+		ipm_storage_open(file) && ipm_storage_current(file, ticket) &&
+		authorize(port, IpmStorageDisclose, &file->request, ticket) &&
+		ipm_time_permits(file->limit) && ipm_storage_begin_handoff(file);
+	if (allowed) memcpy(destination, body->output, sizeof(body->output));
+	ipm_ea01_finish_receive(&body->scope);
+	return allowed;
 }
 
 size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t source,
@@ -103,6 +127,19 @@ size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t s
 
 	ipm_storage_t *file = &port->body.file;
 	const size_t length = ipm_ea01_receive(file->scope, source, request, size, reply, IpmEa01ReplyCapacity);
+	if (port->body.staged) {
+		const bool copied = length && copy_read(port, reply + length);
+		port->body.staged = false;
+		const ipm_storage_delivery_t result = copied ? IpmStorageDelivered : IpmStorageNotDelivered;
+		const bool confirmed = ipm_storage_confirm_read(file, source.reply_endpoint, &file->ticket, result);
+
+		/* 同じ通番の確定結果だけを取得する。返信の境界が変われば内容を破棄する。 */
+		const size_t final = confirmed ?
+			ipm_ea01_receive(file->scope, source, request, size, reply, IpmEa01ReplyCapacity) : 0;
+		if (final && final == length) return copied ? final + IpmDirectoryContent : final;
+		if (copied) memset(reply + length, 0, IpmDirectoryContent);
+		return 0;
+	}
 	if (file->phase != IpmStorageWriting) return length;
 	const uint64_t bytes = file->ticket.blocks * IpmStorageBlock;
 	if (!ipm_storage_observe(file, file->adapter, &file->ticket, bytes, true) ||

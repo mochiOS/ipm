@@ -35,7 +35,7 @@ typedef struct ipm_directory_extent {
 	bool (*measure)(const uint8_t *, size_t, uint8_t *);
 	uint8_t input[IpmStorageBlock], output[IpmDirectoryContent];
 	uint64_t write_serial;
-	bool writing, reading, delivered, consumed;
+	bool writing, reading, staged, consumed;
 } ipm_directory_extent_t;
 
 typedef struct ipm_directory_port {
