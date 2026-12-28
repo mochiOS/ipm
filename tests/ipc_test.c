@@ -206,6 +206,8 @@ static void cancellation_before_disclosure(void) {
 		Assert(!receive(&test, 1));
 		test.denied = 0;
 		Assert(!receive(&test, 2) && !test.copies && !test.ipc.pending.serial);
+		Assert(!test.ipc.pending.length && !test.ipc.pending.version);
+		Assert(!memcmp(test.ipc.snapshot, (uint8_t[IpmIpcMaxBytes]){0}, IpmIpcMaxBytes));
 		Assert(test.ipc.sent == 1 && test.ipc.bytes == 3);
 		if (i) Assert(test.ipc.closed && !enqueue(&test, 4));
 	}

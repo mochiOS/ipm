@@ -65,6 +65,13 @@ static bool bind_process_ipc(const struct process_root *root, uint64_t messages,
 	return ipm_ipc_bind(&process_ipc, &policy, &from, &to);
 }
 
+static void report_cancelled(const ipm_ipc_t *ipc) {
+	if (!ipc->closed || ipc->pending.serial || ipc->awaiting || ipc->received || ipc->last_delivery.serial)
+		return;
+	static const char cancelled[] = "IPM queued application message cancelled\n";
+	call(Console, (uintptr_t)cancelled, sizeof(cancelled) - 1);
+}
+
 /* 非公開のキューを先に閉じる。論理破棄の可否は通信の失効に影響しない。 */
 static bool stop_process_ipc(void) {
 	ipm_ipc_t *ipc = &process_ipc;
@@ -72,10 +79,7 @@ static bool stop_process_ipc(void) {
 	const bool queued = ipc->pending.serial != 0;
 	const uint64_t sent = ipc->sent, bytes = ipc->bytes, received = ipc->received;
 	if (!ipm_ipc_stop(ipc) || ipc->sent != sent || ipc->bytes != bytes) return false;
-	if (queued && !received && !ipc->received && !ipc->last_delivery.serial) {
-		static const char cancelled[] = "IPM queued application message cancelled\n";
-		call(Console, (uintptr_t)cancelled, sizeof(cancelled) - 1);
-	}
+	if (queued && !received) report_cancelled(ipc);
 	return true;
 }
 
@@ -108,7 +112,9 @@ static void serve_process_ipc(const struct process_root *root, unsigned port, ip
 	/* 受信本文は返信ページを占有する。受領票確認後の同一要求には結果だけを返す。 */
 	if (!child && ipc->awaiting) ipm_ipc_poll(ipc);
 	uint8_t reply[IpmEa01ReplyCapacity];
+	const bool queued = child && ipc->pending.serial;
 	const size_t len = ipm_ea01_receive(scope, source, frame, size, reply, sizeof(reply));
+	if (queued && ipc->closed) report_cancelled(ipc);
 	if (!len || (!child && ipc->awaiting)) return;
 	memcpy(mailbox, reply, len);
 	call(Send, port, len);

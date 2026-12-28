@@ -17,12 +17,19 @@ static const ipm_ea01_result_t completed = {IpmEa01Completed, IpmEa01OutcomeSucc
 
 static void collect(ipm_ipc_t *ipc, bool cancel);
 
+/* 未配信分だけを破棄する。送信済みの予算と受領票は変更しない。 */
+static void discard_pending(ipm_ipc_t *ipc) {
+	if (!ipc->pending.serial) return;
+	memset(ipc->snapshot, 0, sizeof(ipc->snapshot));
+	ipc->pending = (ipm_ipc_message_t){0};
+}
+
 /* 両端から同時に停止されても、旧メッセージを再公開しない。 */
 static bool close_channel(void *context, ipm_ea01_ref_t channel) {
 	ipm_ipc_t *ipc = context;
 	if (!same_ref(channel, ipc->policy.channel)) return false;
 	if (__atomic_exchange_n(&ipc->closed, true, __ATOMIC_ACQ_REL)) return true;
-	ipc->pending.serial = 0;
+	discard_pending(ipc);
 	collect(ipc, true);
 	return true;
 }
@@ -232,7 +239,7 @@ static bool disclose(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request) {
 
 	/* 発行後に元の開示権限を失った場合は、再許可されても旧本文を渡さない。 */
 	if (!may_send(ipc, unit)) {
-		ipc->pending = (ipm_ipc_message_t){0};
+		discard_pending(ipc);
 		return false;
 	}
 	if (!commit(ipc)) return false;
