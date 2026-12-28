@@ -428,6 +428,7 @@ static uint64_t logical_global_epoch(const void *context) {
 #include "../tests/query_fixture.h"
 #ifdef IPM_TEST_NETWORK
 #include "../tests/network_fixture.h"
+#include "../tests/network_receive_fixture.h"
 #endif
 #ifdef IPM_TEST_IPC
 #include "../tests/ipc_fixture.h"
@@ -905,6 +906,7 @@ static ipm_memory_capability_t serve(
 	session->activation_pending = true;
 #ifdef IPM_TEST_NETWORK
 	exercise_network(session->boot_epoch);
+	exercise_network_receive(session->boot_epoch);
 #endif
 #ifdef IPM_TEST_IPC
 	exercise_ipc(session->boot_epoch);

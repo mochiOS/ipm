@@ -97,6 +97,7 @@ void domain_entry(const struct boot_prefix *info) {
 	save_client_session();
 #ifdef IPM_TEST_NETWORK
 	test_network();
+	test_network_receive();
 #endif
 #ifdef IPM_TEST_IPC
 	test_ipc();

@@ -3,22 +3,31 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-enum network_action { OpenWrongAddress, OpenWrongPort, OpenEndpoint, SendDatagram, CloseEndpoint };
+enum network_action {
+	OpenWrongAddress, OpenWrongPort, OpenEndpoint, SendDatagram, CloseEndpoint,
+	OpenWrongDirection, OpenWrongProtocol, OpenReceiver, ReceiveDatagram, CloseReceiver,
+};
+
+static bool receiver_action(enum network_action action) {
+	return action == OpenWrongDirection || action == OpenWrongProtocol || action == OpenReceiver ||
+	       action == ReceiveDatagram || action == CloseReceiver;
+}
 
 static size_t network_arguments(uint8_t *out, enum network_action action) {
-	if (action <= OpenEndpoint) {
+	if (action != SendDatagram && action != ReceiveDatagram && action != CloseEndpoint && action != CloseReceiver) {
+		const bool inbound = receiver_action(action) && action != OpenWrongDirection;
 		const uint8_t descriptor[] = {
 			0x81, 0x85, 4, 0x44, 192, 0, 2, action == OpenWrongAddress ? 2 : 1,
-			0x19, 8, action == OpenWrongPort ? 1 : 0, 17, 2};
+			0x19, 8, action == OpenWrongPort ? 1 : 0, action == OpenWrongProtocol ? 6 : 17, inbound ? 1 : 2};
 		memcpy(out, descriptor, sizeof(descriptor));
 		return sizeof(descriptor);
 	}
 
-	out[0] = action == CloseEndpoint ? 0x81 : 0x84;
+	out[0] = action == SendDatagram ? 0x84 : 0x81;
 	out[1] = 0x82;
-	out[2] = 3;
+	out[2] = receiver_action(action) ? 6 : 3;
 	size_t at = 3 + ipm_write_cbor_uint(out + 3, system_generation(1));
-	if (action == CloseEndpoint) return at;
+	if (action != SendDatagram) return at;
 
 	out[at++] = 0x82;
 	out[at++] = 4;
@@ -28,15 +37,41 @@ static size_t network_arguments(uint8_t *out, enum network_action action) {
 	return at;
 }
 
+/* 開示された本文を mBoot から取り出すと、IPM が受領を確認して受付結果を返す。 */
+static const uint8_t *receive_udp(size_t length, uint64_t sequence, size_t expected_size) {
+	const uint64_t mask = UINT64_C(1) << 11;
+	const uint64_t ready = call3(SendWait, 11, length, mask);
+	if ((ready & MailboxPorts) != mask) finish(185);
+	const uint64_t direct = ready >> MailboxSizeShift;
+	const uint64_t size = direct ? direct : call(Receive, 11, 0);
+	if (size != 3 || ipm_read_le64(mailbox) != 4 || ipm_read_le64(mailbox + 8) != 1 ||
+	    memcmp(mailbox + MailboxPrefix, "xyz", 3)) finish(186);
+
+	for (unsigned i = 0; i < 4096; i++) {
+		const uint64_t received = call(Receive, 11, 0);
+		if (received) return checked_reply(received, sequence, expected_size);
+		call(Yield, 0, 0);
+	}
+	finish(187);
+}
+
+static const char *network_operation(enum network_action action) {
+	switch (action) {
+	case SendDatagram: return "::ea::core::network_send";
+	case ReceiveDatagram: return "::ea::core::network_receive";
+	case CloseEndpoint:
+	case CloseReceiver: return "::ea::core::network_close";
+	default: return "::ea::core::network_open";
+	}
+}
+
 static void network_submit(uint8_t serial, uint64_t sequence, enum network_action action,
 			   uint8_t authority, uint8_t phase, bool disclose) {
-	static const char open[] = "::ea::core::network_open";
-	static const char send[] = "::ea::core::network_send";
-	static const char close[] = "::ea::core::network_close";
-	const char *name = action == SendDatagram ? send : action == CloseEndpoint ? close : open;
+	const char *name = network_operation(action);
+	const uint8_t scope = receiver_action(action) ? 16 : 15;
 	size_t length = 0;
 	while (name[length]) length++;
-	uint8_t body[MailboxLimit] = {0x8a, 0x82, 15, 1, serial, 0, 0x78, length};
+	uint8_t body[MailboxLimit] = {0x8a, 0x82, scope, 1, serial, 0, 0x78, length};
 	memcpy(body + 8, name, length);
 	size_t at = 8 + length;
 	const uint8_t refs[] = {1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 1, 1};
@@ -46,18 +81,20 @@ static void network_submit(uint8_t serial, uint64_t sequence, enum network_actio
 
 	const bool denied = phase == IpmEa01NotIssued;
 	const bool pending = phase == IpmEa01IssuedUnknown;
-	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, 15, 1, serial, phase,
+	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, scope, 1, serial, phase,
 		denied ? IpmEa01OutcomeFailure : pending ? IpmEa01OutcomeNone : IpmEa01OutcomeSuccess,
 		denied ? IpmEa01ReasonDenied : pending ? IpmEa01ReasonResultUnavailable : IpmEa01ReasonNone, 0xf6};
 	uint8_t expected[MailboxLimit];
 	size_t size = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
-	if (disclose) {
+	if (disclose && (action == OpenEndpoint || action == OpenReceiver)) {
 		expected[size - 1] = 0x82;
-		expected[size++] = 3;
+		expected[size++] = receiver_action(action) ? 6 : 3;
 		size += ipm_write_cbor_uint(expected + size, system_generation(1));
 	}
 	const size_t bytes = client_frame(IpmEa01Submit, sequence, body, at);
-	if (memcmp(exchange_message(bytes, sequence, size), expected, size)) finish(181);
+	const uint8_t *result = disclose && action == ReceiveDatagram ?
+		receive_udp(bytes, sequence, size) : exchange_message(bytes, sequence, size);
+	if (memcmp(result, expected, size)) finish(181);
 }
 
 static void test_network(void) {
@@ -76,4 +113,21 @@ static void test_network(void) {
 	network_submit(5, 11, SendDatagram, 8, IpmEa01Completed, false);
 	network_submit(8, 12, SendDatagram, 8, IpmEa01NotIssued, false);
 	report("EA network: send replay resolved after close\n");
+}
+
+static void test_network_receive(void) {
+	network_submit(1, 13, OpenWrongDirection, 10, IpmEa01NotIssued, false);
+	network_submit(2, 14, OpenWrongProtocol, 10, IpmEa01NotIssued, false);
+	network_submit(3, 15, OpenReceiver, 10, IpmEa01Completed, true);
+	network_submit(3, 16, OpenReceiver, 10, IpmEa01Completed, false);
+	report("EA network: inbound UDP endpoint disclosed once\n");
+
+	network_submit(4, 17, ReceiveDatagram, 9, IpmEa01NotIssued, false);
+	network_submit(5, 18, ReceiveDatagram, 7, IpmEa01NotIssued, false);
+	network_submit(6, 19, ReceiveDatagram, 7, IpmEa01Completed, true);
+	network_submit(6, 20, ReceiveDatagram, 7, IpmEa01Completed, false);
+	network_submit(7, 21, CloseReceiver, 7, IpmEa01NotIssued, false);
+	network_submit(8, 22, CloseReceiver, 9, IpmEa01Completed, false);
+	network_submit(9, 23, ReceiveDatagram, 7, IpmEa01NotIssued, false);
+	report("EA network: original UDP bytes received once\n");
 }

@@ -48,7 +48,7 @@ static ipm_network_result_t take_datagram(void *context, const ipm_send_ticket_t
 	return IpmNetworkUnknown;
 }
 
-static void network_request(void) {
+static void network_request(ipm_ea01_scope_t *scope) {
 	const uint64_t bit = UINT64_C(1) << 11;
 	if (call(WaitMailbox, bit, 0) != bit) finish(172);
 	const uint64_t size = call(Receive, 11, 0);
@@ -57,7 +57,7 @@ static void network_request(void) {
 
 	const ipm_ea01_source_t source = {peer, peer};
 	uint8_t reply[IpmEa01ReferenceReplyCapacity];
-	const size_t length = ipm_ea01_receive(&datagram.scope, source, mailbox + MailboxPrefix, size,
+	const size_t length = ipm_ea01_receive(scope, source, mailbox + MailboxPrefix, size,
 					       reply, sizeof(reply));
 	if (!length) finish(174);
 	memcpy(mailbox, reply, length);
@@ -100,27 +100,27 @@ static void exercise_network(uint64_t epoch) {
 	reserve_datagram(epoch, input, sizeof(input) - 1);
 
 	/* 異なる宛先とポートを拒否し、正しい開設の再送では参照を再開示しない。 */
-	network_request();
-	network_request();
+	network_request(&datagram.scope);
+	network_request(&datagram.scope);
 	if (net->registration.active || datagram.checks) finish(183);
-	network_request();
-	network_request();
+	network_request(&datagram.scope);
+	network_request(&datagram.scope);
 	if (!net->registration.active || datagram.checks != 3) finish(184);
 
 	/* 送信、閉鎖とも別の操作に与えた権限では発行できない。 */
-	network_request();
+	network_request(&datagram.scope);
 	if (datagram.handoffs || net->packets != 2 || net->bytes != 6) finish(177);
-	network_request();
+	network_request(&datagram.scope);
 	memcpy(input, "_xyz_", 5);
-	network_request();
-	network_request();
+	network_request(&datagram.scope);
+	network_request(&datagram.scope);
 	if (net->closed || !net->uncertain || memcmp(net->snapshot, "abc", 3)) finish(178);
-	network_request();
-	network_request();
+	network_request(&datagram.scope);
+	network_request(&datagram.scope);
 	settle_datagram(net);
 
-	network_request();
-	network_request();
+	network_request(&datagram.scope);
+	network_request(&datagram.scope);
 	if (datagram.checks != 3 || datagram.handoffs != 1 || net->packets != 1 || net->bytes != 3 ||
 	    ipm_network_stop_status(net, net->endpoint) != IpmEa01ControlStopped) finish(180);
 	static const char message[] = "IPM: one UDP handoff, late receipt matched once\n";
