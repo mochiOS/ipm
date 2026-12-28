@@ -20,6 +20,7 @@ static volatile uint8_t window[WindowSize] __attribute__((section(".ea_mapping")
 #ifdef IPM_TEST_TRANSFER
 static bool clear_mapping(void *context, ipm_ea01_ref_t region) {
 	const ipm_eap1_status_session_t *session = context;
+	clear_attempts++;
 	/* 停止後、共有していなかった部分にも検査用の値を残す。 */
 	for (size_t i = 0; i < sizeof(window); ++i) window[i] = 0xa5;
 	if (call3(ClearMapping, session->boot_epoch, region.id, region.generation + 1) == 0) finish(132);

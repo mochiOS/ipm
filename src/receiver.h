@@ -583,6 +583,7 @@ static void require_memory_stop(ipm_memory_policy_t *policy) {
 /* The measured boot registry owns the scope, parent grant and stop record.
  * Only the protected receiver can modify them during this boot. */
 #ifdef IPM_TEST_TRANSFER
+static unsigned clear_attempts;
 static bool clear_mapping(void *context, ipm_ea01_ref_t region);
 #endif
 
@@ -1229,7 +1230,17 @@ static ipm_memory_capability_t serve(
 #endif
 #ifdef IPM_TEST_TRANSFER
 	const ipm_memory_object_t *next = &ownership.successor;
-	if (!policy.gate_closed || !control.closed || control.phase != IpmEa01ControlStopped ||
+	if (!clear_attempts) {
+		if (!policy.rules || policy.quarantined || next->ref.id || !control.closed ||
+		    control.phase != IpmEa01ControlStopped || objects[5].value.capability.remaining != 1 ||
+		    !same_ref(policy.allocation->ticket.domain, registered[1].ref) ||
+		    !same_ref(objects[1].ref, registered[1].ref) || !ipm_frame_zeroed(policy.allocation))
+			finish(141);
+		static const char denied[] = "EA transfer: policy denied before clearing; one use preserved\n";
+		call(Console, (uintptr_t)denied, sizeof(denied) - 1);
+		return objects[5].value.capability;
+	}
+	if (clear_attempts != 1 || !policy.gate_closed || !control.closed || control.phase != IpmEa01ControlStopped ||
 	    objects[5].value.capability.remaining) finish(131);
 	for (size_t i = 4; i <= 5; i++) {
 		if (objects[i].state != IpmRetiring || objects[i].value.capability.mask ||

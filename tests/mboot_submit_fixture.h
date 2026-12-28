@@ -1433,7 +1433,9 @@ static void transfer_mapping(void) {
 		1, 0x82, 1, 1, 0x82, MappingAuthority, 1, 0xf6, 0x82, 1, 1,
 		0x82, 0x82, 2, 1, 0x82, 4, 2};
 	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 10, 0, 2, IpmEa01ReasonDenied, 0xf6};
-#ifdef IPM_TEST_TRANSFER_DIRTY
+#ifdef IPM_TEST_TRANSFER_REJECT
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 11, 0, 2, IpmEa01ReasonDenied, 0xf6};
+#elif defined(IPM_TEST_TRANSFER_DIRTY)
 	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 11, 3, 0, 7, 0xf6};
 #else
 	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 11, 2, 1, 0, 0xf6};
