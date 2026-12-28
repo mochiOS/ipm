@@ -78,6 +78,14 @@ endforeach ()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Threads REQUIRED)
+    find_package(OpenSSL QUIET COMPONENTS Crypto)
+    if (TARGET OpenSSL::Crypto)
+        foreach (target IN ITEMS ipm_storage_test ipm_storage_read_test ipm_file_binding_test)
+            target_link_libraries(${target} PRIVATE OpenSSL::Crypto)
+            target_compile_definitions(${target} PRIVATE IPM_TEST_OPENSSL)
+        endforeach ()
+    endif ()
+
     target_link_options(ipm_frame_access_test PRIVATE "LINKER:--wrap=ipm_code_matches")
     target_compile_definitions(ipm_frame_access_test PRIVATE IPM_TEST_VERIFY_INTERLEAVING)
 

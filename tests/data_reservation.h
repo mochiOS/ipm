@@ -8,6 +8,10 @@
 
 #include "../src/data_volume.h"
 
+#ifdef IPM_TEST_POSIX
+#include <unistd.h>
+#endif
+
 static const ipm_device_contract_t data_contract = {
 	.group = {1, 1}, .driver = {2, 1}, .profile = {IpmDataProfile, 1},
 	.members = {{1}}, .expires = UINT64_MAX,

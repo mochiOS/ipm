@@ -13,7 +13,14 @@
 
 #include <string.h>
 
-#ifdef IPM_TEST_POSIX
+#ifdef IPM_TEST_OPENSSL
+#include <openssl/sha.h>
+
+/* ホストのソケット機能に依存せず、ブロック全体の SHA-256 を照合する。 */
+static inline bool measure_block(const uint8_t *bytes, size_t size, uint8_t *digest) {
+	return SHA256(bytes, size, digest) != NULL;
+}
+#elif defined(IPM_TEST_POSIX)
 #include <linux/if_alg.h>
 #include <sys/socket.h>
 #include <unistd.h>
