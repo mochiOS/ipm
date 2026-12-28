@@ -35,6 +35,7 @@ enum {
 	ReleaseMapping = 0x45410141,
 	ClearMapping = 0x45410142,
 	TransferReady = 0x45410143,
+	AllocateWindow = 0x45410144,
 	LogicalStop = 0x4541012b,
 	CheckLogicalResume = 0x4541012c,
 	SealLogicalResume = 0x4541012d,

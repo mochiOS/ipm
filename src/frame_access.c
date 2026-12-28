@@ -73,18 +73,23 @@ bool ipm_frame_zeroed(const ipm_frame_slot_t *slot) {
 	return true;
 }
 
-static bool install(ipm_frame_table_t *table, ipm_frame_slot_t *pending, size_t count,
-		    ipm_frame_ticket_t *tickets, ipm_memory_policy_t *owner) {
-	if (count > UINT64_MAX - table->sequence || (owner && owner->allocation)) return false;
-
-	ipm_frame_slot_t *free_slots[IpmFrameSlots];
+static bool available(ipm_frame_table_t *table, const ipm_frame_slot_t *pending, size_t count,
+		      ipm_frame_slot_t **free_slots) {
+	if (count > UINT64_MAX - table->sequence) return false;
 	size_t found = 0;
 	for (size_t i = 0; i < IpmFrameSlots; i++) {
 		ipm_frame_slot_t *slot = &table->slots[i];
 		if (slot->ticket.sequence && !compatible(pending, count, slot)) return false;
 		if (!slot->ticket.sequence && found < count) free_slots[found++] = slot;
 	}
-	if (found < count) return false;
+	return found == count;
+}
+
+static bool install(ipm_frame_table_t *table, ipm_frame_slot_t *pending, size_t count,
+		    ipm_frame_ticket_t *tickets, ipm_memory_policy_t *owner) {
+	ipm_frame_slot_t *free_slots[IpmFrameSlots];
+	if (owner && (owner->allocation || owner->creation)) return false;
+	if (!available(table, pending, count, free_slots)) return false;
 
 	/* 別名の停止確認から全範囲の検査、固定枠の確定まで予約を割り込ませない。 */
 	if (owner && !ipm_frame_zeroed(pending)) return false;
@@ -129,6 +134,52 @@ static bool bind_region(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
 	if (bound) policy->fixed_claim = region->value.region.claim;
 	unlock(table);
 	return bound;
+}
+
+/* 確保の前に空き枠と別名を検査する。消去結果が不明な実ページは閉鎖したまま保持する。 */
+static ipm_ea01_reason_t create_locked(ipm_memory_policy_t *policy, ipm_frame_slot_t *slot,
+				       ipm_creation_charge_t charge, size_t count, ipm_memory_object_t *const *charges) {
+	const ipm_creation_t *request = policy->creation;
+	ipm_frame_table_t *table = request->frames;
+	ipm_frame_slot_t *target;
+	if (policy->allocation || policy->gate_closed || !available(table, slot, 1, &target))
+		return IpmEa01ReasonConflict;
+
+	const ipm_ea01_reason_t reason = charge(policy, count, charges);
+	if (reason != IpmEa01ReasonNone) return reason;
+	policy->gate_closed = true;
+	slot->ticket.sequence = ++table->sequence;
+	*target = *slot;
+	target->closing = true;
+	if (!request->initialize(policy->context, policy->backings[0].resource) || !ipm_frame_zeroed(target))
+		return IpmEa01ReasonResultUnavailable;
+
+	target->closing = false;
+	policy->allocation = target;
+	return IpmEa01ReasonNone;
+}
+
+ipm_ea01_reason_t ipm_frame_create(ipm_memory_policy_t *policy, const ipm_memory_object_t *region,
+				   ipm_creation_charge_t charge, size_t count, ipm_memory_object_t *const *charges) {
+	const ipm_creation_t *request = policy ? policy->creation : NULL;
+	ipm_physical_range_t range;
+	if (!request || !request->initialize || !charge || !charges || !count || count > IpmMemoryMaxLineage ||
+	    !region || region->state != IpmActive || !valid_ref(region->ref) || !region->version ||
+	    !valid_ref(region->value.region.reader) || !region->value.region.initialized ||
+	    policy->backing_count != 1 || !ipm_current_backings(policy) ||
+	    !ipm_exclusive_range(policy, region, &range) || range.start != (uintptr_t)request->window ||
+	    range.end - range.start != request->size || ((range.start | range.end) & 4095u))
+		return IpmEa01ReasonDenied;
+
+	ipm_frame_slot_t slot = {
+		.ticket = {1, region->ref, region->version}, .mode = IpmFixedRegion,
+		.first = range.start >> 12, .last = (range.end - 1) >> 12, .owner = policy,
+		.reader = region->value.region.reader, .window = request->window};
+	if (!acquire(request->frames)) return IpmEa01ReasonConflict;
+	const ipm_ea01_reason_t reason = create_locked(policy, &slot, charge, count, charges);
+	if (reason == IpmEa01ReasonNone) policy->fixed_claim = region->value.region.claim;
+	unlock(request->frames);
+	return reason;
 }
 
 bool ipm_frame_bind(ipm_frame_table_t *table, ipm_memory_policy_t *policy,

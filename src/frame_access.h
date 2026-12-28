@@ -71,6 +71,19 @@ bool ipm_frame_share(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
 		     const volatile void *window, size_t size);
 bool ipm_frame_zeroed(const ipm_frame_slot_t *slot);
 
+/* 末尾の登録枠は初期化と実ページの確認が完了するまで台帳に数えない。 */
+typedef struct ipm_creation {
+	ipm_frame_table_t *frames;
+	ipm_ea01_ref_t root;
+	const volatile void *window;
+	size_t size, capacity;
+	bool (*initialize)(void *context, ipm_resource_ref_t resource);
+} ipm_creation_t;
+
+typedef ipm_ea01_reason_t (*ipm_creation_charge_t)(ipm_memory_policy_t *, size_t, ipm_memory_object_t *const *);
+ipm_ea01_reason_t ipm_frame_create(ipm_memory_policy_t *policy, const ipm_memory_object_t *region,
+				   ipm_creation_charge_t charge, size_t count, ipm_memory_object_t *const *charges);
+
 typedef struct ipm_ownership {
 	ipm_frame_table_t *frames;
 	ipm_ea01_ref_t recipient;

@@ -257,6 +257,60 @@ static void rejected_registration_keeps_tickets(void) {
 	for (size_t i = 0; i < 3; i++) Assert(ipm_frame_close(&table, tickets[i]));
 }
 
+struct creation_probe {
+	unsigned charges, clears;
+	bool dirty;
+	uint8_t *ram;
+};
+
+static ipm_ea01_reason_t charge_once(ipm_memory_policy_t *memory, size_t count,
+				      ipm_memory_object_t *const *charges) {
+	struct creation_probe *probe = memory->context;
+	if (count != 1 || !charges[0] || probe->charges) return IpmEa01ReasonDenied;
+	probe->charges++;
+	return IpmEa01ReasonNone;
+}
+
+static bool initialize_pages(void *context, ipm_resource_ref_t resource) {
+	struct creation_probe *probe = context;
+	if (probe->charges != 1 || resource.id != 1 || resource.generation != 1) return false;
+	probe->clears++;
+	probe->ram[0] = 0;
+	probe->ram[12287] = probe->dirty;
+	return true;
+}
+
+static void creation_reserves_before_charging(void) {
+	static uint8_t ram[12288] __attribute__((aligned(4096)));
+	const ipm_memory_backing_t backing = {{1, 1}, (uintptr_t)ram, sizeof(ram)};
+	ipm_memory_object_t region = {{13, 1}, 1, IpmMemoryRegion, IpmActive,
+		{.region = {{{1, 1}, 0, sizeof(ram)}, {1, 1}, true}}};
+	ipm_memory_object_t *charges[] = {&region};
+	ipm_frame_table_t table = {0};
+	struct creation_probe probe = {.ram = ram};
+	ipm_creation_t creation = {
+		.frames = &table, .window = ram, .size = sizeof(ram), .initialize = initialize_pages};
+	ipm_memory_policy_t memory = {
+		.backings = &backing, .backing_count = 1, .creation = &creation, .context = &probe};
+
+	/* 最後の1バイトへの DMA も、回数消費や初期化の前に拒否する。 */
+	const ipm_frame_plan_t dma = {{4, 1}, 3, IpmDmaWrite, {{1, 1}, sizeof(ram) - 1, 1}};
+	ipm_frame_ticket_t ticket;
+	ram[0] = 1;
+	Assert(ipm_frame_reserve(&table, &memory, &dma, 1, &ticket));
+	Assert(ipm_frame_create(&memory, &region, charge_once, 1, charges) == IpmEa01ReasonConflict);
+	Assert(!probe.charges && !probe.clears && ram[0] && !memory.allocation && !memory.gate_closed);
+
+	/* 独立した起動で消去が不完全なら、公開せずに実ページを隔離する。 */
+	table = (ipm_frame_table_t){0};
+	probe.dirty = true;
+	Assert(ipm_frame_create(&memory, &region, charge_once, 1, charges) == IpmEa01ReasonResultUnavailable);
+	Assert(probe.charges == 1 && probe.clears == 1 && memory.gate_closed && !memory.allocation);
+	Assert(table.slots[0].closing && !ipm_frame_reserve(&table, &memory, &dma, 1, &ticket));
+	Assert(ipm_frame_create(&memory, &region, charge_once, 1, charges) == IpmEa01ReasonConflict);
+	Assert(probe.charges == 1 && probe.clears == 1);
+}
+
 static void registered_alias_blocks_fixed_slot(void) {
 	static uint8_t ram[8192] __attribute__((aligned(4096)));
 	const ipm_memory_backing_t mapped[] = {
@@ -647,6 +701,7 @@ int main(void) {
 	RunTest(closing_blocks_new_aliases);
 	RunTest(execution_aliases_block_writes);
 	RunTest(rejected_registration_keeps_tickets);
+	RunTest(creation_reserves_before_charging);
 	RunTest(registered_alias_blocks_fixed_slot);
 	RunTest(cpu_stop_does_not_release_aliases);
 	RunTest(rejects_whole_batch);

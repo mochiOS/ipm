@@ -18,6 +18,7 @@ enum {
 	IpmMemoryRead = 1u << 0,
 	IpmMemoryWrite = 1u << 1,
 	IpmMemoryExecute = 1u << 2,
+	IpmMemoryCreate = 1u << 4,
 	IpmMemoryUnlink = 1u << 7,
 	IpmMemoryMap = 1u << 8,
 	IpmMemoryDelegate = 1u << 9,
@@ -29,6 +30,8 @@ typedef enum ipm_object_type {
 	IpmAddressSpace,
 	IpmMemoryRegion,
 	IpmCapability,
+	/* モジュールに公開する型番号と分離した、領域生成専用の管理原本。 */
+	IpmMemoryRoot = 32,
 } ipm_object_type_t;
 
 typedef enum ipm_lifecycle {
@@ -92,6 +95,10 @@ typedef struct ipm_memory_object {
 			ipm_ea01_ref_t reader;
 			bool initialized;
 		} region;
+		struct {
+			ipm_ea01_ref_t owner;
+			ipm_memory_range_t extent;
+		} root;
 		ipm_memory_capability_t capability;
 	} value;
 } ipm_memory_object_t;
@@ -227,6 +234,7 @@ typedef struct ipm_memory_policy {
 	struct ipm_mapping_release *release;
 	/* 旧世代の記録を保持したまま、新所有者の領域を別枠で確定する。 */
 	struct ipm_ownership *ownership;
+	struct ipm_creation *creation;
 } ipm_memory_policy_t;
 
 /* 保護された提供元が、発行と直列化して新しい台帳を通知する。 */

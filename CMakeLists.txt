@@ -207,6 +207,14 @@ target_compile_definitions(ipm_domain PRIVATE IPM_MAPPING_LIMIT=${IPM_MAPPING_LI
 
 set(memory_recovery OFF)
 set(IPM_RECOVERY "" CACHE STRING "Recovery VM notification contract")
+set(IPM_MEMORY_ALLOCATE "" CACHE STRING "Signed exclusive allocation contract")
+if (NOT IPM_MEMORY_ALLOCATE STREQUAL "")
+    if (NOT IPM_MEMORY_ALLOCATE STREQUAL "system-exclusive-once" OR IPM_RECOVERY OR
+        IPM_MEMORY_TRANSFER OR NOT IPM_MAPPING_LIMIT EQUAL 1)
+        message(FATAL_ERROR "Allocation requires one exclusive System window")
+    endif ()
+    target_compile_definitions(ipm_domain PRIVATE IPM_MEMORY_ALLOCATE)
+endif ()
 set(IPM_MEMORY_TRANSFER "" CACHE STRING "Signed ownership transfer contract")
 if (NOT IPM_MEMORY_TRANSFER STREQUAL "")
     if (NOT IPM_MEMORY_TRANSFER STREQUAL "system-to-ipm-once" OR IPM_RECOVERY OR NOT IPM_MAPPING_LIMIT EQUAL 1)

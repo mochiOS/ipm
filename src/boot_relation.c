@@ -5,6 +5,7 @@
 
 #include "boot_policy.h"
 #include "ea01_ref.h"
+#include "memory.h"
 
 /* 参照元と異なる時点の状態を読む場合も、同じ世代の端点を探す。 */
 static uint64_t endpoint(ipm_observation_t *view, uint64_t handle, uint8_t kind) {
@@ -271,6 +272,12 @@ bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t 
 	size_t cursor = 0;
 	for (size_t i = 0; i < candidate->count; i++) {
 		const ipm_fact_t *item = &candidate->facts[i];
+		/* CREATE の管理原本は起動時に固定する。公開型のビット集合には含めない。 */
+		if (item->kind == IpmMemoryRoot) {
+			if (item->state != IpmActive || item->retiring || item->exhausted ||
+			    !valid_ref(item->links[0]) || item->links[1].id || item->links[2].id) return false;
+			continue;
+		}
 		if (item->kind >= IpmKindLimit) return false;
 		if (ipm_external_kind(item->kind)) {
 			if (item->kind - IpmExternal >= rules->external_count || !ipm_external_fact(item)) return false;
@@ -301,7 +308,7 @@ bool ipm_boot_graph(const ipm_certificates_t *candidate, const ipm_boot_rules_t 
 	struct retention graph = {.roots = nodes};
 	for (size_t i = 0; i < candidate->count; i++) {
 		const ipm_fact_t *item = &candidate->facts[i];
-		if (item->kind < IpmEdge || ipm_external_kind(item->kind)) continue;
+		if (item->kind == IpmMemoryRoot || item->kind < IpmEdge || ipm_external_kind(item->kind)) continue;
 		if (item->exhausted || item->links[2].id || item->links[2].generation) return false;
 		const bool strong = (rules->strong & (1u << item->kind)) != 0;
 		if (ipm_projected_kind(item->kind)) {

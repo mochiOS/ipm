@@ -312,6 +312,17 @@ static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 		if (!project_charge(&candidate, charges[i])) return IpmEa01ReasonEvaluationError;
 	}
 
+	if (operation == IpmMemoryCreate) {
+		const ipm_memory_object_t *region = &policy->registered[policy->count];
+		if (candidate.count >= IpmInvariantCapacity) return IpmEa01ReasonResourceLimit;
+		candidate.facts[candidate.count++] = (ipm_fact_t){
+			.ref = region->ref, .kind = IpmMemoryRegion, .state = IpmActive,
+			.links = {region->value.region.reader}};
+		ipm_certificates_t verified = {0};
+		if (!ipm_certify(&verified, candidate.facts, candidate.count, candidate.rule))
+			return IpmEa01ReasonDenied;
+		candidate = verified;
+	}
 	if (operation == IpmMemoryTransfer && policy->ownership &&
 	    !transfer_candidate(&candidate, mapping->region, policy->ownership->recipient))
 		return IpmEa01ReasonDenied;
@@ -718,6 +729,59 @@ static ipm_ea01_result_t transfer_region(ipm_memory_policy_t *policy, const ipm_
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
+static bool allocation_args(ipm_cbor_span_t args, ipm_ea01_ref_t owner, ipm_memory_range_t extent) {
+	ipm_cbor_reader_t input = {.buf = args.data, .len = args.len};
+	ipm_ea01_ref_t principal, resource;
+	uint64_t count, offset, length;
+	int exclusive;
+	return args.data && ipm_cbor_read_array(&input, &count) == IpmCborOk && count == 5 &&
+	       read_ref(&input, &principal) && same_ref(principal, owner) &&
+	       read_ref(&input, &resource) && resource.id == extent.resource.id &&
+	       resource.generation == extent.resource.generation &&
+	       ipm_cbor_read_uint(&input, &offset) == IpmCborOk && offset == extent.start &&
+	       ipm_cbor_read_uint(&input, &length) == IpmCborOk && length == extent.length &&
+	       ipm_cbor_read_bool(&input, &exclusive) == IpmCborOk && exclusive &&
+	       ipm_cbor_finish(&input) == IpmCborOk;
+}
+
+/* 署名済みの管理原本が指定する単一の専有領域だけを生成する。 */
+static ipm_ea01_result_t allocate_region(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit) {
+	const ipm_creation_t *creation = policy->creation;
+	if (policy->gate_closed || policy->allocation || policy->ownership || policy->share ||
+	    policy->batch || policy->backing_count != 1 || !policy->registered ||
+	    !policy->rules || !policy->rules->resource_count || submit->delegated || !submit->serial ||
+	    policy->count >= IpmInvariantCapacity || creation->capacity != policy->count + 1 ||
+	    !ipm_memory_certify(policy)) return refuse(IpmEa01ReasonDenied);
+
+	const ipm_memory_object_t *root = active(policy, creation->root, IpmMemoryRoot);
+	const ipm_memory_object_t *region = &policy->registered[policy->count];
+	const ipm_memory_range_t extent = region->value.region.claim;
+	if (!root || !same_ref(root->value.root.owner, submit->principal) ||
+	    !same_ref(region->value.region.reader, submit->principal) ||
+	    !covers(root->value.root.extent, extent) || !allocation_args(submit->arguments, submit->principal, extent))
+		return refuse(IpmEa01ReasonDenied);
+
+	ipm_memory_mapping_t access = {.principal = submit->principal, .region = root->ref, .extent = extent};
+	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
+	if (!authorize(policy, submit, &access, charges, IpmMemoryCreate) ||
+	    requires_timed_cpu(policy, charges, access.count)) return refuse(IpmEa01ReasonDenied);
+	const ipm_ea01_reason_t check = check_candidate(policy, submit, &access, charges, IpmMemoryCreate, false);
+	if (check != IpmEa01ReasonNone) return refuse(check);
+	const ipm_ea01_reason_t reason = ipm_frame_create(policy, region, spend_budget, access.count, charges);
+	if (reason != IpmEa01ReasonNone && reason != IpmEa01ReasonResultUnavailable) return refuse(reason);
+
+	if (reason == IpmEa01ReasonNone) {
+		policy->objects[policy->count++] = *region;
+		policy->registered_count++;
+		policy->lifecycle[policy->lifecycle_count++] = IpmActive;
+		if (ipm_memory_certify(policy))
+			return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+	}
+	policy->quarantined = true;
+	ipm_invalidate(&policy->registry);
+	return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+}
+
 bool ipm_memory_is_unmap(const ipm_ea01_submit_t *submit) {
 	static const char name[] = "::ea::core::memory_unmap";
 	return submit && submit->version == 1 && submit->operation.data &&
@@ -731,6 +795,13 @@ ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submi
 	    policy->close == NULL || submit == NULL || submit->operation.data == NULL)
 		return refuse(IpmEa01ReasonInvalid);
 
+	if (policy->creation) {
+		static const char allocate[] = "::ea::core::memory_allocate";
+		if (submit->version != 1 || submit->operation.len != sizeof(allocate) - 1 ||
+		    memcmp(submit->operation.data, allocate, sizeof(allocate) - 1))
+			return refuse(IpmEa01ReasonUnsupported);
+		return allocate_region(policy, submit);
+	}
 	if (policy->ownership) {
 		static const char transfer[] = "::ea::core::memory_transfer";
 		if (policy->gate_closed) return refuse(IpmEa01ReasonDenied);

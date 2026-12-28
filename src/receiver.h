@@ -589,6 +589,13 @@ static unsigned clear_attempts;
 static bool clear_mapping(void *context, ipm_ea01_ref_t region);
 #endif
 
+#ifdef IPM_MEMORY_ALLOCATE
+static bool initialize_window(void *context, ipm_resource_ref_t resource) {
+	const ipm_eap1_status_session_t *session = context;
+	return call3(AllocateWindow, session->boot_epoch, resource.id, resource.generation) == 0;
+}
+#endif
+
 static ipm_memory_capability_t serve(
 	const struct boot_prefix *info, const volatile void *window, size_t window_size,
 	ipm_eap1_status_session_t *session, void *context,
@@ -597,7 +604,10 @@ static ipm_memory_capability_t serve(
 	bool (*close_mapping)(void *, ipm_ea01_ref_t),
 	ipm_ea01_control_phase_t (*observe_mapping)(void *, ipm_ea01_ref_t)) {
 	/* 受信者に与える割り当て権限と、提供元の移転権限を分離する。 */
-#ifdef IPM_TEST_MEMORY_SHARE
+#ifdef IPM_MEMORY_ALLOCATE
+	enum { WindowOwner = 1, WindowRights = IpmMemoryCreate,
+	       ParentRights = WindowRights | IpmMemoryDelegate };
+#elif defined(IPM_TEST_MEMORY_SHARE)
 	enum { WindowOwner = 1, WindowRights = IpmMemoryRead | IpmMemoryTransfer | IpmMemoryDelegate,
 	       ParentRights = WindowRights };
 #elif defined(IPM_TEST_SHARE_MAP)
@@ -615,8 +625,13 @@ static ipm_memory_capability_t serve(
 #endif
 	static const ipm_memory_object_t registered[] = {
 		{.ref = {1, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
+#ifdef IPM_MEMORY_ALLOCATE
+		{{2, 1}, 1, IpmMemoryRoot, IpmActive,
+		 {.root = {{WindowOwner, 1}, {{1, 1}, 0, WindowSize}}}},
+#else
 		{{2, 1}, 1, IpmMemoryRegion, IpmActive,
 		 {.region = {{{1, 1}, 0, WindowSize}, {WindowOwner, 1}, true}}},
+#endif
 		{{3, 1}, 1, IpmAddressSpace, IpmActive, {.space = {{1, 1}, 0x32000, WindowSize}}},
 		{.ref = {4, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
 		{{8, 1}, 1, IpmCapability, IpmActive,
@@ -632,7 +647,12 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_TEST_TIMED_PARENT
 				 .deadline = &test_deadline,
 #endif
-				 .mask = UINT64_MAX, .limited = true, .remaining = MappingUses}}}};
+				 .mask = UINT64_MAX, .limited = true, .remaining = MappingUses}}},
+#ifdef IPM_MEMORY_ALLOCATE
+		{{13, 1}, 1, IpmMemoryRegion, IpmActive,
+		 {.region = {{{1, 1}, 0, WindowSize}, {WindowOwner, 1}, true}}},
+#endif
+	};
 	const ipm_memory_backing_t backings[] = {
 		{{1, 1}, (uintptr_t)window, WindowSize},
 #ifdef IPM_TEST_ALIAS_OFFSET
@@ -677,10 +697,18 @@ static ipm_memory_capability_t serve(
 #endif
 	ipm_frame_table_t frames = {0};
 	struct desktop_memory desktop;
-	if ((uintptr_t)window != registered[2].value.space.gpa ||
-	    !ipm_frame_bind(&frames, &policy, &objects[1], window, window_size) ||
-	    !ipm_memory_certify(&policy))
-		finish(2);
+	if ((uintptr_t)window != registered[2].value.space.gpa) finish(2);
+#ifdef IPM_MEMORY_ALLOCATE
+	ipm_creation_t creation = {
+		.frames = &frames, .root = registered[1].ref, .window = window, .size = window_size,
+		.capacity = policy.count, .initialize = initialize_window};
+	policy.creation = &creation;
+	policy.count--;
+	policy.registered_count--;
+#else
+	if (!ipm_frame_bind(&frames, &policy, &objects[1], window, window_size)) finish(2);
+#endif
+	if (!ipm_memory_certify(&policy)) finish(2);
 	policy.fallback = control.target;
 #ifdef IPM_MEMORY_TRANSFER
 	ipm_ownership_t ownership = {.frames = &frames, .recipient = registered[3].ref, .clear = clear_mapping};
@@ -732,6 +760,9 @@ static ipm_memory_capability_t serve(
 #endif
 	}
 
+#ifdef IPM_MEMORY_ALLOCATE
+	if (!policy.rules || !rules.resource_count) finish(47);
+#endif
 #ifdef IPM_MEMORY_TRANSFER
 	/* 起動設定の署名と規則の検証がそろうまで要求を受け付けない。 */
 	if (!policy.rules || !rules.resource_count || call(TransferReady, boot_clock.boot_epoch, 0) != 1)

@@ -476,7 +476,9 @@ void domain_entry(const struct boot_prefix *info) {
 			finish(47);
 	}
 
+#ifndef IPM_MEMORY_ALLOCATE
 	for (size_t i = 0; i < sizeof(window); i++) window[i] = 0;
+#endif
 	ipm_eap1_status_session_t session;
 
 	serve(info, window, sizeof(window), &session, &session, issue_mapping, close_mapping, observe_mapping);

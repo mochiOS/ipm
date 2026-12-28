@@ -29,6 +29,9 @@ static bool matches_contract(const ipm_memory_object_t *object, const ipm_memory
 		return same_ref(object->value.space.principal, base->value.space.principal) &&
 		       object->value.space.gpa == base->value.space.gpa &&
 		       object->value.space.length == base->value.space.length;
+	case IpmMemoryRoot:
+		return same_ref(object->value.root.owner, base->value.root.owner) &&
+		       same_range(object->value.root.extent, base->value.root.extent);
 	case IpmMemoryRegion:
 		return same_ref(object->value.region.reader, base->value.region.reader) &&
 		       same_range(object->value.region.claim, base->value.region.claim) &&
@@ -93,6 +96,8 @@ static bool registered_object(const ipm_memory_policy_t *policy, size_t index, u
 
 	const ipm_memory_object_t *object = &policy->objects[index];
 	const ipm_memory_object_t *base = &policy->registered[slot];
+	if (base->type == IpmMemoryRoot &&
+	    (!policy->creation || !same_ref(policy->creation->root, base->ref))) return false;
 	if (base->type == IpmMemoryRegion) base = region_contract(policy, base);
 	if (!base) return false;
 	const unsigned previous = policy->lifecycle_count ? policy->lifecycle[slot] : base->state;
@@ -115,6 +120,9 @@ static bool project(const ipm_memory_object_t *object, ipm_fact_t *fact) {
 		return true;
 	case IpmAddressSpace:
 		fact->links[0] = object->value.space.principal;
+		return true;
+	case IpmMemoryRoot:
+		fact->links[0] = object->value.root.owner;
 		return true;
 	case IpmMemoryRegion:
 		fact->links[0] = object->value.region.reader;
@@ -173,7 +181,8 @@ static bool consistent(ipm_observation_t *view, const ipm_fact_t *fact) {
 	if (!active_target(ipm_observe(view, fact->links[0]), IpmPrincipal)) return false;
 	if (fact->kind != IpmCapability) return true;
 
-	return active_target(ipm_observe(view, fact->links[1]), IpmMemoryRegion) &&
+	const ipm_fact_t *target = ipm_observe(view, fact->links[1]);
+	return (active_target(target, IpmMemoryRegion) || active_target(target, IpmMemoryRoot)) &&
 	       valid_parents(view, fact);
 }
 
