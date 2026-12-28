@@ -1525,31 +1525,44 @@ static void test_submit(void) {
 	uint8_t ack[] = {0x82, 0x82, 11, 1, 6};
 	uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 0, 2, IpmEa01ReasonDenied, 0xf6};
 
-	/* 別世代の受信者は新規要求でも拒否し、親の発行枠を残す。 */
-	submit[4] = 6;
-	submit[sizeof(submit) - 2] = 2;
-	request(IpmEa01Submit, 1, submit, sizeof(submit), refused, sizeof(refused));
-	request(IpmEa01Ack, 2, ack, sizeof(ack), retired, sizeof(retired));
+	/* 正規の権限を保ったまま、領域・受信者・権限を一項目ずつ変える。 */
+	static const struct { uint8_t from_end, value; } changes[] = {
+		{6, 3}, {5, 2}, {3, 1}, {2, 2},
+		{1, IpmMemoryRead | IpmMemoryWrite}, {1, IpmMemoryRead | IpmMemoryExecute}
+	};
+	uint8_t sequence = 1;
+	for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); i++) {
+		uint8_t *field = &submit[sizeof(submit) - changes[i].from_end];
+		const uint8_t saved = *field;
+		*field = changes[i].value;
+		submit[4] = ack[4] = refused[7] = (uint8_t)(i + 1);
+		request(IpmEa01Submit, sequence++, submit, sizeof(submit), refused, sizeof(refused));
+		request(IpmEa01Ack, sequence++, ack, sizeof(ack), retired, sizeof(retired));
+		if (!matches_window(PrivateWitness, PrivateWitness)) finish(120);
+		*field = saved;
+	}
+
+	/* 各拒否後も発行枠を残し、元の要求だけを一度受理する。 */
 	submit[4] = 7;
-	submit[sizeof(submit) - 2] = 1;
-	request(IpmEa01Submit, 3, submit, sizeof(submit), done, sizeof(done));
+	request(IpmEa01Submit, sequence++, submit, sizeof(submit), done, sizeof(done));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(120);
 
 	/* 同じ通番で受信者だけを変えても、確定済みの共有を変更できない。 */
 	submit[sizeof(submit) - 3] = 1;
-	request(IpmEa01Submit, 4, submit, sizeof(submit), denied, sizeof(denied));
+	request(IpmEa01Submit, sequence++, submit, sizeof(submit), denied, sizeof(denied));
 	submit[sizeof(submit) - 3] = 4;
-	request(IpmEa01Status, 5, status, sizeof(status), done, sizeof(done));
-	request(IpmEa01ControlStop, 6, stop, sizeof(stop), stopped, sizeof(stopped));
-	request(IpmEa01Submit, 7, submit, sizeof(submit), done, sizeof(done));
+	request(IpmEa01Status, sequence++, status, sizeof(status), done, sizeof(done));
+	request(IpmEa01ControlStop, sequence++, stop, sizeof(stop), stopped, sizeof(stopped));
+	request(IpmEa01Submit, sequence++, submit, sizeof(submit), done, sizeof(done));
 
 	/* 応答を回収しても、停止した共有を新しい通番で開き直せない。 */
 	ack[4] = 7;
-	request(IpmEa01Ack, 8, ack, sizeof(ack), retired, sizeof(retired));
+	request(IpmEa01Ack, sequence++, ack, sizeof(ack), retired, sizeof(retired));
 	submit[4] = refused[7] = 8;
-	request(IpmEa01Submit, 9, submit, sizeof(submit), refused, sizeof(refused));
-	request(IpmEa01ControlStatus, 10, control, sizeof(control), stopped, sizeof(stopped));
+	request(IpmEa01Submit, sequence++, submit, sizeof(submit), refused, sizeof(refused));
+	request(IpmEa01ControlStatus, sequence++, control, sizeof(control), stopped, sizeof(stopped));
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(121);
+	report("EA share: six claim changes denied before one acceptance\n");
 	report("EA share: wrong generation denied; fresh request refused after ACK\n");
 	report("EA share: changed recipient refused; replay preserved stop and private pages\n");
 #elif defined(IPM_TEST_BATCH_RECOVERY) || defined(IPM_TEST_BATCH_CUTOFF)

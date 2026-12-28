@@ -178,8 +178,8 @@ static bool requires_timed_cpu(const ipm_memory_policy_t *policy,
 
 static bool read_share(const ipm_ea01_submit_t *submit, const ipm_memory_transfer_t *grant) {
 	static const char name[] = "::ea::core::memory_share";
-	if (!submit || submit->version != 1 || !submit->operation.data ||
-	    submit->operation.len != sizeof(name) - 1 ||
+	if (!submit || !submit->serial || submit->delegated || submit->version != 1 ||
+	    !submit->operation.data || submit->operation.len != sizeof(name) - 1 ||
 	    memcmp(submit->operation.data, name, sizeof(name) - 1) || !submit->arguments.data)
 		return false;
 

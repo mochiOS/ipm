@@ -310,6 +310,12 @@ static void prepares_authorized_share(void) {
 	ipm_share_candidate_t candidate = {0};
 
 	Assert(!ipm_memory_prepare_share(&test.policy, &share, NULL, &candidate));
+	share.serial = 0;
+	Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+	share.serial = request.serial;
+	share.delegated = true;
+	Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+	share.delegated = false;
 	for (size_t i = 0; i < share.arguments.len; i++) {
 		args[i] ^= 1;
 		Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
