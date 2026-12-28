@@ -1303,6 +1303,42 @@ static void test_document(void) {
 }
 #endif
 
+#ifdef IPM_TEST_UNMAP
+static void release_mapping(void) {
+	uint8_t ack[] = {0x82, 0x82, 11, 1, 7};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	const uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 0, 2, IpmEa01ReasonDenied, 0xf6};
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 9, 2, 1, 0, 0xf6};
+	const uint8_t prefix[] = {
+		0x8a, 0x82, 11, 1, 8, 0, 0x78, 24,
+		':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':',
+		'm', 'e', 'm', 'o', 'r', 'y', '_', 'u', 'n', 'm', 'a', 'p',
+		1, 0x82, 1, 1, 0x82, 10, 1, 0xf6, 0x82, 1, 1,
+		0x81, 0x82, 21};
+	uint8_t body[sizeof(prefix) + 9];
+	memcpy(body, prefix, sizeof(prefix));
+	const size_t generation = sizeof(prefix);
+	request(IpmEa01Ack, 20, ack, sizeof(ack), retired, sizeof(retired));
+
+	/* 旧応答を回収しても別世代の割り当てを解除できない。 */
+	size_t bytes = generation + ipm_write_cbor_uint(body + generation, system_generation(2));
+	request(IpmEa01Submit, 21, body, bytes, refused, sizeof(refused));
+	for (size_t i = 0; i < WordsPerPage; i++) {
+		if (window[FirstPage][i] != 0) finish(126);
+	}
+	ack[4] = 8;
+	request(IpmEa01Ack, 22, ack, sizeof(ack), retired, sizeof(retired));
+
+	body[4] = 9;
+	bytes = generation + ipm_write_cbor_uint(body + generation, system_generation(1));
+	request(IpmEa01Submit, 23, body, bytes, done, sizeof(done));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(127);
+	request(IpmEa01Submit, 24, body, bytes, done, sizeof(done));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(128);
+	report("EA unmap: wrong generation denied; private pages restored before forced stop\n");
+}
+#endif
+
 static void test_submit(void) {
 #ifdef IPM_TEST_DELEGATE
 	test_document();
@@ -1722,6 +1758,9 @@ static void test_submit(void) {
 	report("EA01 MAP: stale references rejected\n");
 	ChannelRequest(status, IpmEa01Status, 5, status, done);
 	report("EA01 SUBMIT: mapped page observed; replay and STATUS match\n");
+#ifdef IPM_TEST_UNMAP
+	release_mapping();
+#endif
 	submit[4] = 8;
 	request(IpmEa01Submit, 6, submit, sizeof(submit), denied, sizeof(denied));
 	request(IpmEa01ControlStatus, 7, control, sizeof(control), denied, sizeof(denied));

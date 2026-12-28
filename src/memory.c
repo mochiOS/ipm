@@ -272,6 +272,15 @@ static bool project_charge(ipm_certificates_t *candidate, const ipm_memory_objec
 	return false;
 }
 
+static ipm_ea01_reason_t policy_reason(ipm_policy_result_t result) {
+	switch (result) {
+	case IpmPolicyPass: return IpmEa01ReasonNone;
+	case IpmPolicyReject: return IpmEa01ReasonDenied;
+	case IpmPolicyLimit: return IpmEa01ReasonEvaluationLimit;
+	default: return IpmEa01ReasonEvaluationError;
+	}
+}
+
 static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 					 const ipm_ea01_submit_t *submit, const ipm_memory_mapping_t *mapping,
 					 ipm_memory_object_t *const *charges, bool resume) {
@@ -288,18 +297,13 @@ static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 	const ipm_policy_result_t result = resume
 		? ipm_boot_check_reissue(policy->rules, &policy->registry, &candidate, &context)
 		: ipm_boot_check_request(policy->rules, &policy->registry, &candidate, &context);
-	switch (result) {
-	case IpmPolicyPass: return IpmEa01ReasonNone;
-	case IpmPolicyReject: return IpmEa01ReasonDenied;
-	case IpmPolicyLimit: return IpmEa01ReasonEvaluationLimit;
-	default: return IpmEa01ReasonEvaluationError;
-	}
+	return policy_reason(result);
 }
 
 /* 旧計画の写しからアクセス条件を再構築する。再発行や残高の復元は行わない。 */
 bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mapping_t *previous,
 			    ipm_ea01_ref_t authority) {
-	if (!policy || policy->share || !previous || !policy->plan_size || policy->quarantined ||
+	if (!policy || policy->share || policy->release || !previous || !policy->plan_size || policy->quarantined ||
 	    !previous->count || previous->count > IpmMemoryMaxLineage) return false;
 
 	ipm_invalidate(&policy->registry);
@@ -430,6 +434,21 @@ static ipm_ea01_result_t accept_share(ipm_memory_policy_t *policy, const ipm_ea0
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
+/* 停止資格は割り当ての親系統に対する既存の制御記録からのみ得る。 */
+static bool binds_release(const ipm_mapping_release_t *release, const ipm_ea01_submit_t *submit,
+			  const ipm_memory_mapping_t *mapping) {
+	const ipm_ea01_control_record_t *control = release->control;
+	if (!control || !release->observe || release->phase != IpmMappingUnused || control->closed ||
+	    !valid_ref(release->mapping) || !valid_ref(release->scope) || submit->delegated ||
+	    !same_ref(release->scope, submit->scope) || !same_ref(control->stopper, mapping->principal) ||
+	    !same_ref(control->observer, mapping->principal)) return false;
+
+	for (size_t i = 0; i < mapping->count; ++i) {
+		if (same_ref(mapping->lineage[i].ref, control->target)) return true;
+	}
+	return false;
+}
+
 static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 					  const ipm_ea01_submit_t *submit,
 					  const ipm_memory_mapping_t *mapping,
@@ -441,6 +460,8 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 	}
 
 	ipm_memory_batch_t *batch = policy->batch;
+	if (policy->release && (batch || !binds_release(policy->release, submit, mapping)))
+		return refuse(IpmEa01ReasonDenied);
 	if (!batch && policy->plan_size) return refuse(IpmEa01ReasonConflict);
 	if (!policy->permit) return refuse(IpmEa01ReasonResourceLimit);
 	ipm_memory_permit_t next = *policy->permit;
@@ -474,6 +495,8 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 	const ipm_ea01_result_t result = ipm_accepted_result(policy->publish(policy->context, submit, mapping, plan));
 	if (batch && (result.phase != IpmEa01Completed || result.outcome != IpmEa01OutcomeSuccess))
 		batch->closed = true;
+	if (policy->release && result.phase == IpmEa01Completed && result.outcome == IpmEa01OutcomeSuccess)
+		policy->release->phase = IpmMappingLive;
 	return result;
 }
 
@@ -500,12 +523,57 @@ static bool shared_ancestors(const ipm_share_candidate_t *claim, ipm_memory_obje
 	return true;
 }
 
+static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit) {
+	ipm_mapping_release_t *release = policy->release;
+	const ipm_ea01_control_record_t *control = release->control;
+	if (!control || !release->observe || control->closed || policy->batch || policy->gate_closed ||
+	    !policy->plan_size || release->phase != IpmMappingLive || !submit->serial || submit->delegated ||
+	    !same_ref(release->scope, submit->scope) || !same_ref(control->target, submit->authority) ||
+	    !same_ref(control->stopper, submit->principal) || !same_ref(control->observer, submit->principal))
+		return refuse(IpmEa01ReasonDenied);
+
+	ipm_cbor_reader_t reader = {.buf = submit->arguments.data, .len = submit->arguments.len};
+	ipm_ea01_ref_t mapping;
+	uint64_t fields;
+	if (!reader.buf || ipm_cbor_read_array(&reader, &fields) != IpmCborOk || fields != 1 ||
+	    !read_ref(&reader, &mapping) || ipm_cbor_finish(&reader) != IpmCborOk)
+		return refuse(IpmEa01ReasonInvalid);
+	if (!same_ref(mapping, release->mapping) || !ipm_memory_certify(policy) ||
+	    !active(policy, submit->principal, IpmPrincipal))
+		return refuse(IpmEa01ReasonDenied);
+
+	/* 通常の解除要求だけを規則に通す。強制停止は独立した制御経路で受ける。 */
+	if (policy->rules) {
+		const ipm_observation_t view = {.request = submit, .resources = policy};
+		const ipm_policy_result_t result = ipm_boot_check_request(
+			policy->rules, &policy->registry, &policy->registry, &view);
+		if (result != IpmPolicyPass) return refuse(policy_reason(result));
+	}
+
+	release->phase = IpmMappingClosing;
+	if (!policy->close(policy->context, control->target) ||
+	    release->observe(policy, control->target) != IpmEa01ControlStopped) {
+		policy->quarantined = true;
+		ipm_invalidate(&policy->registry);
+		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+	}
+
+	release->phase = IpmMappingStopped;
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
 ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submit) {
 	static const char name[] = "::ea::core::memory_map";
+	static const char remove[] = "::ea::core::memory_unmap";
 	ipm_memory_policy_t *policy = context;
 	if (policy == NULL || policy->objects == NULL ||
 	    policy->close == NULL || submit == NULL || submit->operation.data == NULL)
 		return refuse(IpmEa01ReasonInvalid);
+
+	if (policy->release && submit->version == 1 && submit->operation.len == sizeof(remove) - 1 &&
+	    !memcmp(submit->operation.data, remove, sizeof(remove) - 1))
+		return unmap(policy, submit);
+
 	if (policy->share) {
 		const ipm_share_slot_t *slot = policy->share;
 		if (same_ref(submit->scope, slot->scope)) return accept_share(policy, submit);
@@ -568,6 +636,7 @@ static bool close_grant(ipm_memory_policy_t *policy, ipm_memory_object_t *object
 	/* 停止応答を待つ間も発行済みの行を残し、旧許可表の再出力を止める。 */
 	if (policy->batch) policy->batch->closed = true;
 	if (policy->share) policy->share->closed = true;
+	ipm_mapping_closing(policy);
 	cap->closing = true;
 	if (limit) limit->closing = true;
 	if (!policy->close(policy->context, object->ref)) return false;

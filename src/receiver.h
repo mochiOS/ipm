@@ -710,6 +710,12 @@ static ipm_memory_capability_t serve(
 	session->boot_epoch = boot_clock.boot_epoch;
 	if (!session->boot_epoch) finish(49);
 	config.reference_epoch = session->boot_epoch;
+#ifdef IPM_TEST_UNMAP
+	ipm_mapping_release_t release = {
+		.mapping = {21, session->boot_epoch}, .scope = config.scope,
+		.control = &control, .observe = observe_mapping};
+	policy.release = &release;
+#endif
 #ifdef IPM_RECOVERY
 	recovery_epoch = boot_clock.recovery_epoch;
 	if (!recovery_epoch) finish(49);
@@ -1132,6 +1138,9 @@ static ipm_memory_capability_t serve(
 	static const char retained[] = "EA share: stopped claim retained; parent spent once; no mapping plan\n";
 	call(Console, (uintptr_t)retained, sizeof(retained) - 1);
 #elif defined(IPM_TEST_SHARE_MAP)
+#ifdef IPM_TEST_UNMAP
+	if (release.phase != IpmMappingStopped) finish(125);
+#endif
 	if (!share.closed || share.serial != 1 || share.claim.count != 1 ||
 	    objects[5].value.capability.remaining || objects[5].value.capability.mask ||
 	    !policy.plan_size || !control.closed || control.phase != IpmEa01ControlStopped)

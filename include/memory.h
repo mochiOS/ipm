@@ -222,6 +222,8 @@ typedef struct ipm_memory_policy {
 	uint8_t lifecycle_count;
 	/* 共有専用の窓に限り、起動時に保護した記録枠を結び付ける。 */
 	struct ipm_share_slot *share;
+	/* 単一の割り当てを停止資格で解除する場合に限り登録する。 */
+	struct ipm_mapping_release *release;
 } ipm_memory_policy_t;
 
 /* 保護された提供元が、発行と直列化して新しい台帳を通知する。 */

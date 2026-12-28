@@ -64,6 +64,28 @@ typedef struct ipm_share_slot {
 	bool closed;
 } ipm_share_slot_t;
 
+typedef enum ipm_mapping_phase {
+	IpmMappingUnused,
+	IpmMappingLive,
+	IpmMappingClosing,
+	IpmMappingStopped,
+} ipm_mapping_phase_t;
+
+/* 受領確認で要求の応答を回収しても、割り当てと停止の対応を残す。 */
+typedef struct ipm_mapping_release {
+	ipm_ea01_ref_t mapping;
+	ipm_ea01_ref_t scope;
+	const ipm_ea01_control_record_t *control;
+	ipm_ea01_control_phase_t (*observe)(void *, ipm_ea01_ref_t);
+	ipm_mapping_phase_t phase;
+} ipm_mapping_release_t;
+
+/* 強制停止では通常解除を待たない。閉鎖要求だけでは停止済みにしない。 */
+static inline void ipm_mapping_closing(ipm_memory_policy_t *policy) {
+	if (policy->release && policy->release->phase == IpmMappingLive)
+		policy->release->phase = IpmMappingClosing;
+}
+
 bool ipm_memory_prepare_share(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
 			      const ipm_memory_transfer_t *grant, ipm_share_candidate_t *candidate);
 

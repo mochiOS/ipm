@@ -1191,6 +1191,98 @@ static void maps_only_current_share(void) {
 	Assert(test.issued == 1);
 }
 
+static ipm_ea01_control_phase_t stopped_mapping(void *context, ipm_ea01_ref_t target) {
+	const ipm_memory_policy_t *policy = context;
+	Assert(target.id == 5 && policy->release->phase == IpmMappingClosing);
+	Assert(policy->objects[4].value.capability.mask == UINT64_MAX);
+	return IpmEa01ControlStopped;
+}
+
+static ipm_ea01_control_phase_t pending_mapping(void *context, ipm_ea01_ref_t target) {
+	stopped_mapping(context, target);
+	return IpmEa01ControlDraining;
+}
+
+static ipm_ea01_submit_t setup_release(struct fixture *test, ipm_mapping_release_t *release) {
+	static const ipm_ea01_control_record_t control = {
+		.target = {5, 1}, .id = {9, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+	setup(test);
+	*release = (ipm_mapping_release_t){
+		.mapping = {21, 3}, .scope = {11, 1}, .control = &control, .observe = stopped_mapping};
+	test->policy.release = release;
+
+	ipm_ea01_submit_t map = request;
+	map.scope = release->scope;
+	Assert(ipm_memory_issue(&test->policy, &map).outcome == IpmEa01OutcomeSuccess);
+	Assert(release->phase == IpmMappingLive && test->issued == 1);
+
+	static const uint8_t name[] = "::ea::core::memory_unmap";
+	static const uint8_t args[] = {0x81, 0x82, 21, 3};
+	return (ipm_ea01_submit_t){
+		.scope = release->scope, .serial = 8, .principal = control.stopper,
+		.authority = control.target, .version = 1,
+		.operation = {name, sizeof(name) - 1}, .arguments = {args, sizeof(args)}};
+}
+
+static void unmap_requires_current_stop_credential(void) {
+	struct fixture test;
+	ipm_mapping_release_t release;
+	const ipm_ea01_submit_t valid = setup_release(&test, &release);
+	const uint8_t stale[] = {0x81, 0x82, 21, 2};
+	for (size_t i = 0; i < 6; i++) {
+		ipm_ea01_submit_t wrong = valid;
+		switch (i) {
+		case 0: wrong.principal.id = 4; break;
+		case 1: wrong.authority.id = 8; break;
+		case 2: wrong.scope.generation++; break;
+		case 3: wrong.arguments.data = stale; break;
+		case 4: wrong.arguments.len--; break;
+		case 5: wrong.delegated = true; break;
+		}
+		Assert(ipm_memory_issue(&test.policy, &wrong).phase == IpmEa01NotIssued);
+		Assert(!test.closes && release.phase == IpmMappingLive);
+	}
+
+	test.closes = 1;
+	Assert(ipm_memory_issue(&test.policy, &valid).outcome == IpmEa01OutcomeSuccess);
+	Assert(release.phase == IpmMappingStopped && test.closes == 2);
+	Assert(test.objects[4].value.capability.mask == UINT64_MAX);
+	Assert(!test.objects[4].value.capability.remaining);
+	Assert(ipm_memory_issue(&test.policy, &valid).phase == IpmEa01NotIssued);
+	Assert(test.closes == 2 && test.issued == 1);
+}
+
+static void unmap_needs_stop_evidence(void) {
+	for (unsigned i = 0; i < 2; ++i) {
+		struct fixture test;
+		ipm_mapping_release_t release;
+		const ipm_ea01_submit_t valid = setup_release(&test, &release);
+		test.closes = i;
+		release.observe = pending_mapping;
+		const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &valid);
+		Assert(result.phase == IpmEa01IssuedUnknown && result.outcome == IpmEa01OutcomeNone);
+		Assert(test.policy.quarantined && release.phase == IpmMappingClosing);
+		Assert(ipm_memory_issue(&test.policy, &valid).phase == IpmEa01NotIssued);
+		Assert(test.closes == i + 1 && test.issued == 1);
+	}
+}
+
+static void unmap_constraint_cannot_block_forced_stop(void) {
+	struct fixture test;
+	ipm_mapping_release_t release;
+	const ipm_ea01_submit_t valid = setup_release(&test, &release);
+	ipm_boot_rules_t rules = {0};
+	Assert(mapping_rule(&rules, &test, IpmMemoryMap));
+	Assert(ipm_memory_issue(&test.policy, &valid).phase == IpmEa01NotIssued);
+	Assert(release.phase == IpmMappingLive && !test.closes);
+	Assert(!ipm_memory_revoke(&test.policy, valid.authority));
+	Assert(test.closes == 1 && test.objects[4].value.capability.mask == 0);
+	Assert(release.phase == IpmMappingClosing);
+	Assert(ipm_memory_issue(&test.policy, &valid).phase == IpmEa01NotIssued);
+	Assert(ipm_memory_revoke(&test.policy, valid.authority));
+	Assert(test.closes == 2);
+}
+
 static void commits_share_once(void) {
 	struct fixture test;
 	ipm_share_slot_t slot;
@@ -1952,6 +2044,9 @@ int main(void) {
 	RunTest(prepares_authorized_share);
 	RunTest(commits_share_once);
 	RunTest(maps_only_current_share);
+	RunTest(unmap_requires_current_stop_credential);
+	RunTest(unmap_needs_stop_evidence);
+	RunTest(unmap_constraint_cannot_block_forced_stop);
 	RunTest(replay_preserves_share_after_stop);
 	RunTest(share_failure_preserves_budgets);
 	RunTest(shares_ancestor_budget_across_siblings);
