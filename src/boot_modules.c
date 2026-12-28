@@ -1143,6 +1143,7 @@ static ipm_policy_result_t check_constraints(const ipm_boot_rules_t *rules,
 		.before = before, .candidate = candidate, .remaining = InitialFuel,
 		.request = context ? context->request : NULL,
 		.mapping = context ? context->mapping : NULL,
+		.memory_rights = context ? context->memory_rights : 0,
 		.resources = context ? context->resources : NULL,
 		.logical_writes = context ? context->logical_writes : 0};
 	for (size_t i = 0; i < rules->resource_count; i++) {

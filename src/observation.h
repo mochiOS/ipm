@@ -21,6 +21,7 @@ struct ipm_observation {
 	const ipm_ea01_submit_t *request;
 	/* 今回の要求で祖先まで認可済みの割り当て。遷移の評価中だけ有効。 */
 	const struct ipm_memory_mapping *mapping;
+	uint64_t memory_rights;
 	/* 実資源台帳の参照は論理オブジェクトの依存集合と混ぜない。 */
 	const struct ipm_memory_policy *resources;
 	uint32_t resource_reads;

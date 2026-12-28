@@ -224,6 +224,7 @@ bool ipm_memory_confirm_quarantine(ipm_memory_policy_t *policy) {
 
 	ipm_invalidate(&policy->registry);
 	if (policy->batch) policy->batch->closed = true;
+	if (policy->share) policy->share->closed = true;
 	if (!policy->gate_closed && policy->close && valid_ref(policy->fallback))
 		policy->gate_closed = policy->close(policy->context, policy->fallback);
 	return policy->gate_closed;

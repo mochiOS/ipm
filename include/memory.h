@@ -220,6 +220,8 @@ typedef struct ipm_memory_policy {
 	/* 登録原本の順に、証票を破棄しても維持する寿命の下限。 */
 	uint8_t lifecycle[IpmInvariantCapacity];
 	uint8_t lifecycle_count;
+	/* 共有専用の窓に限り、起動時に保護した記録枠を結び付ける。 */
+	struct ipm_share_slot *share;
 } ipm_memory_policy_t;
 
 /* 保護された提供元が、発行と直列化して新しい台帳を通知する。 */

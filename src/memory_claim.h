@@ -53,6 +53,15 @@ typedef struct ipm_share_candidate {
 	size_t count;
 } ipm_share_candidate_t;
 
+/* 停止後も受理した要求と消費の履歴を残す。 */
+typedef struct ipm_share_slot {
+	ipm_ea01_ref_t scope;
+	ipm_memory_transfer_t grant;
+	ipm_share_candidate_t claim;
+	uint64_t serial;
+	bool closed;
+} ipm_share_slot_t;
+
 bool ipm_memory_prepare_share(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
 			      const ipm_memory_transfer_t *grant, ipm_share_candidate_t *candidate);
 

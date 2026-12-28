@@ -1029,19 +1029,25 @@ static bool check_budget_rule(ipm_boot_rules_t *rules, struct fixture *test, uin
 }
 
 /* 変更前の先頭の領域を取得し、指定した権限の照会結果をそのまま返す。 */
-static bool mapping_rule(ipm_boot_rules_t *rules, struct fixture *test, uint8_t rights) {
-	const uint8_t bytes[] = {
+static bool mapping_rule(ipm_boot_rules_t *rules, struct fixture *test, uint64_t rights) {
+	const uint8_t prefix[] = {
 		0x81, 2, 0x81, 16, 7, 0x8b,
 		0x82, 2, 0, 0x82, 2, 0, 0x83, 0x18, 0x34, 3, 0x80,
 		0x83, 1, 12, 0, 0x83, 0x18, 0x34, 11, 0x81, 15,
-		0x82, 3, 1, 0x81, 7, 0x82, 2, 1, 0x83, 1, 12, rights,
+		0x82, 3, 1, 0x81, 7, 0x82, 2, 1, 0x83, 1, 12,
+	};
+	const uint8_t suffix[] = {
 		0x83, 0x18, 0x34, 5, 0x81, 15, 0x81, 0x18, 0x33,
 	};
 	const ipm_boot_types_t types = {
 		.kind = {[15] = IpmMemoryRegion}, .reference = {[15] = 16},
 		.is_reference = {[16] = true},
 	};
-	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+	uint8_t bytes[sizeof(prefix) + 9 + sizeof(suffix)];
+	memcpy(bytes, prefix, sizeof(prefix));
+	size_t length = sizeof(prefix) + ipm_write_cbor_uint(bytes + sizeof(prefix), rights);
+	memcpy(bytes + length, suffix, sizeof(suffix));
+	ipm_cbor_reader_t reader = {bytes, length + sizeof(suffix), 0};
 	ipm_boot_function_t function;
 	if (!check_budget_rule(rules, test, IpmPolicyPass) || !ipm_boot_declare(&reader, &function) ||
 	    ipm_cbor_finish(&reader) != IpmCborOk ||
@@ -1050,6 +1056,134 @@ static bool mapping_rule(ipm_boot_rules_t *rules, struct fixture *test, uint8_t 
 	rules->constraints[0] = function.entry;
 	rules->resource_count = 1;
 	return true;
+}
+
+static ipm_ea01_submit_t setup_share(struct fixture *test, ipm_share_slot_t *slot,
+				     ipm_memory_object_t *original) {
+	setup(test);
+	ipm_memory_capability_t *child = &test->objects[5].value.capability;
+	ipm_memory_capability_t *parent = &test->objects[4].value.capability;
+	child->range = parent->range;
+	child->rights = parent->rights = IpmMemoryRead | IpmMemoryTransfer | IpmMemoryDelegate;
+	child->limited = true;
+	child->remaining = 1;
+	memcpy(original, test->objects, sizeof(test->objects));
+	test->policy.registered = original;
+	test->policy.registered_count = test->policy.count;
+
+	static const uint8_t name[] = "::ea::core::memory_share";
+	static const uint8_t args[] = {0x83, 0x82, 2, 1, 0x82, 4, 1, IpmMemoryRead};
+	ipm_ea01_submit_t share = request;
+	share.scope = (ipm_ea01_ref_t){17, 2};
+	share.operation = (ipm_cbor_span_t){name, sizeof(name) - 1};
+	share.arguments = (ipm_cbor_span_t){args, sizeof(args)};
+	*slot = (ipm_share_slot_t){
+		.scope = share.scope,
+		.grant = {.sender = {1, 1}, .recipient = {4, 1}, .region = {2, 1}, .version = 1,
+			  .extent = parent->range, .rights = IpmMemoryRead}};
+	test->policy.share = slot;
+	test->policy.publish = NULL;
+	return share;
+}
+
+static void replay_preserves_share_after_stop(void) {
+	struct fixture test;
+	ipm_share_slot_t slot;
+	ipm_memory_object_t original[7];
+	const ipm_ea01_submit_t share = setup_share(&test, &slot, original);
+	ipm_ea01_record_t record = {0};
+	uint8_t envelope[80], reply[IpmEa01ReplyCapacity];
+	ipm_ea01_control_record_t control = {
+		.target = {5, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+	ipm_ea01_scope_t scope;
+	const ipm_ea01_scope_config_t config = {
+		.scope = share.scope, .owner = {1, 1}, .recipient = {1, 1},
+		.records = &record, .count = 1, .envelopes = envelope,
+		.envelope_capacity = sizeof(envelope), .issue = ipm_memory_issue,
+		.context = &test.policy,
+		.controls = {&control, 1, ipm_memory_revoke, draining, &test.policy}};
+	Assert(ipm_ea01_bind(&scope, &config));
+
+	uint8_t submit[80] = {0x8a, 0x82, 17, 2, 7, 0};
+	const uint8_t refs[] = {1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1};
+	size_t length = 6 + ipm_write_cbor_uint(submit + 6, share.operation.len);
+	submit[6] |= 0x60;
+	Assert(length + share.operation.len + sizeof(refs) + share.arguments.len <= sizeof(submit));
+	memcpy(submit + length, share.operation.data, share.operation.len);
+	length += share.operation.len;
+	memcpy(submit + length, refs, sizeof(refs));
+	length += sizeof(refs);
+	memcpy(submit + length, share.arguments.data, share.arguments.len);
+	length += share.arguments.len;
+
+	send_request(&scope, IpmEa01Submit, 1, submit, length, reply);
+	Assert(record.result.phase == IpmEa01Completed && record.result.outcome == IpmEa01OutcomeSuccess);
+	Assert(slot.serial == 7 && !slot.closed && slot.claim.count == 2);
+	send_request(&scope, IpmEa01Submit, 2, submit, length, reply);
+	Assert(reply[32] == IpmEa01Completed && reply[33] == IpmEa01OutcomeSuccess);
+
+	const uint8_t stop[] = {0x81, 0x82, 5, 1};
+	send_request(&scope, IpmEa01ControlStop, 3, stop, sizeof(stop), reply);
+	Assert(slot.closed && !control.closed);
+	send_request(&scope, IpmEa01ControlStop, 4, stop, sizeof(stop), reply);
+	Assert(control.closed && test.closes == 2);
+	send_request(&scope, IpmEa01Submit, 5, submit, length, reply);
+	Assert(reply[32] == IpmEa01Completed && reply[33] == IpmEa01OutcomeSuccess);
+	Assert(slot.closed && slot.serial == 7 && slot.claim.count == 2 && !test.issued);
+	Assert(!test.objects[4].value.capability.remaining && !test.objects[5].value.capability.remaining);
+}
+
+static void commits_share_once(void) {
+	struct fixture test;
+	ipm_share_slot_t slot;
+	ipm_memory_object_t original[7];
+	ipm_ea01_submit_t share = setup_share(&test, &slot, original);
+	ipm_boot_rules_t rules = {0};
+	Assert(mapping_rule(&rules, &test, IpmMemoryRead | IpmMemoryTransfer | IpmMemoryDelegate));
+	share.scope.generation++;
+	Assert(ipm_memory_issue(&test.policy, &share).phase == IpmEa01NotIssued);
+	share.scope.generation--;
+	share.delegated = true;
+	Assert(ipm_memory_issue(&test.policy, &share).phase == IpmEa01NotIssued);
+	share.delegated = false;
+	Assert(!slot.serial && !slot.claim.count);
+
+	Assert(ipm_memory_issue(&test.policy, &share).outcome == IpmEa01OutcomeSuccess);
+	Assert(slot.serial == share.serial && slot.claim.count == 2 && !slot.closed);
+	Assert(slot.claim.transfer.recipient.id == 4 && slot.claim.transfer.extent.length == 8192);
+	Assert(!test.objects[4].value.capability.remaining && !test.objects[5].value.capability.remaining);
+	Assert(!test.issued && !test.policy.plan_size && test.policy.limit_count == 2);
+	share.serial++;
+	Assert(ipm_memory_issue(&test.policy, &share).reason == IpmEa01ReasonConflict);
+	Assert(!ipm_memory_revoke(&test.policy, test.objects[4].ref));
+	Assert(slot.closed && slot.serial == request.serial && slot.claim.count == 2);
+	Assert(ipm_memory_issue(&test.policy, &share).phase == IpmEa01NotIssued);
+}
+
+static void share_failure_preserves_budgets(void) {
+	for (unsigned i = 0; i < 5; ++i) {
+		struct fixture test;
+		ipm_share_slot_t slot;
+		ipm_memory_object_t original[7];
+		ipm_ea01_submit_t share = setup_share(&test, &slot, original);
+		ipm_boot_rules_t rules = {0};
+		ipm_share_candidate_t prepared;
+		Assert(ipm_memory_prepare_share(&test.policy, &share, &slot.grant, &prepared));
+
+		switch (i) {
+		case 0: Assert(mapping_rule(&rules, &test, IpmMemoryMap)); break;
+		case 1: Assert(check_budget_rule(&rules, &test, IpmPolicyReject)); break;
+		case 2: Assert(!ipm_memory_revoke(&test.policy, test.objects[4].ref)); break;
+		case 3: test.objects[3].state = IpmRetiring; break;
+		case 4: ram[4096] = 1; break;
+		}
+		Assert(ipm_memory_issue(&test.policy, &share).phase == IpmEa01NotIssued);
+		ram[4096] = 0;
+		Assert(!slot.serial && !slot.claim.count && !test.issued);
+		Assert(test.objects[4].value.capability.remaining == 1);
+		Assert(test.objects[5].value.capability.remaining == 1);
+		if (i == 4) Assert(slot.closed && test.policy.quarantined);
+	}
 }
 
 /* 読取り専用の実資源を列挙し、先頭の資源の長さが登録件数より大きいか検査する。 */
@@ -1758,6 +1892,9 @@ int main(void) {
 	RunTest(rejects_ambiguous_backing_registrations);
 	RunTest(checks_canonical_arguments);
 	RunTest(prepares_authorized_share);
+	RunTest(commits_share_once);
+	RunTest(replay_preserves_share_after_stop);
+	RunTest(share_failure_preserves_budgets);
 	RunTest(shares_ancestor_budget_across_siblings);
 	RunTest(accepted_plan_survives_adapter_refusal);
 	RunTest(invalid_refusal_cannot_restore_a_budget);

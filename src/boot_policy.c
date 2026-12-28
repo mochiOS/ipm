@@ -879,7 +879,7 @@ static bool mapping_authority(const ipm_observation_t *view, const ipm_fact_t *f
 	const ipm_memory_mapping_t *mapping = view->mapping;
 	return fact->kind == IpmMemoryRegion && fact->state == IpmActive &&
 	       same_ref(fact->ref, mapping->region) && same_ref(view->request->principal, mapping->principal) &&
-	       mapping->count && rights && (rights & (IpmMemoryMap | mapping->rights)) == rights;
+	       mapping->count && rights && (rights & view->memory_rights) == rights;
 }
 
 /* 権限の照会は発行枠を消費しない。候補側で作成した対象には権限を推定しない。 */

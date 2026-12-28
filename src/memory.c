@@ -173,9 +173,10 @@ static bool read_share(const ipm_ea01_submit_t *submit, const ipm_memory_transfe
 }
 
 /* 共有候補の作成だけを行う。受信者のアドレス空間への公開や残高の消費は行わない。 */
-bool ipm_memory_prepare_share(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
-			      const ipm_memory_transfer_t *grant, ipm_share_candidate_t *candidate) {
-	if (!policy || !candidate || !grant || !policy->registered || policy->gate_closed ||
+static bool inspect_share(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
+			  const ipm_memory_transfer_t *grant, ipm_memory_mapping_t *access,
+			  ipm_memory_object_t **charges) {
+	if (!policy || !grant || !policy->registered || policy->gate_closed ||
 	    grant->rights != IpmMemoryRead || grant->sender.id == grant->recipient.id ||
 	    !read_share(submit, grant) || !same_ref(submit->principal, grant->sender) ||
 	    !ipm_memory_certify(policy) || !active(policy, grant->recipient, IpmPrincipal))
@@ -187,16 +188,26 @@ bool ipm_memory_prepare_share(ipm_memory_policy_t *policy, const ipm_ea01_submit
 	    region->value.region.claim.length != grant->extent.length ||
 	    !covers(region->value.region.claim, grant->extent)) return false;
 
-	ipm_memory_mapping_t access = {
+	*access = (ipm_memory_mapping_t){
 		.principal = grant->sender, .region = grant->region,
 		.extent = grant->extent, .rights = grant->rights};
-	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
-	if (!authorize(policy, submit, &access, charges, IpmMemoryTransfer | IpmMemoryDelegate) ||
-	    requires_timed_cpu(policy, charges, access.count) ||
-	    !ipm_memory_check_window(policy, region)) return false;
+	return authorize(policy, submit, access, charges, IpmMemoryTransfer | IpmMemoryDelegate) &&
+	       !requires_timed_cpu(policy, charges, access->count) && ipm_memory_check_window(policy, region);
+}
 
-	*candidate = (ipm_share_candidate_t){.transfer = *grant, .count = access.count};
-	memcpy(candidate->lineage, access.lineage, access.count * sizeof(access.lineage[0]));
+static void record_share(ipm_share_candidate_t *candidate, const ipm_memory_transfer_t *grant,
+			 const ipm_memory_mapping_t *access) {
+	*candidate = (ipm_share_candidate_t){.transfer = *grant, .count = access->count};
+	memcpy(candidate->lineage, access->lineage, access->count * sizeof(access->lineage[0]));
+}
+
+bool ipm_memory_prepare_share(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
+			      const ipm_memory_transfer_t *grant, ipm_share_candidate_t *candidate) {
+	ipm_memory_mapping_t access;
+	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
+	if (!candidate || !inspect_share(policy, submit, grant, &access, charges)) return false;
+
+	record_share(candidate, grant, &access);
 	return true;
 }
 
@@ -249,7 +260,10 @@ static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 		if (!project_charge(&candidate, charges[i])) return IpmEa01ReasonEvaluationError;
 	}
 
-	const ipm_observation_t context = {.request = submit, .mapping = mapping, .resources = policy};
+	const uint64_t operation = policy->share ? IpmMemoryTransfer | IpmMemoryDelegate : IpmMemoryMap;
+	const ipm_observation_t context = {
+		.request = submit, .mapping = mapping, .resources = policy,
+		.memory_rights = operation | mapping->rights};
 	const ipm_policy_result_t result = resume
 		? ipm_boot_check_reissue(policy->rules, &policy->registry, &candidate, &context)
 		: ipm_boot_check_request(policy->rules, &policy->registry, &candidate, &context);
@@ -264,7 +278,7 @@ static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 /* 旧計画の写しからアクセス条件を再構築する。再発行や残高の復元は行わない。 */
 bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mapping_t *previous,
 			    ipm_ea01_ref_t authority) {
-	if (!policy || !previous || !policy->plan_size || policy->quarantined ||
+	if (!policy || policy->share || !previous || !policy->plan_size || policy->quarantined ||
 	    !previous->count || previous->count > IpmMemoryMaxLineage) return false;
 
 	ipm_invalidate(&policy->registry);
@@ -339,21 +353,66 @@ static bool can_append(const ipm_memory_batch_t *batch, const ipm_memory_mapping
 	return true;
 }
 
+static ipm_ea01_reason_t spend_budget(ipm_memory_policy_t *policy, size_t count,
+				       ipm_memory_object_t *const *charges) {
+	ipm_transition_t budget = {.invariant = valid_balance, .constraint = no_credit};
+	ipm_change_t changes[IpmTransitionCapacity];
+	ipm_memory_limit_t *limits[IpmTransitionCapacity];
+
+	/* 消費の前に、回数制限を持つ祖先の記録枠をすべて確保する。 */
+	for (size_t i = 0; i < count; i++) {
+		if (!charges[i]->value.capability.limited) continue;
+		const size_t at = budget.count;
+		if (at == IpmTransitionCapacity) return IpmEa01ReasonResourceLimit;
+
+		limits[at] = remember_limit(policy, charges[i]);
+		if (!limits[at]) return IpmEa01ReasonResourceLimit;
+
+		uint64_t *remaining = &charges[i]->value.capability.remaining;
+		budget.fields[at] = remaining;
+		changes[at] = (ipm_change_t){*remaining, *remaining - 1};
+		budget.count++;
+	}
+	if (!budget.count) return IpmEa01ReasonNone;
+	if (!ipm_transition_commit(&budget, changes, budget.count, spends_once))
+		return IpmEa01ReasonDenied;
+
+	for (size_t i = 0; i < budget.count; i++) limits[i]->remaining = changes[i].after;
+	ipm_invalidate(&policy->registry);
+	return IpmEa01ReasonNone;
+}
+
+/* 窓ごとに受理と停止を直列化する。候補を外から受け取らず、確定時に作り直す。 */
+static ipm_ea01_result_t accept_share(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit) {
+	ipm_share_slot_t *slot = policy->share;
+	if (!valid_ref(slot->scope) || !same_ref(submit->scope, slot->scope) ||
+	    !submit->serial || submit->delegated || slot->closed) return refuse(IpmEa01ReasonDenied);
+	if (slot->serial || slot->claim.count || policy->plan_size || policy->batch)
+		return refuse(IpmEa01ReasonConflict);
+
+	ipm_memory_mapping_t access = {0};
+	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
+	if (!inspect_share(policy, submit, &slot->grant, &access, charges))
+		return refuse(IpmEa01ReasonDenied);
+
+	if (policy->rules) {
+		const ipm_ea01_reason_t reason = check_candidate(policy, submit, &access, charges, false);
+		if (reason != IpmEa01ReasonNone) return refuse(reason);
+	}
+
+	const ipm_ea01_reason_t reason = spend_budget(policy, access.count, charges);
+	if (reason != IpmEa01ReasonNone) return refuse(reason);
+
+	/* ここから先は固定枠への記録だけで、外部への呼び出しはない。 */
+	record_share(&slot->claim, &slot->grant, &access);
+	slot->serial = submit->serial;
+	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
 static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 					  const ipm_ea01_submit_t *submit,
 					  const ipm_memory_mapping_t *mapping,
 					  ipm_memory_object_t *const *charges) {
-	ipm_transition_t budget = {.invariant = valid_balance, .constraint = no_credit};
-	ipm_change_t changes[IpmTransitionCapacity];
-
-	for (size_t i = 0; i < mapping->count; i++) {
-		if (!charges[i]->value.capability.limited) continue;
-		if (budget.count == IpmTransitionCapacity) return refuse(IpmEa01ReasonResourceLimit);
-
-		uint64_t *remaining = &charges[i]->value.capability.remaining;
-		budget.fields[budget.count] = remaining;
-		changes[budget.count++] = (ipm_change_t){*remaining, *remaining - 1};
-	}
 	if (policy->rules) {
 		const ipm_ea01_reason_t reason = check_candidate(policy, submit, mapping, charges,
 							       policy->permit && policy->permit->epoch > 1);
@@ -377,21 +436,9 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 	if (!length || !ipm_memory_publication_fits(mapping, &next, submit->arguments.len))
 		return refuse(IpmEa01ReasonResourceLimit);
 
-	/* 消費前に全祖先の記録枠を確保する。確定後は発行前に必ず残回数を固定する。 */
-	if (budget.count) {
-		ipm_memory_limit_t *limits[IpmTransitionCapacity];
-		size_t used = 0;
-		for (size_t i = 0; i < mapping->count; i++) {
-			if (!charges[i]->value.capability.limited) continue;
-			limits[used] = remember_limit(policy, charges[i]);
-			if (!limits[used]) return refuse(IpmEa01ReasonResourceLimit);
-			used++;
-		}
-		if (!ipm_transition_commit(&budget, changes, budget.count, spends_once))
-			return refuse(IpmEa01ReasonDenied);
-		for (size_t i = 0; i < used; i++) limits[i]->remaining = changes[i].after;
-		ipm_invalidate(&policy->registry);
-	}
+	const ipm_ea01_reason_t reason = spend_budget(policy, mapping->count, charges);
+	if (reason != IpmEa01ReasonNone) return refuse(reason);
+
 	if (destination == pending) memcpy(policy->plan, pending, length);
 	policy->plan_size = length;
 
@@ -412,9 +459,11 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submit) {
 	static const char name[] = "::ea::core::memory_map";
 	ipm_memory_policy_t *policy = context;
-	if (policy == NULL || policy->objects == NULL || policy->publish == NULL ||
+	if (policy == NULL || policy->objects == NULL ||
 	    policy->close == NULL || submit == NULL || submit->operation.data == NULL)
 		return refuse(IpmEa01ReasonInvalid);
+	if (policy->share) return accept_share(policy, submit);
+	if (!policy->publish) return refuse(IpmEa01ReasonInvalid);
 	if (submit->version != 1 || submit->operation.len != sizeof(name) - 1 ||
 	    memcmp(submit->operation.data, name, sizeof(name) - 1) != 0)
 		return refuse(IpmEa01ReasonUnsupported);
@@ -467,6 +516,7 @@ static bool close_grant(ipm_memory_policy_t *policy, ipm_memory_object_t *object
 	ipm_invalidate(&policy->registry);
 	/* 停止応答を待つ間も発行済みの行を残し、旧許可表の再出力を止める。 */
 	if (policy->batch) policy->batch->closed = true;
+	if (policy->share) policy->share->closed = true;
 	cap->closing = true;
 	if (limit) limit->closing = true;
 	if (!policy->close(policy->context, object->ref)) return false;
