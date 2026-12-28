@@ -1073,6 +1073,9 @@ static ipm_memory_capability_t serve(
 			const uint64_t start = timestamp();
 #endif
 			reply = ipm_ea01_receive(selected, source, frame, (size_t)size, mailbox, MailboxLimit);
+#ifdef IPM_PROCESS_CREATE
+			if (process.phase == ProcessRequested) retire_process(&process);
+#endif
 #ifdef IPM_TEST_QUERY_BUSY
 			const uint64_t end = timestamp();
 			if (open && query_control(&queries)->phase == IpmEa01ControlStopped) {

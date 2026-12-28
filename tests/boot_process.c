@@ -22,9 +22,22 @@ ea_policy_result_t ea_ipm_Rules_launch_constraint(const ea_context_t *ctx)
 		return Error;
 	if (count < 2u || count > 3u)
 		return Reject;
-	if (ea_ipm_Principal_count(ea_context_after(ctx), &count) != Ok)
+	uint64_t after = 0u;
+	if (ea_ipm_Principal_count(ea_context_after(ctx), &after) != Ok)
 		return Error;
-	if (count != 3u)
+	if (after == 3u)
+		return Pass;
+	if (count != 3u || after != 2u)
+		return Reject;
+
+	/* 登録順の最後に追加した子が終了を要求された場合だけ、二主体に戻せる。 */
+	ea_ipm_PrincipalRef_t child;
+	ea_ipm_Principal_t principal = {0u};
+	if (ea_ipm_Principal_ref_at(ea_context_before(ctx), 2u, &child) != Ok)
+		return Error;
+	if (ea_ipm_Principal_read(ea_context_before(ctx), child, &principal) != Ok)
+		return Error;
+	if (principal.state != 2u)
 		return Reject;
 	return Pass;
 }

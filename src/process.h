@@ -8,6 +8,12 @@
 
 enum { ProcessPort = 20, ApplicationDomain = 3, ProcessAuthority = 14, ApplicationPrincipal = 13 };
 
+enum { ProcessControl = 1u << 12, ProcessDestroy = 1u << 5 };
+enum process_phase {
+	ProcessReserved, ProcessCreated, ProcessRunning, ProcessSuspended,
+	ProcessRequested, ProcessDestroyed, ProcessUnknown
+};
+
 /* 生成権限と子の実行権限は別の寿命を持つ。System には保存状態を渡さない。 */
 struct process_root {
 	ipm_ea01_scope_t scope;
@@ -17,7 +23,9 @@ struct process_root {
 	uint64_t epoch, entry, stack;
 	ipm_ea01_ref_t holder, authority, code, template;
 	uint64_t rights;
-	bool spent, created, thread_spent;
+	enum process_phase phase;
+	ipm_ea01_ref_t control_authority, destroy_holder;
+	uint64_t control_rights, destroy_rights;
 	ipm_ea01_ref_t thread_authority, stack_region;
 	uint64_t thread_rights;
 	const ipm_boot_rules_t *rules;
@@ -29,12 +37,13 @@ static bool close_process_grant(void *context, ipm_ea01_ref_t target) {
 	if (!same_ref(target, root->authority)) return false;
 	root->rights = 0;
 	root->thread_rights = 0;
+	root->control_rights = 0;
 	return true;
 }
 
 static ipm_ea01_control_phase_t observe_process_grant(void *context, ipm_ea01_ref_t target) {
 	const struct process_root *root = context;
-	return !root->rights && same_ref(target, root->authority) ? IpmEa01ControlStopped : IpmEa01ControlBlocked;
+	return !root->rights && !root->thread_rights && !root->control_rights && same_ref(target, root->authority) ? IpmEa01ControlStopped : IpmEa01ControlBlocked;
 }
 
 static bool process_arguments(const struct process_root *root, ipm_cbor_span_t arguments) {
@@ -52,7 +61,7 @@ static ipm_ea01_result_t create_process(void *context, const ipm_ea01_submit_t *
 	static const char operation[] = "::ea::core::process_create";
 	struct process_root *root = context;
 	const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
-	if (root->spent || root->control.closed || submit->delegated || !submit->serial ||
+	if (root->phase != ProcessReserved || root->control.closed || submit->delegated || !submit->serial ||
 	    root->rights != (IpmMemoryCreate | IpmMemoryExecute) || !same_ref(submit->authority, root->authority) ||
 	    !same_ref(submit->principal, root->holder) || submit->version != 1 ||
 	    submit->operation.len != sizeof(operation) - 1 || !submit->operation.data ||
@@ -70,22 +79,26 @@ static ipm_ea01_result_t create_process(void *context, const ipm_ea01_submit_t *
 	    ipm_boot_check_request(root->rules, &root->state, &next, &view) != IpmPolicyPass)
 		return denied;
 
-	root->spent = true;
+	root->phase = ProcessUnknown;
+	root->rights = 0;
 	if (call3(CreateProcess, root->epoch, root->template.id, root->template.generation) != 0)
 		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
 	root->state = next;
-	root->created = true;
+	root->phase = ProcessCreated;
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
+
+#include "process_control.h"
 
 /* 初回のスレッドだけを許可する。保存レジスタの値は受け取らない。 */
 static ipm_ea01_result_t submit_process(void *context, const ipm_ea01_submit_t *submit) {
 	static const char operation[] = "::ea::core::thread_create";
 	struct process_root *root = context;
+	if (same_ref(submit->authority, root->control_authority)) return control_process(root, submit);
 	if (!same_ref(submit->authority, root->thread_authority)) return create_process(context, submit);
 
 	const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
-	if (!root->created || root->thread_spent || root->control.closed || submit->delegated ||
+	if (root->phase != ProcessCreated || root->control.closed || submit->delegated ||
 	    root->thread_rights != (IpmMemoryCreate | IpmMemoryExecute) ||
 	    !same_ref(submit->principal, root->holder) || submit->version != 1 ||
 	    !submit->operation.data || submit->operation.len != sizeof(operation) - 1 ||
@@ -103,9 +116,11 @@ static ipm_ea01_result_t submit_process(void *context, const ipm_ea01_submit_t *
 	const ipm_observation_t view = {.request = submit};
 	if (ipm_boot_check_request(root->rules, &root->state, &root->state, &view) != IpmPolicyPass)
 		return denied;
-	root->thread_spent = true;
+	root->phase = ProcessUnknown;
+	root->thread_rights = 0;
 	if (call3(StartThread, root->epoch, root->template.id, root->template.generation) != 0)
 		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+	root->phase = ProcessRunning;
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
@@ -113,11 +128,19 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 	static const uint8_t digest[32] = {
 #include "process_image.inc"
 	};
-	if (!epoch || !policy->rules || !policy->rules->resource_count ||
-	    call3(DescribeProcess, epoch, ApplicationDomain, 1) != 64 ||
+	if (!epoch || !policy->rules || !policy->rules->resource_count) return false;
+	const uint64_t size = call3(DescribeProcess, epoch, ApplicationDomain, 1);
+	if ((size != 64 && size != 72) ||
 	    ipm_read_le64(page) != epoch || ipm_read_le64(page + 8) != ApplicationDomain ||
 	    memcmp(page + 32, digest, sizeof(digest))) return false;
 
+	if (size == 72) {
+		if (ipm_read_le64(page + 64) != ProcessControl) return false;
+		root->control_authority = (ipm_ea01_ref_t){19, 1};
+		root->control_rights = ProcessControl;
+		root->destroy_holder = (ipm_ea01_ref_t){4, 1};
+		root->destroy_rights = ProcessDestroy;
+	}
 	root->epoch = epoch;
 	root->entry = ipm_read_le64(page + 16);
 	root->stack = ipm_read_le64(page + 24);
