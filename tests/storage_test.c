@@ -76,6 +76,28 @@ static void lost_writes_survive_repeated_exhaustion(void) {
 	Assert(test.calls == 1026 && test.storage.version == 1027);
 }
 
+static void registration_requires_private_records(void) {
+	struct fixture a, b;
+	prepare(&a, 11, 3);
+	prepare(&b, 13, 5);
+	b.storage.first_block = 22;
+	ipm_storage_extent_t entries[] = {{.storage = &a.storage}, {.storage = &b.storage}};
+
+	/* 媒体上では隣接していても、受付記録と要求本文は別々に保持する。 */
+	b.scope.config.records = a.records;
+	Assert(!ipm_storage_register(&a.registry, entries, 2));
+	b.scope.config.records = b.records;
+
+	b.scope.config.envelopes = a.envelopes + 1;
+	b.scope.config.envelope_capacity = sizeof(a.envelopes) - 1;
+	Assert(!ipm_storage_register(&a.registry, entries, 2));
+	Assert(!a.registry.count && !a.storage.registry && !b.storage.registry);
+
+	b.scope.config.envelopes = b.envelopes;
+	b.scope.config.envelope_capacity = sizeof(b.envelopes);
+	Assert(ipm_storage_register(&a.registry, entries, 2));
+}
+
 static void registration_is_atomic(void) {
 	struct fixture a, b;
 	prepare(&a, 11, 3);
@@ -870,6 +892,7 @@ int main(void) {
 #endif
 	RunTest(lost_writes_survive_repeated_exhaustion);
 	RunTest(registration_is_atomic);
+	RunTest(registration_requires_private_records);
 	RunTest(registration_distinguishes_media_and_identities);
 	RunTest(registration_must_survive_until_publication);
 	RunTest(aliases_use_canonical_blocks);

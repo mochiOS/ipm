@@ -7,6 +7,7 @@
 #include "data_volume.h"
 #include "directory_internal.h"
 #include "clock_page.h"
+#include "ea01_gate.h"
 #include "ea01_ref.h"
 #include "ea01_pending.h"
 #include "transition.h"
@@ -99,7 +100,9 @@ static bool available(const ipm_storage_t *file, const ipm_storage_extent_t *ent
 
 	for (size_t i = 0; i < count; ++i) {
 		const ipm_storage_t *other = entries[i].storage;
-		if (!disjoint(file, other) || !separate_tables(&file->reader, &other->reader)) return false;
+		if (!disjoint(file, other) || !separate_tables(&file->reader, &other->reader) ||
+		    !ipm_ea01_independent(file->scope, other->scope))
+			return false;
 	}
 	return true;
 }
