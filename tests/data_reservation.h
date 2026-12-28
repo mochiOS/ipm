@@ -132,8 +132,8 @@ static void startup_metadata(bool stale, bool interrupted, bool files) {
 	policy.page = metadata.page;
 	policy.call = measure_metadata;
 
-	const uint32_t invalid[] = {0, 4097, UINT32_MAX};
-	for (size_t i = 0; i < 3; ++i) {
+	const uint32_t invalid[] = {0, 4097, UINT32_MAX, 0x81000000u, 0x81000002u};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
 		ranges[2].size = invalid[i];
 		Assert(!ipm_data_open(&disk, &policy, &table, lease, 0));
 	}

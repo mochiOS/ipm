@@ -42,12 +42,17 @@ static bool active(ipm_data_volume_t *volume, uint64_t now) {
 }
 
 /* 重ならない昇順の表から、先頭バイトより後に終わる最初の範囲を選ぶ。 */
+/* 署名と測定には指定全体を使い、境界の判定には実際のバイト数を使う。 */
+static uint32_t metadata_size(const ipm_data_metadata_t *range) {
+	return range->size & 0x00ffffffu;
+}
+
 static size_t first_metadata(const ipm_data_policy_t *policy, uint64_t offset) {
 	size_t low = 0, high = policy->metadata_count;
 	while (low < high) {
 		const size_t mid = low + (high - low) / 2;
 		const ipm_data_metadata_t *range = &policy->metadata[mid];
-		if (range->offset + range->size <= offset) low = mid + 1;
+		if (range->offset + metadata_size(range) <= offset) low = mid + 1;
 		else high = mid;
 	}
 	return low;
@@ -75,12 +80,14 @@ static bool valid_metadata(const ipm_data_policy_t *policy) {
 	uint32_t end = 0;
 	for (size_t i = 0; i < policy->metadata_count; ++i) {
 		const ipm_data_metadata_t *range = &policy->metadata[i];
-		if (range->offset < end || range->offset >= bytes || !range->size ||
-		    range->size > IpmStorageLimit - range->offset % IpmStorageBlock ||
-		    range->size > bytes - range->offset || range->offset / IpmStorageBlock < policy->first ||
-		    (range->offset + range->size - 1) / IpmStorageBlock >= policy->first + policy->sectors)
+		const uint32_t size = metadata_size(range);
+		if (range->offset < end || range->offset >= bytes || !size ||
+		    ((range->size >> 24) && size != 1) ||
+		    size > IpmStorageLimit - range->offset % IpmStorageBlock ||
+		    size > bytes - range->offset || range->offset / IpmStorageBlock < policy->first ||
+		    (range->offset + size - 1) / IpmStorageBlock >= policy->first + policy->sectors)
 			return false;
-		end = range->offset + range->size;
+		end = range->offset + size;
 	}
 	return true;
 }
@@ -206,7 +213,7 @@ static bool preserves_metadata(ipm_data_volume_t *volume, ipm_data_request_t req
 	for (size_t i = first_metadata(policy, first); i < policy->metadata_count; ++i) {
 		const ipm_data_metadata_t *range = &policy->metadata[i];
 		if (range->offset >= end) break;
-		if (origin != SystemFrame || range->offset < first || range->offset + range->size > end) return false;
+		if (origin != SystemFrame || range->offset < first || range->offset + metadata_size(range) > end) return false;
 
 		const uint64_t span = (uint64_t)range->size << 32 | (range->offset - first);
 		const uint64_t result = policy->call(DataMeasureWrite, span, policy->boot_epoch, volume->exchange);
@@ -404,7 +411,7 @@ static bool dispatch(ipm_data_volume_t *volume, const uint8_t *frame, size_t siz
 /* 読み出したセクターのうち、登録したバイト範囲の照合値だけが制御ページに戻る。 */
 static bool check_metadata(ipm_data_volume_t *volume, const ipm_data_metadata_t *range, bool *mismatch) {
 	const ipm_data_policy_t *policy = &volume->policy;
-	const uint32_t length = range->offset % IpmStorageBlock + range->size;
+	const uint32_t length = range->offset % IpmStorageBlock + metadata_size(range);
 	const ipm_data_request_t read = {
 		.serial = volume->issued + 1, .lba = range->offset / IpmStorageBlock,
 		.sectors = (length + IpmStorageBlock - 1) / IpmStorageBlock, .operation = IpmDataRead};
