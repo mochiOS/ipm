@@ -52,9 +52,9 @@ static uint64_t delayed_receive(size_t size) {
 }
 #endif
 
-static void ipc_summary(uint64_t received, uint64_t sequence, uint8_t serial, bool denied, bool withdrawn, bool created) {
+static void ipc_summary(uint64_t received, uint64_t sequence, uint8_t serial, uint8_t local, bool denied, bool withdrawn, bool created) {
 	const uint8_t scope = 10 + IPM_MBOOT_DOMAIN;
-	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, scope, 1, serial,
+	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, scope, local, serial,
 		denied ? IpmEa01NotIssued : IpmEa01Completed,
 		denied || withdrawn ? IpmEa01OutcomeFailure : IpmEa01OutcomeSuccess,
 		denied || withdrawn ? IpmEa01ReasonDenied : IpmEa01ReasonNone, 0xf6};
@@ -116,7 +116,7 @@ static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size
 	}
 
 #endif
-	ipc_summary(received, sequence, serial, denied, withdrawn, false);
+	ipc_summary(received, sequence, serial, 1, denied, withdrawn, false);
 }
 
 #if IPM_MBOOT_DOMAIN == 3
@@ -135,13 +135,12 @@ static void leave_unread_reply(void) {
 enum ipc_stale_ref { CurrentConnection, RepeatConnection, OldScope, OldAuthority, OldSource, OldTarget };
 
 /* 通信路は今回の起動のものを使い、要求中の参照だけを一つずつ前回に戻す。 */
-static void ipc_connect(enum ipc_stale_ref stale, uint64_t prior) {
+static void ipc_connect_for(enum ipc_stale_ref stale, uint64_t prior, uint8_t local,
+			    uint8_t serial, uint64_t sequence) {
 	static const char name[] = "::ea::core::ipc_connect";
 	const size_t length = sizeof(name) - 1;
 	_Static_assert(sizeof(name) - 1 < 24, "short CBOR text");
-	const uint64_t epoch = system_generation(1);
-	const uint8_t serial = stale < OldSource ? 1 : stale + 1;
-	const uint64_t sequence = stale == CurrentConnection ? 1 : 10 + stale;
+	const uint64_t epoch = system_generation(local);
 	uint8_t *frame = mailbox + MailboxPrefix;
 	uint8_t *body = frame + IpmFrameHeaderSize;
 	size_t pos = 0;
@@ -154,11 +153,11 @@ static void ipc_connect(enum ipc_stale_ref stale, uint64_t prior) {
 	memcpy(body + pos, name, length);
 	pos += length;
 
-	const uint8_t principal[] = {1, 0x82, 3, 1};
+	const uint8_t principal[] = {1, 0x82, 3, local};
 	memcpy(body + pos, principal, sizeof(principal));
 	pos += sizeof(principal);
 	pos += ipc_generation(body + pos, IpcAuthority, stale == OldAuthority ? prior : epoch);
-	const uint8_t recipient[] = {0xf6, 0x82, 3, 1, 0x82};
+	const uint8_t recipient[] = {0xf6, 0x82, 3, local, 0x82};
 	memcpy(body + pos, recipient, sizeof(recipient));
 	pos += sizeof(recipient);
 	pos += ipc_generation(body + pos, 3, stale == OldSource ? prior : epoch);
@@ -167,13 +166,19 @@ static void ipc_connect(enum ipc_stale_ref stale, uint64_t prior) {
 	memcpy(mailbox, client_session, MailboxPrefix);
 	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)pos, sequence);
 	const uint64_t received = ipc_exchange(MailboxPrefix + IpmFrameHeaderSize + pos);
-	if (stale == OldScope || stale == OldAuthority) {
+	if (stale == OldScope || (local == 1 && stale == OldAuthority)) {
 		const uint8_t absent[] = {0x83, 1, 0, 0xf6};
 		if (memcmp(checked_reply(received, sequence, sizeof(absent)), absent, sizeof(absent))) finish(153);
 		return;
 	}
 
-	ipc_summary(received, sequence, serial, stale >= OldSource, false, stale == CurrentConnection);
+	ipc_summary(received, sequence, serial, local, stale >= OldAuthority, false,
+		    local == 1 && stale == CurrentConnection);
+}
+
+static void ipc_connect(enum ipc_stale_ref stale, uint64_t prior) {
+	ipc_connect_for(stale, prior, 1, stale < OldSource ? 1 : stale + 1,
+			stale == CurrentConnection ? 1 : 10 + stale);
 }
 
 static void ipc_buffer(uint64_t epoch, const char *bytes, uint8_t previous, uint8_t version) {
@@ -183,6 +188,31 @@ static void ipc_buffer(uint64_t epoch, const char *bytes, uint8_t previous, uint
 	memcpy(mailbox + MailboxPrefix + 9, bytes, 5);
 	if (ipc_exchange(MailboxPrefix + 14) != 1 || mailbox[MailboxPrefix] != version) finish(136);
 }
+
+#ifdef IPM_TEST_IPC_GENERATION
+static void successor_buffer(uint64_t grant, uint8_t expected) {
+	const uint64_t refs[] = {system_generation(2), grant};
+	memcpy(mailbox, client_session, MailboxPrefix);
+	uint8_t *body = mailbox + MailboxPrefix;
+	memcpy(body, refs, sizeof(refs));
+	body[sizeof(refs)] = 0;
+	memcpy(body + sizeof(refs) + 1, "_new_", 5);
+	if (ipc_exchange(MailboxPrefix + sizeof(refs) + 6) != 1 || mailbox[MailboxPrefix] != expected)
+		finish(156);
+}
+
+static void connect_again(uint64_t epoch) {
+	ipc_connect_for(OldScope, epoch, 2, 1, 6);
+	ipc_connect_for(OldAuthority, epoch, 2, 1, 7);
+	ipc_connect_for(OldTarget, epoch, 2, 2, 8);
+	ipc_connect_for(CurrentConnection, epoch, 2, 3, 9);
+
+	ipc_buffer(epoch, "_old_", 0, 0);
+	successor_buffer(epoch, 0);
+	successor_buffer(system_generation(2), 1);
+	report("EA IPC: application reconnected with fresh grants and buffer\n");
+}
+#endif
 #endif
 
 #ifdef IPM_TEST_IPC_GENERATION
@@ -223,6 +253,7 @@ static void test_ipc(void) {
 	ipc_submit(3, 4, send, sizeof(send) - 1, 4, false, false);
 #ifdef IPM_TEST_IPC_GENERATION
 	ipc_submit(4, 5, disconnect, sizeof(disconnect) - 1, 1, false, true);
+	connect_again(epoch);
 #else
 	ipc_submit(4, 5, disconnect, sizeof(disconnect) - 1, 1, false, false);
 #endif
@@ -240,8 +271,8 @@ static void test_ipc(void) {
 #endif
 #ifdef IPM_TEST_IPC_GENERATION
 	/* アプリは再送、System は最後の通番を残してから全件を確認する。 */
-	acknowledge_channel(IPM_MBOOT_DOMAIN == 3 ? UINT64_MAX : UINT64_MAX - 1, 6);
-	acknowledge_channel(UINT64_MAX, 7);
+	acknowledge_channel(IPM_MBOOT_DOMAIN == 3 ? UINT64_MAX : UINT64_MAX - 1, 10);
+	acknowledge_channel(UINT64_MAX, 11);
 	report("EA IPC: final serial acknowledged\n");
 #endif
 }
