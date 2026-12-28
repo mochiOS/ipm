@@ -27,7 +27,7 @@ static void discard_pending(ipm_ipc_t *ipc) {
 /* 両端から同時に停止されても、旧メッセージを再公開しない。 */
 static bool close_channel(void *context, ipm_ea01_ref_t channel) {
 	ipm_ipc_t *ipc = context;
-	if (!same_ref(channel, ipc->policy.channel)) return false;
+	if (!same_ref(channel, ipc->channel)) return false;
 	if (__atomic_exchange_n(&ipc->closed, true, __ATOMIC_ACQ_REL)) return true;
 	discard_pending(ipc);
 	collect(ipc, true);
@@ -36,16 +36,47 @@ static bool close_channel(void *context, ipm_ea01_ref_t channel) {
 
 static ipm_ea01_control_phase_t stopped(void *context, ipm_ea01_ref_t channel) {
 	const ipm_ipc_t *ipc = context;
-	if (!same_ref(ipc->policy.channel, channel) || !__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE))
+	if (!same_ref(ipc->channel, channel) || !__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE))
 		return IpmEa01ControlBlocked;
 	return ipc->awaiting ? IpmEa01ControlDraining : IpmEa01ControlStopped;
 }
 
 /* 受付と直列化された主体終了処理から呼ぶ。受領票が不明なら記録を残す。 */
 bool ipm_ipc_stop(ipm_ipc_t *ipc) {
-	if (!ipc || !ipc->bound || !close_channel(ipc, ipc->policy.channel)) return false;
+	if (!ipc || !ipc->bound || !close_channel(ipc, ipc->channel)) return false;
 	if (ipc->awaiting && !ipm_ipc_poll(ipc)) return false;
-	return !ipc->pending.serial && stopped(ipc, ipc->policy.channel) == IpmEa01ControlStopped;
+	return !ipc->pending.serial && stopped(ipc, ipc->channel) == IpmEa01ControlStopped;
+}
+
+static ipm_ipc_endpoint_t endpoint(const ipm_ea01_scope_config_t *side) {
+	return (ipm_ipc_endpoint_t){side->scope, side->owner, side->recipient, side->reference_epoch,
+				    side->records, side->envelopes};
+}
+
+static bool registered(const ipm_ipc_endpoint_t *saved, const ipm_ea01_scope_config_t *side) {
+	return same_ref(saved->scope, side->scope) && same_ref(saved->owner, side->owner) &&
+	       same_ref(saved->recipient, side->recipient) && saved->epoch == side->reference_epoch &&
+	       saved->records == side->records && saved->envelopes == side->envelopes;
+}
+
+/* 両方の受付を保持中に限る。登録を戻しても旧通信路は再開しない。 */
+static bool current(ipm_ipc_t *ipc) {
+	if (__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE)) return false;
+	if (registered(&ipc->sender, &ipc->source.config) && registered(&ipc->receiver, &ipc->target.config) &&
+	    same_ref(ipc->channel, ipc->policy.channel) && same_ref(ipc->buffer, ipc->policy.buffer)) return true;
+	close_channel(ipc, ipc->channel);
+	return false;
+}
+
+/* 再送、結果照会、ACK も登録時の端点に限定する。 */
+size_t ipm_ipc_receive(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_source_t source,
+		       const uint8_t *frame, size_t size, uint8_t *reply, size_t capacity) {
+	if (!ipc || !ipc->bound || (side != &ipc->source && side != &ipc->target)) return 0;
+	if (!registered(side == &ipc->source ? &ipc->sender : &ipc->receiver, &side->config)) {
+		ipm_ipc_poll(ipc);
+		return 0;
+	}
+	return ipm_ea01_receive(side, source, frame, size, reply, capacity);
 }
 
 static bool matches(ipm_cbor_reader_t *reader, ipm_ea01_ref_t object, uint64_t epoch) {
@@ -71,7 +102,7 @@ static bool commit(ipm_ipc_t *ipc) {
 		if (limit->closed) close_channel(ipc, ipc->policy.channel);
 		return false;
 	}
-	return ipm_ea01_begin_handoff(&ipc->source) && ipm_ea01_begin_handoff(&ipc->target);
+	return current(ipc) && ipm_ea01_begin_handoff(&ipc->source) && ipm_ea01_begin_handoff(&ipc->target);
 }
 
 static const char connect_name[] = "::ea::core::ipc_connect";
@@ -131,7 +162,7 @@ bool ipm_ipc_replace(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t 
 	if (!ipc || !ipc->bound || !ipm_ea01_begin_observation(&ipc->source)) return false;
 	bool changed = false;
 	if (ipm_ea01_begin_observation(&ipc->target)) {
-		changed = replace_locked(ipc, source, update);
+		changed = current(ipc) && replace_locked(ipc, source, update);
 		ipm_ea01_finish_receive(&ipc->target);
 	}
 	ipm_ea01_finish_receive(&ipc->source);
@@ -150,7 +181,7 @@ static bool enqueue(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, ipm_cbor_r
 	    ipm_cbor_read_uint(reader, &unit.length) != IpmCborOk || ipm_cbor_finish(reader) != IpmCborOk ||
 	    !unit.length || unit.length > policy->max_length || unit.offset > policy->capacity ||
 	    unit.length > policy->capacity - unit.offset || ipc->sent >= policy->messages ||
-	    unit.length > policy->bytes - ipc->bytes) return false;
+	    ipc->bytes > policy->bytes || unit.length > policy->bytes - ipc->bytes) return false;
 
 	/* 受信先にはまだ見せない。送出枠は受信取消や応答喪失でも返却しない。 */
 	const ipm_cbor_span_t input = {policy->storage, policy->capacity};
@@ -206,7 +237,7 @@ static bool settle(ipm_ipc_t *ipc) {
 	} else {
 		collect(ipc, ipc->closed || ipc->cancelling || !authorized(ipc, &ipc->transfer));
 	}
-	if (ipc->receipt == IpmIpcUnknown) return false;
+	if (ipc->receipt == IpmIpcUnknown || !registered(&ipc->receiver, &ipc->target.config)) return false;
 
 	if (ipc->receipt == IpmIpcDelivered) {
 		ipc->received++;
@@ -227,7 +258,9 @@ bool ipm_ipc_poll(ipm_ipc_t *ipc) {
 	if (!ipc || !ipc->bound || !ipm_ea01_begin_observation(&ipc->source)) return false;
 	bool confirmed = false;
 	if (ipm_ea01_begin_observation(&ipc->target)) {
-		confirmed = settle(ipc);
+		current(ipc);
+		if (registered(&ipc->receiver, &ipc->target.config)) confirmed = settle(ipc);
+		else collect(ipc, true);
 		ipm_ea01_finish_receive(&ipc->target);
 	}
 	ipm_ea01_finish_receive(&ipc->source);
@@ -278,7 +311,7 @@ static bool operate(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, bool sende
 	const ipm_cbor_span_t name = request->operation;
 	const ipm_ea01_ref_t channel = ipc->policy.channel;
 	uint64_t count;
-	if (__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE) ||
+	if (!current(ipc) ||
 	    ipm_cbor_read_array(&reader, &count) != IpmCborOk) return false;
 
 	if (sender && count == 2 && named(name, connect_name, sizeof(connect_name) - 1))
@@ -326,7 +359,7 @@ static ipm_ea01_ref_t created_channel(void *context, const ipm_ea01_submit_t *re
 	if (!ipm_ea01_begin_observation(&ipc->target)) return hidden;
 
 	const ipm_ea01_ref_t channel = ipc->policy.channel;
-	const bool disclose = ipc->connected && !__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE) &&
+	const bool disclose = ipc->connected && current(ipc) &&
 		allows(ipc, request->authority, IpmIpcLink, ipc->source.config.recipient) &&
 		allows(ipc, request->authority, IpmIpcLink, ipc->target.config.recipient) &&
 		allows(ipc, request->authority, IpmIpcSend, channel) && commit(ipc);
@@ -370,6 +403,10 @@ bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 	const ipm_region_t state = {ipc, sizeof(*ipc)};
 	if (!separate_storage(state, source) || !separate_storage(state, target)) return false;
 	ipc->policy = *policy;
+	ipc->sender = endpoint(source);
+	ipc->receiver = endpoint(target);
+	ipc->channel = policy->channel;
+	ipc->buffer = policy->buffer;
 	ipc->bound = bind_side(ipc, &ipc->source, *source) && bind_side(ipc, &ipc->target, *target) &&
 		     ipm_ea01_independent(&ipc->source, &ipc->target) &&
 		     separate_buffer(ipc, (ipm_cbor_span_t){policy->storage, policy->capacity});

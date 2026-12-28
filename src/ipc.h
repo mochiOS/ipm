@@ -66,7 +66,17 @@ typedef struct ipm_ipc_policy {
 	void *context;
 } ipm_ipc_policy_t;
 
+/* 通信路の登録時に固定する端点と、同じ世代に属する受付台帳。 */
+typedef struct ipm_ipc_endpoint {
+	ipm_ea01_ref_t scope, owner, recipient;
+	uint64_t epoch;
+	ipm_ea01_record_t *records;
+	uint8_t *envelopes;
+} ipm_ipc_endpoint_t;
+
 typedef struct ipm_ipc {
+	ipm_ipc_endpoint_t sender, receiver;
+	ipm_ea01_ref_t channel, buffer;
 	ipm_ipc_policy_t policy;
 	ipm_ea01_scope_t source, target;
 	uint64_t version;
@@ -85,6 +95,8 @@ typedef struct ipm_ipc {
 /* source は保護された受信経路から取得する。更新対象は登録済みの一領域に限る。 */
 bool ipm_ipc_replace(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t update);
 bool ipm_ipc_stop(ipm_ipc_t *ipc);
+size_t ipm_ipc_receive(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_source_t source,
+		       const uint8_t *frame, size_t size, uint8_t *reply, size_t capacity);
 bool ipm_ipc_poll(ipm_ipc_t *ipc);
 bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 		  const ipm_ea01_scope_config_t *source, const ipm_ea01_scope_config_t *target);

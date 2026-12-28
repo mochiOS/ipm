@@ -113,7 +113,7 @@ static void serve_process_ipc(const struct process_root *root, unsigned port, ip
 	if (!child && ipc->awaiting) ipm_ipc_poll(ipc);
 	uint8_t reply[IpmEa01ReferenceReplyCapacity];
 	const bool queued = child && ipc->pending.serial;
-	const size_t len = ipm_ea01_receive(scope, source, frame, size, reply, sizeof(reply));
+	const size_t len = ipm_ipc_receive(ipc, scope, source, frame, size, reply, sizeof(reply));
 	if (queued && ipc->closed) report_cancelled(ipc);
 	if (!len || (!child && ipc->awaiting)) return;
 	memcpy(mailbox, reply, len);

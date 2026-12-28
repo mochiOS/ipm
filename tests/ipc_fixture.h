@@ -128,7 +128,7 @@ static void ipc_request(unsigned port) {
 	}
 #endif
 	uint8_t reply[IpmEa01ReferenceReplyCapacity];
-	const size_t length = ipm_ea01_receive(scope, source, mailbox + MailboxPrefix, size, reply, sizeof(reply));
+	const size_t length = ipm_ipc_receive(&channel, scope, source, mailbox + MailboxPrefix, size, reply, sizeof(reply));
 	if (!length) finish(129);
 #ifdef IPM_TEST_IPC_ASYNC
 	/* 本文が返信枠を使う。再照会で確定済みの結果だけを返す。 */
@@ -192,6 +192,19 @@ static void exercise_ipc(uint64_t epoch) {
 #ifdef IPM_TEST_IPC_STOP
 	ipc_request(AppPort);
 	if (!channel.awaiting || !transport.ticket || channel.pending.serial != 3) finish(139);
+#ifdef IPM_TEST_IPC_GENERATION
+	/* 未読の転送と次の一件を残したまま、受信先だけを次世代に替える。 */
+	channel.target.config.recipient.generation++;
+	if (ipm_ipc_poll(&channel) || !channel.closed || channel.pending.serial || transport.ticket ||
+	    channel.receipt != IpmIpcWithdrawn || !channel.awaiting) finish(150);
+	for (size_t i = 0; i < sizeof(channel.snapshot); ++i)
+		if (channel.snapshot[i]) finish(151);
+
+	/* 元の台帳で取消を確定する。アプリの後続の切断要求は拒否される。 */
+	channel.target.config.recipient.generation--;
+	static const char retired[] = "IPM: recipient generation retired both unread messages\n";
+	call(Console, (uintptr_t)retired, sizeof(retired) - 1);
+#endif
 	ipc_request(AppPort);
 	if (!channel.closed || transport.ticket || channel.receipt != IpmIpcWithdrawn ||
 	    !ipm_ipc_poll(&channel) || channel.awaiting || ipm_ipc_poll(&channel)) finish(140);

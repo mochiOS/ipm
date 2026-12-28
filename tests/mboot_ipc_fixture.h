@@ -210,7 +210,11 @@ static void test_ipc(void) {
 	report("EA IPC: stale buffer version rejected\n");
 	ipc_submit(2, 3, send, sizeof(send) - 1, 4, false, false);
 	ipc_submit(3, 4, send, sizeof(send) - 1, 4, false, false);
+#ifdef IPM_TEST_IPC_GENERATION
+	ipc_submit(4, 5, disconnect, sizeof(disconnect) - 1, 1, false, true);
+#else
 	ipc_submit(4, 5, disconnect, sizeof(disconnect) - 1, 1, false, false);
+#endif
 	report("EA IPC: buffer replaced, send repeated, channel disconnected\n");
 #else
 	static const char receive[] = "::ea::core::ipc_receive";

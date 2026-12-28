@@ -36,7 +36,7 @@ static size_t dispatch(struct fixture *test, bool receiver, uint16_t kind, const
 	uint8_t frame[IpmFrameHeaderSize + 96];
 	ipm_write_frame_header(frame, '0', kind, (uint32_t)size, ++test->sequence);
 	memcpy(frame + IpmFrameHeaderSize, body, size);
-	return ipm_ea01_receive(side, source, frame, IpmFrameHeaderSize + size, reply, IpmEa01ReferenceReplyCapacity);
+	return ipm_ipc_receive(&test->ipc, side, source, frame, IpmFrameHeaderSize + size, reply, IpmEa01ReferenceReplyCapacity);
 }
 
 static void stop(struct fixture *test, bool receiver) {
@@ -178,6 +178,29 @@ static bool enqueue(struct fixture *test, uint8_t serial) {
 
 static bool receive(struct fixture *test, uint8_t serial) {
 	return submit(test, true, serial, "::ea::core::ipc_receive", channel, sizeof(channel));
+}
+
+static void retired_endpoint(void) {
+	for (unsigned i = 0; i < 10; ++i) {
+		struct fixture test;
+		setup(&test, 2, 6);
+		Assert(connect_channel(&test) && enqueue(&test, 2));
+
+		ipm_ipc_t *ipc = &test.ipc;
+		ipm_ea01_scope_config_t *side = i < 4 ? &ipc->source.config : &ipc->target.config;
+		uint64_t *fields[] = {&side->owner.generation, &side->recipient.generation,
+				      &side->scope.generation, &side->reference_epoch,
+				      &ipc->policy.channel.generation, &ipc->policy.buffer.generation};
+		uint64_t *field = fields[i < 4 ? i : i - 4];
+		++*field;
+		if (i < 4) Assert(!enqueue(&test, 2));
+		else Assert(!receive(&test, 1));
+		Assert(ipc->closed && !ipc->pending.serial && !test.copies);
+
+		--*field;
+		Assert(!receive(&test, 2) && !ipm_ipc_replace(ipc, publisher, update("_xyz_", 1)));
+		Assert(ipc->sent == 1 && ipc->bytes == 3 && !ipc->received);
+	}
 }
 
 static void fixed_bytes_and_duplicates(void) {
@@ -475,6 +498,7 @@ int main(void) {
 	RunTest(generations_and_ranges);
 	RunTest(stop_with_full_ledgers);
 	RunTest(expiry_before_receive);
+	RunTest(retired_endpoint);
 	RunTest(fixed_bytes_and_duplicates);
 	RunTest(separate_budgets_and_access);
 	RunTest(cancellation_before_disclosure);
