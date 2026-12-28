@@ -61,6 +61,9 @@ static ipm_ea01_result_t control_process(struct process_root *root, const ipm_ea
 	if (!certify_process_stop(root, ending, &next) ||
 	    ipm_boot_check_request(root->rules, &root->state, &next, &view) != IpmPolicyPass) return denied;
 
+#ifdef IPM_APPLICATION_SHARE
+	if (!ipm_ea01_disconnect(&root->offer)) return denied;
+#endif
 	/* 停止を証明できない間は新しい発行も破棄も行わない。 */
 	root->phase = ProcessUnknown;
 	if (call3(ending ? TerminateProcess : SuspendExecution, root->epoch,
@@ -75,6 +78,9 @@ static ipm_ea01_result_t control_process(struct process_root *root, const ipm_ea
 /* 終了要求とは独立に、IPM 自身が停止と依存解消を確認して論理寿命を閉じる。 */
 static void retire_process(struct process_root *root) {
 	if (root->phase != ProcessRequested || !stop_process_ipc()) return;
+#ifdef IPM_APPLICATION_SHARE
+	if (!root->share.closed || !ipm_ea01_disconnect(&root->offer)) return;
+#endif
 	if (root->rights || root->thread_rights || root->control_rights ||
 	    root->destroy_rights != ProcessDestroy || root->destroy_holder.id != 4 ||
 	    root->destroy_holder.generation != 1 || !process_pair(root, ThreadStopped) ||
@@ -104,6 +110,9 @@ static bool observe_process_exit(struct process_root *root) {
 	if (root->phase != ProcessRunning || !process_pair(root, ThreadRunning)) return false;
 	root->phase = ProcessUnknown;
 	root->control_rights = 0;
+#ifdef IPM_APPLICATION_SHARE
+	if (!ipm_ea01_disconnect(&root->offer)) return false;
+#endif
 	if (!stop_process_ipc() ||
 	    call3(ConfirmProcessStop, root->epoch, root->template.id, root->template.generation) != 0)
 		return false;

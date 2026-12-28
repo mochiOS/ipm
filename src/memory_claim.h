@@ -47,6 +47,9 @@ typedef struct ipm_memory_transfer {
 	uint64_t rights;
 } ipm_memory_transfer_t;
 
+bool ipm_memory_share_arguments(const ipm_ea01_submit_t *submit, const ipm_memory_transfer_t *grant,
+				uint64_t epoch);
+
 typedef struct ipm_share_candidate {
 	ipm_memory_transfer_t transfer;
 	ipm_authority_version_t lineage[IpmMemoryMaxLineage];

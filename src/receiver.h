@@ -909,6 +909,9 @@ static ipm_memory_capability_t serve(
 	uint64_t connected = client | adapter | (UINT64_C(1) << 11) | (UINT64_C(1) << 12);
 #ifdef IPM_PROCESS_CREATE
 	connected = UINT64_C(1) << ProcessPort;
+#ifdef IPM_APPLICATION_SHARE
+	connected |= UINT64_C(1) << ChildPort;
+#endif
 	if (process_ipc.bound) connected |= (UINT64_C(1) << ChildPort) | (UINT64_C(1) << ParentPort);
 #endif
 #ifdef IPM_SYSTEM_QUERY
@@ -996,6 +999,9 @@ static ipm_memory_capability_t serve(
 			const uint64_t size = delivered ? delivered : call(Receive, port, 0);
 			if (size == InvalidArgument) {
 				connected &= ~bit;
+#ifdef IPM_APPLICATION_SHARE
+				if (port == ChildPort && !ipm_ea01_disconnect(&process.offer)) finish(47);
+#endif
 				/* 受信側の障害でも、共有元の権限と実ページの公開を残さない。 */
 				if (policy.share && port == policy.share->recipient_scope.id &&
 				    same_ref(scope.config.scope, policy.share->recipient_scope) &&
@@ -1053,7 +1059,7 @@ static ipm_memory_capability_t serve(
 			}
 #endif
 			/* この構成では各ゲストに一つずつ EA01 の通信路を割り当てる。 */
-			const ipm_ea01_source_t source = {sender, sender};
+			ipm_ea01_source_t source = {sender, sender};
 			if (stream.in && port == 11 && size == IpmStreamNotice &&
 			    memcmp(frame, "EAS1", 4) == 0) {
 				serve_stream(&scope, source, stream, frame, &last_ticket);
@@ -1065,11 +1071,17 @@ static ipm_memory_capability_t serve(
 #endif
 			ipm_ea01_scope_t *selected = &scope;
 #ifdef IPM_PROCESS_CREATE
-			if (port != ProcessPort) {
+			if (port == ProcessPort) {
+				selected = &process.scope;
+#ifdef IPM_APPLICATION_SHARE
+			} else if (port == ChildPort && same_ref(sender, process.template)) {
+				selected = &process.offer;
+				source.principal = selected->config.owner;
+#endif
+			} else {
 				serve_process_ipc(&process, port, sender, frame, size);
 				continue;
 			}
-			selected = &process.scope;
 #endif
 #ifdef IPM_TEST_DELEGATE
 			/* 振り分け後に送信元と要求全体を各スコープで検査する。 */

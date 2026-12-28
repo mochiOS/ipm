@@ -18,6 +18,10 @@ enum process_phase {
 
 /* 生成権限と子の実行権限は別の寿命を持つ。System には保存状態を渡さない。 */
 struct process_root {
+#ifdef IPM_APPLICATION_SHARE
+	ipm_ea01_scope_t offer;
+	ipm_share_slot_t share;
+#endif
 	ipm_ea01_scope_t scope;
 	ipm_ea01_control_record_t control;
 	ipm_ea01_record_t record;
@@ -37,6 +41,9 @@ struct process_root {
 static bool close_process_grant(void *context, ipm_ea01_ref_t target) {
 	struct process_root *root = context;
 	if (!same_ref(target, root->authority)) return false;
+#ifdef IPM_APPLICATION_SHARE
+	if (!ipm_ea01_disconnect(&root->offer)) return false;
+#endif
 	root->rights = 0;
 	root->thread_rights = 0;
 	root->control_rights = 0;
@@ -92,6 +99,9 @@ static ipm_ea01_result_t create_process(void *context, const ipm_ea01_submit_t *
 
 #include "process_ipc.h"
 #include "process_control.h"
+#ifdef IPM_APPLICATION_SHARE
+#include "process_offer.h"
+#endif
 
 /* 初回のスレッドだけを許可する。保存レジスタの値は受け取らない。 */
 static ipm_ea01_result_t submit_process(void *context, const ipm_ea01_submit_t *submit) {
@@ -187,7 +197,12 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 		.envelopes = root->envelope, .envelope_capacity = sizeof(root->envelope),
 		.issue = submit_process, .context = root,
 		.controls = {&root->control, 1, close_process_grant, observe_process_grant, root}};
-	return ipm_ea01_bind(&root->scope, &config);
+	if (!ipm_ea01_bind(&root->scope, &config)) return false;
+#ifdef IPM_APPLICATION_SHARE
+	return bind_process_offer(root);
+#else
+	return true;
+#endif
 }
 
 #endif

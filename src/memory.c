@@ -176,9 +176,10 @@ static bool requires_timed_cpu(const ipm_memory_policy_t *policy,
 	return false;
 }
 
-static bool read_share(const ipm_ea01_submit_t *submit, const ipm_memory_transfer_t *grant) {
+bool ipm_memory_share_arguments(const ipm_ea01_submit_t *submit, const ipm_memory_transfer_t *grant,
+				uint64_t epoch) {
 	static const char name[] = "::ea::core::memory_share";
-	if (!submit || !submit->serial || submit->delegated || submit->version != 1 ||
+	if (!grant || !submit || !submit->serial || submit->delegated || submit->version != 1 ||
 	    !submit->operation.data || submit->operation.len != sizeof(name) - 1 ||
 	    memcmp(submit->operation.data, name, sizeof(name) - 1) || !submit->arguments.data)
 		return false;
@@ -187,8 +188,8 @@ static bool read_share(const ipm_ea01_submit_t *submit, const ipm_memory_transfe
 	ipm_ea01_ref_t region, recipient;
 	uint64_t fields, rights;
 	return ipm_cbor_read_array(&reader, &fields) == IpmCborOk && fields == 3 &&
-	       read_ref(&reader, &region) && same_ref(region, grant->region) &&
-	       read_ref(&reader, &recipient) && same_ref(recipient, grant->recipient) &&
+	       read_ref(&reader, &region) && same_ref(region, wire_ref(grant->region, epoch)) &&
+	       read_ref(&reader, &recipient) && same_ref(recipient, wire_ref(grant->recipient, epoch)) &&
 	       ipm_cbor_read_uint(&reader, &rights) == IpmCborOk && rights == grant->rights &&
 	       ipm_cbor_finish(&reader) == IpmCborOk;
 }
@@ -199,7 +200,7 @@ static bool inspect_share(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *
 			  ipm_memory_object_t **charges) {
 	if (!policy || !grant || !policy->registered || policy->gate_closed ||
 	    grant->rights != IpmMemoryRead || grant->sender.id == grant->recipient.id ||
-	    !read_share(submit, grant) || !same_ref(submit->principal, grant->sender) ||
+	    !ipm_memory_share_arguments(submit, grant, 0) || !same_ref(submit->principal, grant->sender) ||
 	    !ipm_memory_certify(policy) || !active(policy, grant->recipient, IpmPrincipal))
 		return false;
 
