@@ -12,7 +12,7 @@
 #include "device_review.h"
 #include "exec_review.h"
 #include "data_volume.h"
-#include "directory.h"
+#include "directory_media.h"
 #include "storage.h"
 #include "display.h"
 #include "input.h"
@@ -30,6 +30,8 @@ static const ipm_device_lease_t *block_lease;
 static ipm_nvme_batch_t isolated;
 static ipm_data_volume_t data_volume __attribute__((section(".ipm_devices")));
 static ipm_directory_rule_t data_rule;
+static ipm_directory_port_t data_port __attribute__((section(".ipm_devices")));
+enum { DirectorySubmit = 0x4541013d, DirectoryReply = 0x4541013e };
 static ipm_data_metadata_t data_ranges[IpmDataMetadataLimit] __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *display_lease;
 static const ipm_device_lease_t *input_lease;
@@ -74,7 +76,8 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 	} else if (data_rule.parent.id && !ipm_directory_reserved(policy.files, &data_rule, boot_epoch)) {
 		finish(142);
 	}
-	return ipm_data_open(&data_volume, &policy, &devices, lease, 0);
+	if (!ipm_data_open(&data_volume, &policy, &devices, lease, 0)) return false;
+	return !policy.directory_rule || ipm_directory_open(&data_port, &data_volume);
 }
 
 /* 起動処理は 1 回限り。どちらかの検査が失敗したら Ready を返さない。 */
@@ -373,6 +376,15 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 				desktop_memory->input.backing.base += IpmInputBytes;
 #endif
 			result = review_windows(&review);
+		} else if (result == DirectorySubmit && data_port.media.volume) {
+			const uint32_t length = ipm_read_le32(page);
+			file_event = 0;
+			const size_t reply = ipm_directory_submit(&data_port, page + 4, length);
+			if (data_volume.stopped) {
+				result = file_event;
+				break;
+			}
+			result = call3(DirectoryReply, reply, boot_epoch, data_volume.exchange);
 		} else if (result == DataSubmit && data_volume.lease) {
 #ifdef IPM_TEST_FILE_SECTOR
 			if (data_volume.pending.serial == data_volume.policy.metadata_count + 1) observe_data_file();

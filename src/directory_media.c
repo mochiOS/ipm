@@ -5,6 +5,7 @@
 
 #include "directory_media.h"
 #include "ea01_ref.h"
+#include "ea01.h"
 #include "wire_write.h"
 
 #include <string.h>
@@ -85,4 +86,36 @@ bool ipm_directory_bind_media(ipm_directory_catalog_t *catalog, ipm_directory_me
 	if (!ipm_directory_bind(catalog, &media->directory, &policy, &media->entry, 1, receiver)) return false;
 	media->volume = volume;
 	return true;
+}
+
+bool ipm_directory_open(ipm_directory_port_t *port, ipm_data_volume_t *volume) {
+	if (!port || port->catalog.count || !volume || !volume->policy.directory_rule) return false;
+	const ipm_directory_rule_t *rule = volume->policy.directory_rule;
+	port->catalog = (ipm_directory_catalog_t){.slots = &port->slot, .capacity = 1};
+	port->control = (ipm_ea01_control_record_t){
+		.target = rule->parent, .id = {12, 1}, .stopper = rule->system, .observer = rule->system};
+	const ipm_ea01_scope_config_t receiver = {
+		.scope = {11, 1}, .owner = rule->system, .recipient = {17, 1},
+		.reference_epoch = volume->policy.boot_epoch,
+		.records = port->records, .count = IpmDirectoryReceipts,
+		.envelopes = port->envelopes, .envelope_capacity = sizeof(port->envelopes),
+		.controls = {.records = &port->control, .count = 1},
+	};
+	return ipm_directory_bind_media(&port->catalog, &port->media, volume, &receiver);
+}
+
+/* 呼び出し元は mBoot が System に限定する。停止・委任や任意の返信先を受け付けない。 */
+size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t size) {
+	if (!port || !port->media.volume || !frame || size < IpmEa01ReplyCapacity || size > IpmDirectoryFrame)
+		return 0;
+	const ipm_data_volume_t *volume = port->media.volume;
+	if (volume->metadata_pending || volume->pending.serial || volume->stopped) return 0;
+	ipm_frame_header_t header;
+	if (ipm_decode_frame(IpmFrameEa01Request, frame, size, &header) != IpmFrameOk ||
+	    header.kind != IpmEa01Submit) return 0;
+
+	uint8_t request[IpmDirectoryFrame];
+	memcpy(request, frame, size);
+	const ipm_ea01_source_t source = {port->slot.owner, port->slot.recipient};
+	return ipm_directory_receive(&port->catalog, source, request, size, frame, IpmEa01ReplyCapacity);
 }

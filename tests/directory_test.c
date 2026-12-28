@@ -21,6 +21,7 @@ struct fixture {
 	ipm_directory_slot_t slots[2];
 	ipm_directory_catalog_t catalog;
 	ipm_directory_catalog_t *table;
+	ipm_directory_port_t *port;
 	uint8_t parent, scope, scope_generation, authority_generation;
 	ipm_time_limit_t *limit;
 	ipm_directory_t directory;
@@ -160,8 +161,16 @@ static unsigned submit(struct fixture *test, uint8_t serial, uint8_t authority, 
 	ipm_write_frame_header(frame, '0', IpmEa01Submit, (uint32_t)at, ++test->sequence);
 	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
 	const size_t capacity = test->short_reply ? IpmEa01ReplyCapacity : sizeof(reply);
-	const size_t size = ipm_directory_receive(test->table, source, frame, IpmFrameHeaderSize + at,
+	size_t size;
+	if (test->port) {
+		memcpy(page + 4, frame, IpmFrameHeaderSize + at);
+		size = ipm_directory_submit(test->port, page + 4, IpmFrameHeaderSize + at);
+		Assert(size <= sizeof(reply));
+		memcpy(reply, page + 4, size);
+	} else {
+		size = ipm_directory_receive(test->table, source, frame, IpmFrameHeaderSize + at,
 					     reply, capacity);
+	}
 	if (!size) return InvalidFrame;
 	const uint8_t *result = reply + IpmFrameHeaderSize;
 	if (size == IpmFrameHeaderSize + 4) {
@@ -524,6 +533,28 @@ static void uncertain_creation_stays_quarantined(void) {
 	Assert(test.issued == 1 && !test.directory.count);
 }
 
+static void system_port_keeps_the_request_across_io(void) {
+	struct fixture test;
+	prepare(&test);
+	ipm_directory_port_t port = {0};
+	test.port = &port;
+	test.scope_generation = test.authority_generation = 7;
+	fault = NoFault;
+	open_directory_disk();
+	Assert(ipm_directory_open(&port, &disk));
+	Assert(!ipm_directory_open(&port, &disk));
+	Assert(submit(&test, 1, 8, 7, "a", 1, 1) == InvalidFrame);
+	Assert(ipm_data_verify_metadata(&disk));
+	Assert(!ipm_directory_submit(&port, page + 4, IpmDirectoryFrame + 1));
+	Assert(submit(&test, 1, 8, 6, "a", 1, 1) == IpmEa01ReasonDenied);
+	Assert(!submit(&test, 2, 8, 7, "a", 1, 1));
+	Assert(port.media.entry.linked && disk.issued == 5);
+	Assert(!submit(&test, 2, 8, 7, "a", 1, 1));
+	Assert(disk.issued == 5);
+	Assert(!submit(&test, 3, 9, 7, "a", 1, 0));
+	Assert(!port.media.entry.linked && disk.issued == 9);
+}
+
 static void signed_directory_updates_the_reserved_page(void) {
 	struct fixture test;
 	prepare(&test);
@@ -743,6 +774,7 @@ int main(void) {
 	RunTest(control_routes_by_kind_and_generation);
 	RunTest(boot_generation_binds_directory_requests);
 	RunTest(signed_directory_updates_the_reserved_page);
+	RunTest(system_port_keeps_the_request_across_io);
 	RunTest(missing_sync_does_not_publish_the_name);
 	RunTest(reserved_numbers_survive_stop);
 	RunTest(routing_ids_must_be_distinct);

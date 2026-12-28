@@ -21,4 +21,18 @@ typedef struct ipm_directory_media {
 bool ipm_directory_bind_media(ipm_directory_catalog_t *, ipm_directory_media_t *,
 			      ipm_data_volume_t *, const ipm_ea01_scope_config_t *);
 
+/* System 専用の受付。制御ページは転送ごとに上書きされるため、要求は私有領域に退避する。 */
+enum { IpmDirectoryFrame = 512, IpmDirectoryReceipts = 16 };
+typedef struct ipm_directory_port {
+	ipm_directory_media_t media;
+	ipm_directory_catalog_t catalog;
+	ipm_directory_slot_t slot;
+	ipm_ea01_control_record_t control;
+	ipm_ea01_record_t records[IpmDirectoryReceipts];
+	uint8_t envelopes[IpmDirectoryReceipts * IpmDirectoryFrame];
+} ipm_directory_port_t;
+
+bool ipm_directory_open(ipm_directory_port_t *, ipm_data_volume_t *);
+size_t ipm_directory_submit(ipm_directory_port_t *, uint8_t *, size_t);
+
 #endif
