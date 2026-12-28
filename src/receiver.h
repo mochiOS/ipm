@@ -443,7 +443,7 @@ _Static_assert(StatusFrameLimit == IpmMemoryPublicationCapacity, "memory publica
 #ifdef IPM_TEST_PARENT_CUTOFF
 static ipm_memory_policy_t *cutoff_policy;
 #endif
-#if defined(IPM_TEST_TRANSFER) || defined(IPM_TEST_SHARE_MAP) || defined(IPM_TEST_SECOND_USE) || defined(IPM_TEST_SHORTEN) || (defined(IPM_TEST_PARENT_CUTOFF) && IPM_MAPPING_LIMIT == 1)
+#if defined(IPM_MEMORY_TRANSFER) || defined(IPM_TEST_SHARE_MAP) || defined(IPM_TEST_SECOND_USE) || defined(IPM_TEST_SHORTEN) || (defined(IPM_TEST_PARENT_CUTOFF) && IPM_MAPPING_LIMIT == 1)
 enum { MappingUses = 2 };
 #else
 enum { MappingUses = IPM_MAPPING_LIMIT };
@@ -584,6 +584,8 @@ static void require_memory_stop(ipm_memory_policy_t *policy) {
  * Only the protected receiver can modify them during this boot. */
 #ifdef IPM_TEST_TRANSFER
 static unsigned clear_attempts;
+#endif
+#ifdef IPM_MEMORY_TRANSFER
 static bool clear_mapping(void *context, ipm_ea01_ref_t region);
 #endif
 
@@ -601,7 +603,7 @@ static ipm_memory_capability_t serve(
 #elif defined(IPM_TEST_SHARE_MAP)
 	enum { WindowOwner = 4, WindowRights = IpmMemoryRead | IpmMemoryMap,
 	       ParentRights = WindowRights | IpmMemoryDelegate | IpmMemoryTransfer };
-#elif defined(IPM_TEST_TRANSFER)
+#elif defined(IPM_MEMORY_TRANSFER)
 	enum { WindowOwner = 1, WindowRights = IpmMemoryRead | IpmMemoryMap | IpmMemoryTransfer,
 	       ParentRights = WindowRights | IpmMemoryDelegate };
 #elif defined(IPM_TEST_UNMAP_RIGHTS)
@@ -680,7 +682,7 @@ static ipm_memory_capability_t serve(
 	    !ipm_memory_certify(&policy))
 		finish(2);
 	policy.fallback = control.target;
-#ifdef IPM_TEST_TRANSFER
+#ifdef IPM_MEMORY_TRANSFER
 	ipm_ownership_t ownership = {.frames = &frames, .recipient = registered[3].ref, .clear = clear_mapping};
 	policy.ownership = &ownership;
 #endif
@@ -729,6 +731,12 @@ static ipm_memory_capability_t serve(
 		call(Console, (uintptr_t)pair, sizeof(pair) - 1);
 #endif
 	}
+
+#ifdef IPM_MEMORY_TRANSFER
+	/* 起動設定の署名と規則の検証がそろうまで要求を受け付けない。 */
+	if (!policy.rules || !rules.resource_count || call(TransferReady, boot_clock.boot_epoch, 0) != 1)
+		finish(47);
+#endif
 
 #ifdef IPM_LOGICAL_REPAIR
 	static const struct {
