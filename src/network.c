@@ -16,7 +16,7 @@ static const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure
 static bool valid_binding(const ipm_network_t *net, const ipm_ea01_scope_config_t *config) {
 	if (!net || !net->scope || !net->authorize || !net->handoff ||
 	    !valid_ref(net->endpoint) || !valid_ref(net->adapter) || !net->port ||
-	    !net->address[0] || net->address[0] >= 224)
+	    !ipm_network_address_valid(&net->address))
 		return false;
 
 	const ipm_ea01_controls_t *controls = &config->controls;
@@ -37,7 +37,7 @@ static bool registered_route(const ipm_network_t *net) {
 	return same_ref(route->scope, config->scope) && same_ref(route->owner, config->owner) &&
 	       same_ref(route->recipient, config->recipient) && route->reference_epoch == config->reference_epoch &&
 	       same_ref(route->endpoint, net->endpoint) && same_ref(route->adapter, net->adapter) &&
-	       route->port == net->port && !memcmp(route->address, net->address, sizeof(route->address));
+	       route->port == net->port && ipm_network_address_equal(&route->address, &net->address);
 }
 
 static bool sender_current(const void *context) {
@@ -67,7 +67,7 @@ static bool bind_sender(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *
 		.reference_epoch = config->reference_epoch, .endpoint = net->endpoint,
 		.adapter = net->adapter, .port = net->port, .direction = IpmOutbound,
 		.packets = net->packets, .bytes = net->bytes};
-	memcpy(registration->route.address, net->address, sizeof(net->address));
+	registration->route.address = net->address;
 	registration->active = !opening;
 	registration->current = sender_current;
 	if (opening) {
@@ -111,13 +111,13 @@ static bool prepare(const ipm_network_t *net, const ipm_ea01_submit_t *submit, i
 	ticket->version = net->version;
 	ticket->protocol = IpmUdp;
 	ticket->port = net->port;
-	memcpy(ticket->address, net->address, sizeof(ticket->address));
+	ticket->address = net->address;
 	return true;
 }
 
 static bool same_route(const ipm_network_t *net, const ipm_send_ticket_t *ticket) {
 	return same_ref(net->adapter, ticket->adapter) && same_ref(net->endpoint, ticket->endpoint) &&
-	       net->port == ticket->port && !memcmp(net->address, ticket->address, sizeof(net->address));
+	       net->port == ticket->port && ipm_network_address_equal(&net->address, &ticket->address);
 }
 
 /* 成功が意味するのはアダプターへの引き渡しだけで、相手先への到達は保証しない。 */
@@ -203,7 +203,7 @@ static bool same_packet(const ipm_send_ticket_t *a, const ipm_send_ticket_t *b) 
 	       same_ref(a->adapter, b->adapter) && a->serial == b->serial && a->version == b->version &&
 	       a->offset == b->offset && a->length == b->length &&
 	       a->protocol == b->protocol && a->port == b->port &&
-	       !memcmp(a->address, b->address, sizeof(a->address));
+	       ipm_network_address_equal(&a->address, &b->address);
 }
 
 static bool observe_packet(ipm_network_t *net, ipm_ea01_ref_t sender,

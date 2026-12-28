@@ -102,17 +102,16 @@ static bool allow_close(void *context, const ipm_ea01_submit_t *request, ipm_ea0
 	       endpoint.id == test->packet.endpoint.id && endpoint.generation == test->packet.endpoint.generation;
 }
 
-static void setup_peer(struct fixture *test, const uint8_t address[4], uint16_t port) {
+static void setup_peer(struct fixture *test, ipm_network_address_t address, uint16_t port) {
 	*test = (struct fixture){
 		.control = {.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}},
 		.input = "abc",
 		.packet = {.endpoint = {3, 1}, .epoch = 7, .version = 1, .protocol = IpmUdp,
-			   .address = {192, 0, 2, 1}, .port = 2048, .bytes = {test->input, 3}}};
+			   .address = address, .port = port, .bytes = {test->input, 3}}};
 	ipm_receive_policy_t policy = {
-		.endpoint = {3, 1}, .adapter = adapter, .buffer = {4, 1}, .port = port,
+		.endpoint = {3, 1}, .adapter = adapter, .buffer = {4, 1}, .address = address, .port = port,
 		.packets = 2, .bytes = 6, .authorize = authorize, .deliver = deliver, .context = test,
 		.authorize_close = allow_close};
-	memcpy(policy.address, address, sizeof(policy.address));
 	const ipm_ea01_scope_config_t config = {
 		.scope = {11, 1}, .owner = {1, 1}, .recipient = {17, 1}, .reference_epoch = 7,
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
@@ -122,7 +121,7 @@ static void setup_peer(struct fixture *test, const uint8_t address[4], uint16_t 
 }
 
 static void setup(struct fixture *test) {
-	setup_peer(test, (const uint8_t[]){192, 0, 2, 1}, 2048);
+	setup_peer(test, (ipm_network_address_t){IpmIPv4, {192, 0, 2, 1}}, 2048);
 }
 
 static void closing_requires_control(void) {
@@ -180,7 +179,7 @@ static void fixed_peer_and_private_buffer(void) {
 	for (unsigned i = 0; i < 10; ++i) {
 		ipm_datagram_t packet = test.packet;
 		switch (i) {
-		case 0: packet.address[3]++; break;
+		case 0: packet.address.bytes[3]++; break;
 		case 1: packet.port++; break;
 		case 2: packet.protocol++; break;
 		case 3: packet.epoch++; break;
@@ -224,52 +223,86 @@ static void revocation_discards_pending_data(void) {
 #include <unistd.h>
 
 /* 実際に受信した送信元ポートで照合する。第三者のパケットは受付枠を消費しない。 */
-static bool loopback(int fd, struct sockaddr_in *address) {
-	*address = (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-	socklen_t length = sizeof(*address);
-	return fd >= 0 && !bind(fd, (struct sockaddr *)address, length) &&
-	       !getsockname(fd, (struct sockaddr *)address, &length) && length == sizeof(*address) &&
-	       address->sin_port != 0;
+union local_address {
+	struct sockaddr socket;
+	struct sockaddr_in v4;
+	struct sockaddr_in6 v6;
+};
+
+static socklen_t address_size(int family) {
+	return family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
 }
 
-static bool receive_local(struct fixture *test, int fd, uint64_t version, uint16_t expected_port) {
+static uint16_t local_port(const union local_address *address) {
+	return ntohs(address->socket.sa_family == AF_INET ? address->v4.sin_port : address->v6.sin6_port);
+}
+
+static ipm_network_address_t local_peer(const union local_address *address) {
+	ipm_network_address_t peer = {0};
+	if (address->socket.sa_family == AF_INET) {
+		peer.family = IpmIPv4;
+		memcpy(peer.bytes, &address->v4.sin_addr, sizeof(address->v4.sin_addr));
+	} else {
+		peer.family = IpmIPv6;
+		memcpy(peer.bytes, &address->v6.sin6_addr, sizeof(address->v6.sin6_addr));
+	}
+	return peer;
+}
+
+static bool loopback(int fd, int family, union local_address *address) {
+	if (family == AF_INET)
+		address->v4 = (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+	else
+		address->v6 = (struct sockaddr_in6){.sin6_family = AF_INET6, .sin6_addr = in6addr_loopback};
+
+	socklen_t length = address_size(family);
+	return fd >= 0 && !bind(fd, &address->socket, length) &&
+	       !getsockname(fd, &address->socket, &length) && length == address_size(family) &&
+	       address->socket.sa_family == family && local_port(address) != 0;
+}
+
+static bool receive_local(struct fixture *test, int fd, uint64_t version, const union local_address *expected) {
 	struct pollfd pending = {.fd = fd, .events = POLLIN};
 	const int events = poll(&pending, 1, 1000);
 	Assert(events == 1);
 	if (events != 1) return false;
 
-	struct sockaddr_in source;
+	union local_address source;
 	socklen_t length = sizeof(source);
 	uint8_t bytes[IpmDatagramLimit + 1];
-	const ssize_t count = recvfrom(fd, bytes, sizeof(bytes), MSG_DONTWAIT, (struct sockaddr *)&source, &length);
-	Assert(count == 3 && length == sizeof(source) && source.sin_family == AF_INET);
-	if (count != 3 || length != sizeof(source) || source.sin_family != AF_INET) return false;
-	Assert(source.sin_port == expected_port);
+	const ssize_t count = recvfrom(fd, bytes, sizeof(bytes), MSG_DONTWAIT, &source.socket, &length);
+	const int family = expected->socket.sa_family;
+	const bool valid = count == 3 && length == address_size(family) && source.socket.sa_family == family;
+	Assert(valid);
+	if (!valid) return false;
+	Assert(local_port(&source) == local_port(expected));
 
 	ipm_datagram_t packet = test->packet;
 	packet.version = version;
-	packet.port = ntohs(source.sin_port);
-	memcpy(packet.address, &source.sin_addr, sizeof(packet.address));
+	packet.port = local_port(&source);
+	packet.address = local_peer(&source);
 	packet.bytes = (ipm_cbor_span_t){bytes, (size_t)count};
 	return ipm_network_arrive(&test->receiver, adapter, &packet);
 }
 
-static void loopback_filters_before_disclosure(void) {
-	const int sender = socket(AF_INET, SOCK_DGRAM, 0);
-	const int other = socket(AF_INET, SOCK_DGRAM, 0);
-	const int receiver = socket(AF_INET, SOCK_DGRAM, 0);
-	struct sockaddr_in allowed, rejected, target;
-	const bool ready = loopback(sender, &allowed) && loopback(other, &rejected) && loopback(receiver, &target);
+static void check_loopback(int family) {
+	const int sender = socket(family, SOCK_DGRAM, 0);
+	const int other = socket(family, SOCK_DGRAM, 0);
+	const int receiver = socket(family, SOCK_DGRAM, 0);
+	union local_address allowed, rejected, target;
+	const bool ready = loopback(sender, family, &allowed) && loopback(other, family, &rejected) &&
+			   loopback(receiver, family, &target);
 	Assert(ready);
 	if (ready) {
 		struct fixture test;
-		setup_peer(&test, (const uint8_t *)&allowed.sin_addr, ntohs(allowed.sin_port));
-		const struct sockaddr *to = (const struct sockaddr *)&target;
-		Assert(sendto(other, "xyz", 3, 0, to, sizeof(target)) == 3);
-		Assert(!receive_local(&test, receiver, 1, rejected.sin_port));
+		setup_peer(&test, local_peer(&allowed), local_port(&allowed));
+		const struct sockaddr *to = &target.socket;
+		const socklen_t length = address_size(family);
+		Assert(sendto(other, "xyz", 3, 0, to, length) == 3);
+		Assert(!receive_local(&test, receiver, 1, &rejected));
 		Assert(!test.receiver.length && !test.receiver.version && !test.deliveries);
-		Assert(sendto(sender, "abc", 3, 0, to, sizeof(target)) == 3);
-		Assert(receive_local(&test, receiver, 2, allowed.sin_port));
+		Assert(sendto(sender, "abc", 3, 0, to, length) == 3);
+		Assert(receive_local(&test, receiver, 2, &allowed));
 		Assert(!test.deliveries && request(&test, 1, 9, 7) == IpmEa01Completed);
 		Assert(request(&test, 1, 9, 7) == IpmEa01Completed);
 		Assert(test.deliveries == 1 && !memcmp(test.output, "abc", 3));
@@ -277,6 +310,11 @@ static void loopback_filters_before_disclosure(void) {
 	if (sender >= 0) Assert(close(sender) == 0);
 	if (other >= 0) Assert(close(other) == 0);
 	if (receiver >= 0) Assert(close(receiver) == 0);
+}
+
+static void loopback_filters_before_disclosure(void) {
+	check_loopback(AF_INET);
+	check_loopback(AF_INET6);
 }
 #endif
 

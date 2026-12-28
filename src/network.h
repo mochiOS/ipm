@@ -11,7 +11,7 @@
 typedef struct ipm_send_ticket {
 	ipm_ea01_ref_t scope, principal, endpoint, buffer, adapter;
 	uint64_t serial, version, offset, length;
-	uint8_t address[4];
+	ipm_network_address_t address;
 	uint16_t port;
 	uint8_t protocol;
 } ipm_send_ticket_t;
@@ -27,7 +27,7 @@ typedef enum ipm_network_result {
 typedef struct ipm_network {
 	ipm_ea01_scope_t *scope;
 	ipm_ea01_ref_t endpoint, adapter, buffer;
-	uint8_t address[4];
+	ipm_network_address_t address;
 	uint16_t port;
 	uint64_t version, packets, bytes;
 	ipm_cbor_span_t input;

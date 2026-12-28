@@ -11,6 +11,24 @@
 
 #include <string.h>
 
+/* 端点記述子にインターフェース番号はない。スコープが必要な宛先や
+ * 同じ相手を別の形式で表す IPv4 射影アドレスを登録しない。 */
+bool ipm_network_address_valid(const ipm_network_address_t *address) {
+	static const uint8_t zero[16];
+	const uint8_t *bytes = address->bytes;
+	if (address->family == IpmIPv4)
+		return bytes[0] && bytes[0] < 224 && !memcmp(bytes + 4, zero, 12);
+	if (address->family != IpmIPv6 || bytes[0] == 0xff ||
+	    (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80)) return false;
+
+	if (!memcmp(bytes, zero, 12)) return !memcmp(bytes, zero, 15) && bytes[15] == 1;
+	return memcmp(bytes, zero, 10) || bytes[10] != 0xff || bytes[11] != 0xff;
+}
+
+bool ipm_network_address_equal(const ipm_network_address_t *a, const ipm_network_address_t *b) {
+	return a->family == b->family && !memcmp(a->bytes, b->bytes, sizeof(a->bytes));
+}
+
 bool ipm_network_valid_open(const ipm_network_open_policy_t *policy, ipm_ea01_ref_t endpoint) {
 	return !policy || (policy->authorize && valid_ref(policy->root) && !same_ref(policy->root, endpoint));
 }
@@ -21,16 +39,17 @@ bool ipm_network_open_request(const ipm_ea01_submit_t *request) {
 	       !memcmp(request->operation.data, name, sizeof(name) - 1);
 }
 
-/* §32.2 の引数は記述子一つ。ここで扱うのは片方向の IPv4/UDP だけ。 */
+/* §32.2 の引数は記述子一つ。ここで扱うのは片方向の UDP だけ。 */
 static bool descriptor(const ipm_network_route_t *route, ipm_cbor_span_t arguments) {
 	ipm_cbor_reader_t reader = {arguments.data, arguments.len, 0};
 	uint64_t count, family, port, protocol, direction;
 	ipm_cbor_span_t address;
 	return ipm_cbor_read_array(&reader, &count) == IpmCborOk && count == 1 &&
 	       ipm_cbor_read_array(&reader, &count) == IpmCborOk && count == 5 &&
-	       ipm_cbor_read_uint(&reader, &family) == IpmCborOk && family == 4 &&
-	       ipm_cbor_read_bytes(&reader, &address) == IpmCborOk && address.len == sizeof(route->address) &&
-	       !memcmp(address.data, route->address, address.len) &&
+	       ipm_cbor_read_uint(&reader, &family) == IpmCborOk && family == route->address.family &&
+	       ipm_cbor_read_bytes(&reader, &address) == IpmCborOk &&
+	       address.len == (family == IpmIPv4 ? 4u : 16u) &&
+	       !memcmp(address.data, route->address.bytes, address.len) &&
 	       ipm_cbor_read_uint(&reader, &port) == IpmCborOk && port == route->port &&
 	       ipm_cbor_read_uint(&reader, &protocol) == IpmCborOk && protocol == IpmUdp &&
 	       ipm_cbor_read_uint(&reader, &direction) == IpmCborOk && direction == route->direction &&

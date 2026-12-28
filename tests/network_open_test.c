@@ -55,6 +55,7 @@ static bool allow_send(void *context, const ipm_ea01_submit_t *request, const ip
 
 static ipm_network_result_t send_packet(void *context, const ipm_send_ticket_t *ticket, const uint8_t *payload) {
 	struct fixture *test = context;
+	Assert(ipm_network_address_equal(&ticket->address, &test->sender.registration.route.address));
 	Assert(ticket->length == 3 && !memcmp(payload, "abc", 3));
 	test->sent++;
 	return IpmNetworkAccepted;
@@ -72,7 +73,7 @@ static void deliver(void *context, const ipm_receive_grant_t *grant, ipm_cbor_sp
 	test->sent++;
 }
 
-static void setup(struct fixture *test, bool sending, bool expired) {
+static void setup_address(struct fixture *test, bool sending, bool expired, ipm_network_address_t address) {
 	*test = (struct fixture){
 		.control = {.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}},
 		.configure = true, .disclose = true, .limit = {.closed = expired}};
@@ -86,7 +87,7 @@ static void setup(struct fixture *test, bool sending, bool expired) {
 		test->scope = &test->sending;
 		test->sender = (ipm_network_t){
 			.scope = test->scope, .endpoint = {3, 1}, .adapter = {2, 1}, .buffer = {4, 1},
-			.address = {192, 0, 2, 1}, .port = 2048, .version = 1, .bytes = 3, .packets = 1,
+			.address = address, .port = 2048, .version = 1, .bytes = 3, .packets = 1,
 			.input = {(const uint8_t *)"abc", 3}, .authorize = allow_send, .handoff = send_packet, .context = test};
 		config.issue = ipm_network_issue;
 		config.context = &test->sender;
@@ -99,10 +100,14 @@ static void setup(struct fixture *test, bool sending, bool expired) {
 
 	test->scope = &test->receiver.scope;
 	const ipm_receive_policy_t policy = {
-		.endpoint = {3, 1}, .adapter = {2, 1}, .buffer = {4, 1}, .address = {192, 0, 2, 1},
+		.endpoint = {3, 1}, .adapter = {2, 1}, .buffer = {4, 1}, .address = address,
 		.port = 2048, .packets = 1, .bytes = 3, .authorize = allow_read, .deliver = deliver, .context = test};
 	Assert(!ipm_network_reserve_receiver(&test->receiver, &policy, &config, NULL));
 	Assert(ipm_network_reserve_receiver(&test->receiver, &policy, &config, &opening));
+}
+
+static void setup(struct fixture *test, bool sending, bool expired) {
+	setup_address(test, sending, expired, (ipm_network_address_t){IpmIPv4, {192, 0, 2, 1}});
 }
 
 static size_t submit(struct fixture *test, uint8_t serial, uint8_t authority,
@@ -173,7 +178,7 @@ static void inbound_has_separate_rights(void) {
 	setup(&test, false, false);
 	const ipm_datagram_t packet = {
 		.endpoint = {3, 1}, .epoch = 7, .version = 1, .protocol = IpmUdp,
-		.address = {192, 0, 2, 1}, .port = 2048, .bytes = {(const uint8_t *)"abc", 3}};
+		.address = {IpmIPv4, {192, 0, 2, 1}}, .port = 2048, .bytes = {(const uint8_t *)"abc", 3}};
 	const ipm_ea01_ref_t adapter = {2, 1};
 	Assert(!ipm_network_arrive(&test.receiver, adapter, &packet));
 	Assert(submit(&test, 1, 10, open_name, descriptor, sizeof(descriptor)) == 36 && !test.reply[32]);
@@ -207,7 +212,55 @@ static void stop_separates_creation_and_disclosure(void) {
 	}
 }
 
+static void canonical_addresses(void) {
+	const ipm_network_address_t invalid[] = {
+		{0, {192, 0, 2, 1}}, {IpmIPv4, {192, 0, 2, 1, [15] = 1}},
+		{IpmIPv6, {0}}, {IpmIPv6, {0xff, 2, [15] = 1}}, {IpmIPv6, {0xfe, 0x80, [15] = 1}},
+		{IpmIPv6, {[10] = 0xff, 0xff, 192, 0, 2, 1}}, {IpmIPv6, {[12] = 192, 0, 2, 1}},
+	};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+		Assert(!ipm_network_address_valid(&invalid[i]));
+	const ipm_network_address_t loopback = {IpmIPv6, {[15] = 1}};
+	Assert(ipm_network_address_valid(&loopback));
+}
+
+static void ipv6_uses_the_entire_address(void) {
+	struct fixture test;
+	const ipm_network_address_t peer = {IpmIPv6, {0x20, 1, 0x0d, 0xb8, [15] = 9}};
+	uint8_t open[] = {0x81, 0x85, 6, 0x50, 0x20, 1, 0x0d, 0xb8, [19] = 9, 0x19, 8, 0, 17, 2};
+	setup_address(&test, true, false, peer);
+	open[19]++;
+	Assert(submit(&test, 1, 10, open_name, open, sizeof(open)) == 36 && !test.reply[32]);
+	open[19]--;
+	open[2] = 4;
+	Assert(submit(&test, 2, 10, open_name, open, sizeof(open)) == 36 && !test.reply[32]);
+	open[2] = 6;
+	Assert(!test.checks[0]);
+	Assert(submit(&test, 3, 10, open_name, open, sizeof(open)) == 38);
+	const uint8_t send[] = {0x84, 0x82, 3, 7, 0x82, 4, 7, 0, 3};
+	Assert(submit(&test, 4, 8, "::ea::core::network_send", send, sizeof(send)) == 36 && test.sent == 1);
+
+	setup_address(&test, false, false, peer);
+	open[sizeof(open) - 1] = 1;
+	Assert(submit(&test, 1, 10, open_name, open, sizeof(open)) == 38);
+	ipm_datagram_t packet = {
+		.endpoint = {3, 1}, .epoch = 7, .version = 1, .protocol = IpmUdp,
+		.address = peer, .port = 2048, .bytes = {(const uint8_t *)"abc", 3}};
+	const ipm_ea01_ref_t adapter = {2, 1};
+	packet.address.bytes[15]++;
+	Assert(!ipm_network_arrive(&test.receiver, adapter, &packet));
+	packet.address = peer;
+	packet.address.family = IpmIPv4;
+	Assert(!ipm_network_arrive(&test.receiver, adapter, &packet));
+	packet.address = peer;
+	Assert(ipm_network_arrive(&test.receiver, adapter, &packet));
+	const uint8_t receive[] = {0x81, 0x82, 3, 7};
+	Assert(submit(&test, 2, 9, "::ea::core::network_receive", receive, sizeof(receive)) == 36 && test.sent == 1);
+}
+
 int main(void) {
+	RunTest(canonical_addresses);
+	RunTest(ipv6_uses_the_entire_address);
 	RunTest(stop_separates_creation_and_disclosure);
 	RunTest(open_sender_once);
 	RunTest(descriptor_is_exact);

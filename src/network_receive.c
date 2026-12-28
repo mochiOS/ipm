@@ -54,7 +54,7 @@ static bool receiver_current(const void *context) {
 	const ipm_receive_policy_t *policy = &receiver->policy;
 	return !receiver->closed && same_ref(route->endpoint, policy->endpoint) &&
 	       same_ref(route->adapter, policy->adapter) && route->port == policy->port &&
-	       !memcmp(route->address, policy->address, sizeof(route->address)) &&
+	       ipm_network_address_equal(&route->address, &policy->address) &&
 	       policy->packets <= route->packets && policy->bytes <= route->bytes;
 }
 
@@ -78,7 +78,7 @@ static bool stage(ipm_network_receiver_t *receiver, ipm_ea01_ref_t adapter, cons
 	if (receiver->length || !available(receiver, input.bytes) || packet->version <= receiver->version ||
 	    !same_ref(adapter, policy->adapter) || !same_ref(packet->endpoint, policy->endpoint) ||
 	    packet->epoch != config->reference_epoch || packet->protocol != IpmUdp || packet->port != policy->port ||
-	    memcmp(packet->address, policy->address, sizeof(packet->address)) || !ipm_disjoint(input, &state, 1) ||
+	    !ipm_network_address_equal(&packet->address, &policy->address) || !ipm_disjoint(input, &state, 1) ||
 	    !separate(input, config, policy->limit) ||
 	    (policy->close_limit && !separate(input, config, policy->close_limit)) ||
 	    !ipm_time_permits(policy->limit)) return false;
@@ -173,7 +173,7 @@ static bool bind_receiver(ipm_network_receiver_t *receiver, const ipm_receive_po
 				  const ipm_ea01_scope_config_t *registration, const ipm_network_open_policy_t *opening) {
 	if (!receiver || receiver->bound || receiver->closed || receiver->version || receiver->length ||
 	    !policy || !ipm_network_valid_open(opening, policy->endpoint) || !valid_ref(policy->adapter) || !valid_ref(policy->endpoint) || !valid_ref(policy->buffer) ||
-	    !policy->port || !policy->address[0] || policy->address[0] >= 224 || !policy->bytes || !policy->packets ||
+	    !policy->port || !ipm_network_address_valid(&policy->address) || !policy->bytes || !policy->packets ||
 	    !policy->authorize || !policy->deliver || !registration || registration->query || registration->delegation ||
 	    registration->controls.count != 1 || !registration->controls.records || registration->controls.records->closed ||
 	    !same_ref(registration->controls.records->target, policy->endpoint) ||
@@ -196,7 +196,7 @@ static bool bind_receiver(ipm_network_receiver_t *receiver, const ipm_receive_po
 		.scope = config.scope, .owner = config.owner, .recipient = config.recipient,
 		.reference_epoch = config.reference_epoch, .endpoint = fixed.endpoint, .adapter = fixed.adapter,
 		.direction = IpmInbound, .port = fixed.port, .bytes = fixed.bytes, .packets = fixed.packets};
-	memcpy(slot->route.address, fixed.address, sizeof(fixed.address));
+	slot->route.address = fixed.address;
 	slot->current = receiver_current;
 	slot->active = !opening;
 	if (opening) {

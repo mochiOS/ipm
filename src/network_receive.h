@@ -12,7 +12,7 @@
 typedef struct ipm_datagram {
 	ipm_ea01_ref_t endpoint;
 	uint64_t epoch, version;
-	uint8_t address[4];
+	ipm_network_address_t address;
 	uint16_t port;
 	uint8_t protocol;
 	ipm_cbor_span_t bytes;
@@ -25,11 +25,11 @@ typedef struct ipm_receive_grant {
 
 typedef enum ipm_receive_boundary { IpmReceiveRequest, IpmReceiveDisclosure } ipm_receive_boundary_t;
 
-/* 受信専用の IPv4/UDP 端点。開示先は登録済みの同期処理に限る。
+/* 受信専用の UDP 端点。開示先は登録済みの同期処理に限る。
  * deliver は戻る前に受取先へ一度だけ複製し、参照を保持しない。 */
 typedef struct ipm_receive_policy {
 	ipm_ea01_ref_t endpoint, adapter, buffer;
-	uint8_t address[4];
+	ipm_network_address_t address;
 	uint16_t port;
 	uint64_t packets, bytes;
 	struct ipm_time_limit *limit;

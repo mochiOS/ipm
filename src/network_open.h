@@ -10,11 +10,21 @@
 
 enum { IpmDatagramLimit = 1200, IpmUdp = 17, IpmInbound = 1, IpmOutbound = 2 };
 
+enum { IpmIPv4 = 4, IpmIPv6 = 6 };
+
+typedef struct ipm_network_address {
+	uint8_t family;
+	uint8_t bytes[16];
+} ipm_network_address_t;
+
+bool ipm_network_address_valid(const ipm_network_address_t *);
+bool ipm_network_address_equal(const ipm_network_address_t *, const ipm_network_address_t *);
+
 /* 端点と停止枠は登録時に予約し、開設要求から経路や残量を指定させない。 */
 typedef struct ipm_network_route {
 	ipm_ea01_ref_t scope, owner, recipient, endpoint, adapter;
 	uint64_t reference_epoch, packets, bytes;
-	uint8_t address[4];
+	ipm_network_address_t address;
 	uint16_t port;
 	uint8_t direction;
 } ipm_network_route_t;

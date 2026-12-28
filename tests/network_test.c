@@ -46,7 +46,7 @@ static bool authorize(void *context, const ipm_ea01_submit_t *submit, const ipm_
 	if (test->revoke) ipm_network_close(&test->network, ticket->endpoint);
 	return submit->authority.id == 8 && submit->authority.generation == 1 &&
 	       ticket->version == 3 && ticket->port == 2048 && ticket->protocol == IpmUdp &&
-	       !memcmp(ticket->address, address, sizeof(address));
+	       ticket->address.family == IpmIPv4 && !memcmp(ticket->address.bytes, address, sizeof(address));
 }
 
 static ipm_network_result_t handoff(void *context, const ipm_send_ticket_t *ticket, const uint8_t *payload) {
@@ -65,7 +65,7 @@ static void initialize(struct fixture *test) {
 		.input = "_abc_",
 		.network = {
 			.scope = &test->scope, .endpoint = {3, 1}, .adapter = {2, 1}, .buffer = {4, 1},
-			.address = {192, 0, 2, 1}, .port = 2048, .version = 3, .packets = 2, .bytes = 6,
+			.address = {IpmIPv4, {192, 0, 2, 1}}, .port = 2048, .version = 3, .packets = 2, .bytes = 6,
 			.input = {test->input, sizeof(test->input)}, .authorize = authorize,
 			.handoff = handoff, .context = test}};
 }
@@ -217,12 +217,12 @@ static void evidence_is_bound_to_peer_and_range(void) {
 	ipm_network_t *net = &test.network;
 	Assert(submit(&test, 1, 1, 3, reply) == 36 && net->uncertain);
 	Assert(!ipm_network_observe(net, (ipm_ea01_ref_t){2, 2}, &test.ticket, IpmNetworkAccepted));
-	for (unsigned i = 0; i < 11; i++) {
+	for (unsigned i = 0; i < 12; i++) {
 		ipm_send_ticket_t changed = test.ticket;
 		switch (i) {
 		case 0: changed.endpoint.generation++; break;
 		case 1: changed.port++; break;
-		case 2: changed.address[3]++; break;
+		case 2: changed.address.bytes[3]++; break;
 		case 3: changed.protocol++; break;
 		case 4: changed.serial++; break;
 		case 5: changed.scope.id++; break;
@@ -231,6 +231,7 @@ static void evidence_is_bound_to_peer_and_range(void) {
 		case 8: changed.version++; break;
 		case 9: changed.buffer.generation++; break;
 		case 10: changed.adapter.generation++; break;
+		case 11: changed.address.family = IpmIPv6; break;
 		}
 		Assert(!ipm_network_observe(net, net->adapter, &changed, IpmNetworkAccepted));
 	}
@@ -261,7 +262,7 @@ static void registration_fixes_the_route(void) {
 		if (change == 0) net->adapter.generation++;
 		if (change == 1) net->adapter.id++;
 		if (change == 2) net->port++;
-		if (change == 3) net->address[3]++;
+		if (change == 3) net->address.bytes[3]++;
 		Assert(submit(&test, 2, 1, 3, reply) == 36 && reply[32] == IpmEa01NotIssued);
 		Assert(test.attempts == 1 && test.packets == 1 && net->packets == 1 && net->bytes == 3);
 		Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[32] == IpmEa01Completed);
@@ -345,13 +346,14 @@ static bool local_only(void *context, const ipm_ea01_submit_t *request, const ip
 	return request->authority.id == 8 && request->authority.generation == 1 &&
 	       ticket->version == 3 && ticket->protocol == IpmUdp && ticket->length == 3 &&
 	       ticket->offset == 1 && htons(ticket->port) == local->receiver.sin_port &&
-	       !memcmp(ticket->address, &local->receiver.sin_addr, sizeof(ticket->address));
+	       ticket->address.family == IpmIPv4 &&
+	       !memcmp(ticket->address.bytes, &local->receiver.sin_addr, sizeof(local->receiver.sin_addr));
 }
 
 static ipm_network_result_t send_local(void *context, const ipm_send_ticket_t *ticket, const uint8_t *bytes) {
 	struct loopback *local = context;
 	struct sockaddr_in address = {.sin_family = AF_INET, .sin_port = htons(ticket->port)};
-	memcpy(&address.sin_addr, ticket->address, sizeof(ticket->address));
+	memcpy(&address.sin_addr, ticket->address.bytes, sizeof(address.sin_addr));
 	if (address.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || address.sin_port != local->receiver.sin_port)
 		return IpmNetworkRefused;
 
@@ -406,7 +408,7 @@ static void exercise_loopback(struct loopback *local, int receiver, bool lost) {
 	struct fixture test;
 	initialize(&test);
 	ipm_network_t *net = &test.network;
-	memcpy(net->address, &local->receiver.sin_addr, sizeof(net->address));
+	memcpy(net->address.bytes, &local->receiver.sin_addr, sizeof(local->receiver.sin_addr));
 	net->port = ntohs(local->receiver.sin_port);
 	net->authorize = local_only;
 	net->handoff = lost ? send_without_receipt : send_local;
