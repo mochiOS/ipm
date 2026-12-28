@@ -24,6 +24,7 @@
 #include "ea01_stream.h"
 #include "memory.h"
 #include "frame_access.h"
+#include "memory_claim.h"
 #include "eap1_status.h"
 #include "ipm_endian.h"
 #include "platform.h"
@@ -541,6 +542,12 @@ static ipm_memory_capability_t serve(
 					  const ipm_memory_mapping_t *, ipm_cbor_span_t),
 	bool (*close_mapping)(void *, ipm_ea01_ref_t),
 	ipm_ea01_control_phase_t (*observe_mapping)(void *, ipm_ea01_ref_t)) {
+	/* 試験用の共有権限と通常の割り当て権限は同時に発行しない。 */
+#ifdef IPM_TEST_MEMORY_SHARE
+	enum { WindowRights = IpmMemoryRead | IpmMemoryTransfer | IpmMemoryDelegate };
+#else
+	enum { WindowRights = IpmMemoryRead | IpmMemoryMap };
+#endif
 	static const ipm_memory_object_t registered[] = {
 		{.ref = {1, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
 		{{2, 1}, 1, IpmMemoryRegion, IpmActive,
@@ -549,14 +556,14 @@ static ipm_memory_capability_t serve(
 		{.ref = {4, 1}, .version = 1, .type = IpmPrincipal, .state = IpmActive},
 		{{8, 1}, 1, IpmCapability, IpmActive,
 		 {.capability = {.holder = {1, 1}, .target = {2, 1}, .parent = {10, 1},
-				 .range = {{1, 1}, 0, WindowSize}, .rights = IpmMemoryMap | IpmMemoryRead,
+				 .range = {{1, 1}, 0, WindowSize}, .rights = WindowRights,
 #ifdef IPM_TEST_TIMED_CHILD
 				 .deadline = &test_deadline,
 #endif
 				 .mask = UINT64_MAX}}},
 		{{10, 1}, 2, IpmCapability, IpmActive,
 		 {.capability = {.holder = {4, 1}, .target = {2, 1}, .range = {{1, 1}, 0, WindowSize},
-				 .rights = IpmMemoryMap | IpmMemoryRead | IpmMemoryDelegate,
+				 .rights = WindowRights | IpmMemoryDelegate,
 #ifdef IPM_TEST_TIMED_PARENT
 				 .deadline = &test_deadline,
 #endif
@@ -610,6 +617,14 @@ static ipm_memory_capability_t serve(
 	    !ipm_memory_certify(&policy))
 		finish(2);
 	policy.fallback = control.target;
+#ifdef IPM_TEST_MEMORY_SHARE
+	ipm_share_slot_t share = {
+		.scope = config.scope,
+		.grant = {.sender = registered[0].ref, .recipient = registered[3].ref,
+			  .region = registered[1].ref, .version = registered[1].version,
+			  .extent = registered[1].value.region.claim, .rights = IpmMemoryRead}};
+	policy.share = &share;
+#endif
 	ipm_boot_rules_t rules;
 #if defined(IPM_TEST_SEAL) || defined(IPM_TEST_PAIR) || defined(IPM_EXTERNAL_OBJECTS)
 	if (!info || !info->module_size) finish(47);
@@ -1077,6 +1092,17 @@ static ipm_memory_capability_t serve(
 #endif
 #ifdef IPM_TEST_PARENT_CUTOFF
 	cutoff_policy = NULL;
+#endif
+#ifdef IPM_TEST_MEMORY_SHARE
+	if (!share.closed || share.serial != 7 || share.claim.count != 2 ||
+	    !same_ref(share.claim.transfer.recipient, registered[3].ref) ||
+	    share.claim.transfer.rights != IpmMemoryRead || share.claim.transfer.extent.length != WindowSize ||
+	    objects[5].value.capability.remaining || objects[5].value.capability.mask ||
+	    policy.plan_size || !control.closed || control.phase != IpmEa01ControlStopped)
+		finish(122);
+
+	static const char retained[] = "EA share: stopped claim retained; parent spent once; no mapping plan\n";
+	call(Console, (uintptr_t)retained, sizeof(retained) - 1);
 #endif
 	return objects[5].value.capability;
 }

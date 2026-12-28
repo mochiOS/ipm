@@ -1307,6 +1307,14 @@ static void test_submit(void) {
 #ifdef IPM_TEST_DELEGATE
 	test_document();
 #endif
+#ifdef IPM_TEST_MEMORY_SHARE
+	uint8_t submit[] = {
+		0x8a, 0x82, 11, 1, 7, 0, 0x78, 24,
+		':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':',
+		'm', 'e', 'm', 'o', 'r', 'y', '_', 's', 'h', 'a', 'r', 'e',
+		1, 0x82, 1, 1, 0x82, 8, 1, 0xf6, 0x82, 1, 1,
+		0x83, 0x82, 2, 1, 0x82, 4, 1, 1};
+#else
 	uint8_t submit[] = {
 		0x8a, 0x82, 11, 1, 7, 0, 0x76,
 		':', ':', 'e', 'a', ':', ':', 'c', 'o', 'r', 'e', ':', ':',
@@ -1317,6 +1325,7 @@ static void test_submit(void) {
 		0x30, 0, 0x19, 0x10, 0, 0x19, 0x20, 0, 1};
 #else
 		0x20, 0, 0, 0x19, 0x10, 0, 1};
+#endif
 #endif
 #if IPM_MBOOT_DOMAIN != 1 || \
 	(!defined(IPM_MBOOT_REVOKE) && !defined(IPM_MBOOT_PUBLISH_CLOSE) && \
@@ -1331,7 +1340,42 @@ static void test_submit(void) {
 	const uint8_t stopped[] = {0x83, 0, 2, 0x82, 0x82, 9, 1, 2};
 #endif
 	mark_window(PrivateWitness);
-#if defined(IPM_TEST_BATCH_RECOVERY) || defined(IPM_TEST_BATCH_CUTOFF)
+#ifdef IPM_TEST_MEMORY_SHARE
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 2, 1, 0, 0xf6};
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 7, 0xf4};
+	const uint8_t control[] = {0x81, 0x82, 9, 1};
+	const uint8_t retired[] = {0x83, 0, 3, 0};
+	uint8_t ack[] = {0x82, 0x82, 11, 1, 6};
+	uint8_t refused[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 6, 0, 2, IpmEa01ReasonDenied, 0xf6};
+
+	/* 別世代の受信者は新規要求でも拒否し、親の発行枠を残す。 */
+	submit[4] = 6;
+	submit[sizeof(submit) - 2] = 2;
+	request(IpmEa01Submit, 1, submit, sizeof(submit), refused, sizeof(refused));
+	request(IpmEa01Ack, 2, ack, sizeof(ack), retired, sizeof(retired));
+	submit[4] = 7;
+	submit[sizeof(submit) - 2] = 1;
+	request(IpmEa01Submit, 3, submit, sizeof(submit), done, sizeof(done));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(120);
+
+	/* 同じ通番で受信者だけを変えても、確定済みの共有を変更できない。 */
+	submit[sizeof(submit) - 3] = 1;
+	request(IpmEa01Submit, 4, submit, sizeof(submit), denied, sizeof(denied));
+	submit[sizeof(submit) - 3] = 4;
+	request(IpmEa01Status, 5, status, sizeof(status), done, sizeof(done));
+	request(IpmEa01ControlStop, 6, stop, sizeof(stop), stopped, sizeof(stopped));
+	request(IpmEa01Submit, 7, submit, sizeof(submit), done, sizeof(done));
+
+	/* 応答を回収しても、停止した共有を新しい通番で開き直せない。 */
+	ack[4] = 7;
+	request(IpmEa01Ack, 8, ack, sizeof(ack), retired, sizeof(retired));
+	submit[4] = refused[7] = 8;
+	request(IpmEa01Submit, 9, submit, sizeof(submit), refused, sizeof(refused));
+	request(IpmEa01ControlStatus, 10, control, sizeof(control), stopped, sizeof(stopped));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(121);
+	report("EA share: wrong generation denied; fresh request refused after ACK\n");
+	report("EA share: changed recipient refused; replay preserved stop and private pages\n");
+#elif defined(IPM_TEST_BATCH_RECOVERY) || defined(IPM_TEST_BATCH_CUTOFF)
 	const uint8_t first[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 7, 2, 1, 0, 0xf6};
 #ifdef IPM_MBOOT_EXECUTE_LOSS
 	const uint8_t original_second[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 8, 3, 0, 7, 0xf6};
