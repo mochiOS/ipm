@@ -234,7 +234,7 @@ static void evidence_is_bound_to_peer_and_range(void) {
 	ipm_network_t *net = &test.network;
 	Assert(submit(&test, 1, 1, 3, reply) == 36 && net->uncertain);
 	Assert(!ipm_network_observe(net, (ipm_ea01_ref_t){2, 2}, &test.ticket, IpmNetworkAccepted));
-	for (unsigned i = 0; i < 12; i++) {
+	for (unsigned i = 0; i < 16; i++) {
 		ipm_send_ticket_t changed = test.ticket;
 		switch (i) {
 		case 0: changed.endpoint.generation++; break;
@@ -249,9 +249,19 @@ static void evidence_is_bound_to_peer_and_range(void) {
 		case 9: changed.buffer.generation++; break;
 		case 10: changed.adapter.generation++; break;
 		case 11: changed.address.family = IpmIPv6; break;
+		case 12: changed.reference_epoch++; break;
+		case 13: changed.recipient.generation++; break;
+		case 14: changed.authority.generation++; break;
+		case 15: changed.principal.generation++; break;
 		}
 		Assert(!ipm_network_observe(net, net->adapter, &changed, IpmNetworkAccepted));
 	}
+	test.scope.config.reference_epoch++;
+	Assert(!ipm_network_observe(net, net->adapter, &test.ticket, IpmNetworkAccepted));
+	test.scope.config.reference_epoch--;
+	test.scope.config.recipient.generation++;
+	Assert(!ipm_network_observe(net, net->adapter, &test.ticket, IpmNetworkAccepted));
+	test.scope.config.recipient.generation--;
 	Assert(net->uncertain && test.packets == 1);
 	Assert(ipm_network_observe(net, net->adapter, &test.ticket, IpmNetworkRefused));
 	Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[33] == IpmEa01OutcomeFailure);
@@ -322,15 +332,18 @@ static bool replace_input(void *context, const ipm_ea01_submit_t *submit, const 
 	struct fixture *test = context;
 	if (submit->serial == 1) test->network.buffer.generation++;
 	if (submit->serial == 2) test->network.version++;
+	if (submit->serial == 3) test->network.limit = NULL;
 	return true;
 }
 
 static void input_identity_at_handoff(void) {
 	uint8_t reply[IpmEa01ReplyCapacity];
-	for (uint8_t serial = 1; serial <= 2; serial++) {
+	for (uint8_t serial = 1; serial <= 3; serial++) {
 		struct fixture test;
 		setup(&test);
 		ipm_network_t *net = &test.network;
+		ipm_time_limit_t expired = {.closed = true};
+		if (serial == 3) net->limit = &expired;
 		net->authorize = replace_input;
 		Assert(submit(&test, serial, 1, 3, reply) == 36 && reply[32] == IpmEa01NotIssued);
 		Assert(!test.packets && !net->uncertain && net->packets == 2 && net->bytes == 6);

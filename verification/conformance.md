@@ -143,7 +143,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。isolated-nvme-route-test で割り込み経路の無効化応答が欠けた場合の停止を確認。isolated-nvme-stop-test で機器の停止確認に失敗した場合の変換取り消しと終了を検査。isolated-nvme-pending-test で PCIe の未完了要求を模擬し、リセットを見送って隔離。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。system-pci-start-test で DMA 開始直前の異常を確認。保護起動の BAR 測定前と割り込み設定の前後にバスマスターの停止と PCIe の未完了要求の有無を検査する（probe_checks_quarantine_before_measuring_bars）。従来の PCI にはこの状態ビットがなく、PCIe でもこれだけでは遅延書き込みの停止を証明できない。実機での遅延 DMA は未確認 |
 | T42 | 認可後の期限到達 | 部分（boot_registry_test、query_test、network_test、storage_test、mBoot の公開・発行試験）。確定・開示・発行を拒否し、発行済みの割当と未確認の開示記録を保持。VM は遅延保証なしの拒否と、専用の表示・入力 VM の署名上限および IPM 応答途絶での停止を確認（system-window-timeout-test、system-window-stall-test）。AMD-Vi の設定やコード除外の不一致による更新拒否はホスト試験。実時刻の上界は未証明 |
 | T43 | 媒体の封印 | storage_test で別プロセスの部分書込み中、同期前の終了、同期後の通知喪失、停止後の完了を確認。公開と封印は完了証拠と版確定まで拒否。書き込み中の両隣の領域は封印・読み戻しが可能。対応変更時は同じ表の封印を保持し、遅延完了後も公開しない。保護起動では Data の同期成功後の再起動と同期失敗時の隔離を確認。実機の電源断と通常起動でのファイル単位の封印は未検証 |
-| T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。実機の通信は未検証 |
+| T44 | ネットワーク送信 | network_test で遅延通知と送信プロセス終了による通知喪失を確認。各条件で同一要求を16回再提示し、UDP 受信は1件、消費は1回・3バイト。送信担当の交代や停止だけでは結果を確定しない。network-replay で前回起動の通知を拒否し、今回の通知だけで確定。実機の通信は未検証 |
 | T45 | 旧別名の停止 | 部分（frame_access_test、modules-alias-change）。CPU 停止後も DMA と仲介書込みを別々に追跡。停止証拠が不足する7通りで再割当を拒否。固定枠の確保前と権限発行前に別名を照合。range で CPU 停止後の DMA・仲介予約、DMA 停止後の仲介予約、全停止後の残存1バイトを順に拒否。停止報告は試験用で実機未確認 |
 | T46 | IPM 障害、公開応答喪失、再起動 | 部分（failure、handoff-fault、reply-loss、publish-close、execute-loss）。準備完了前と共有直後の IPM 障害、応答喪失を検査。modules-query-fault で受領待ちの照会中に IPM が停止し、mBoot が未受信の本文を取り消して実行を停止することを検査。modules-query-replay は次の起動で旧回答・受領照会・取消を拒否。handoff-loss-replay で応答喪失から共有解除と次回起動の旧番号拒否まで、handoff-proof-loss で解除確認喪失時の停止を検査。初回の状態応答と復旧専用 VM の申請で前の起動番号を拒否（boot-replay、recovery-replay）。modules-repair-replay で前回の停止記録を現行記録の受理前後に拒否。modules-repair-cutoff-loss で公開と再遮断の両応答の消失を検査。旧チャネル・旧 IPM 世代で認証済みの全8種の制御要求と再開公開の拒否はホスト試験。再検査中の IPM 無応答でも DMA と共有を解除し、隔離未確認で停止（system-window-stall-test）。system-data-frame-replay-test で前回の Data 要求・完了通知を IPM が通番を進めずに拒否。system-data-replay-test で前回のストレージ VM の読み取り・書き込み・同期の完了報告を IPM 転送前、Data 読み取り完了承認を返却前、書き込みと同期の承認を発行前に拒否。system-window-replay-test で別起動の機器更新を拒否。system-exec-replay-test で初期プロセスと追加サービスの旧承認を拒否。system-code-test でコード規則の取得と承認に異なる起動番号を指定して拒否を確認。isolated-nvme-release-test で停止対象の照会と隔離確認の起動番号違い、未照会の確認を拒否。modules-delegate-replay と modules-effect-replay で前回の起動の要求を3ポート、計10件確認。system-operations-test ではポート17の試験で転送を許可した全64件を次の起動で拒否。他の構成を含む全要求の拒否は未確認 |
 | T47–T48 | 列挙の再現性、未登録機器と直接操作 | T47 はオブジェクト射影の全6順列で判定・依存・燃料を照合（invariant_test）。2オブジェクトと2型3辺の全120順列で、全件検証と証票再利用時の条件付き列挙、許可から拒否への変更、依存記録、燃料の境界を照合（boot_registry_test）。他のグラフや規則への一般化は未検証。T48 の一部を設定試験と専用 VM で確認。直接割り当て拡張では、署名済みの未登録プロファイルを起動前に拒否（system-profile-reject-test、system-input-profile-reject-test）。設定での raw 指定はブロック、表示、入力、NVMe で拒否。原案の完全仲介とは区別する |
@@ -1088,6 +1088,13 @@ Domain 3 は内容を検査して元のフレームを返す。IPM は閉鎖後�
 フレーム全体を照合する。これは試験用 VM の応答であり、機器からの送信や外部への到達を
 証明しない。通常起動のアプリには通信権限を追加しない。
 
+`bash mboot/scripts/test-ea-status.sh network-replay` は同じ構成で VM を2回起動する。
+通信相手は初回の試験用応答27バイトを記録し、2回目は起動番号の8バイトだけが違うことを
+確かめてから初回の応答を先に返す。IPM は通知に含まれる起動番号を発行記録と照合する。
+旧応答を拒否した後、同じ送信要求の再提示には結果不明を返す。今回の応答を受けた後の
+再提示では確定した結果を返す。どちらの起動でも引き渡しと消費は各1回に限る。
+`EA_EVIDENCE_DIR` を指定すると2回目の試験ディレクトリに両方のログを保存する。
+
 受信側では方向・プロトコルの違う開設要求、開設前の到着、ポート違い、
 旧起動世代と旧世代の担当を拒否する。Domain 3 からの8件のうち3件だけを預かる。
 最初の版は開示時に失効させ、破棄後の再登録も拒否する。
@@ -1117,6 +1124,8 @@ EA01 の受付台帳で処理する。登録元が確定した宛先、ポート
 認可中に期限の参照先が変わった場合も閉鎖しない。独立した CONTROL_STOP は維持する。
 送信権限では閉鎖できない。閉鎖後も旧送信の結果が不明な間は停止完了とせず、確認応答による破棄を拒否する。
 通常の閉鎖権限が期限切れで8件の記録が埋まっても、予約済みの CONTROL_STOP を利用できる。
+遅延通知では起動世代、受取先、送信権限を含む発行時の記録を照合する。
+認可中に受付や期限の参照先が変わった場合は引き渡さない。
 登録時の送信主体、受付、返信先、アダプター、送信端点、アドレス形式とアドレスとポートを
 認可の前後に照合する。`registration_fixes_the_route` は送信間に宛先や担当を変更しても
 新しい送信枠を消費せず、元の要求の受付記録が残ることを検査する。

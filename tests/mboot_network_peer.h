@@ -23,6 +23,38 @@ static void inject_packet(uint64_t epoch, uint8_t version, uint16_t port, const 
 	peer_exchange(sizeof(frame), accepted);
 }
 
+#ifdef IPM_TEST_PRIOR_DATAGRAM
+/* 先行起動の実際の応答を再提示する。起動番号以外は全バイト同一とする。 */
+static void replay_receipt(const uint8_t *frame, size_t size) {
+	static const uint8_t prior[] = {IPM_TEST_PRIOR_DATAGRAM};
+	_Static_assert(sizeof(prior) == sizeof(struct network_test_frame), "prior datagram size");
+	if (ipm_read_le64(prior) == ipm_read_le64(frame) || memcmp(prior + 8, frame + 8, size - 8))
+		finish(215);
+	uint8_t current[sizeof(prior)];
+	memcpy(current, frame, size);
+	memcpy(mailbox + MailboxPrefix, prior, size);
+	peer_exchange(size, false);
+	memcpy(mailbox + MailboxPrefix, current, size);
+	report("EA network: prior boot receipt rejected\n");
+}
+#endif
+
+/* 固定データだけを使う試験用フレームを次の起動に渡す。 */
+static void report_receipt(const uint8_t *frame, size_t size) {
+	static const char digits[] = "0123456789abcdef";
+	static const char prefix[] = "EA network: UDP receipt ";
+	char line[sizeof(prefix) + 2 * sizeof(struct network_test_frame) + 1];
+	memcpy(line, prefix, sizeof(prefix) - 1);
+	size_t at = sizeof(prefix) - 1;
+	for (size_t i = 0; i < size; ++i) {
+		line[at++] = digits[frame[i] >> 4];
+		line[at++] = digits[frame[i] & 15];
+	}
+	line[at++] = '\n';
+	line[at] = 0;
+	report(line);
+}
+
 /* 試験専用の通信相手。外部の機器は使わず、受け取った要求に一度だけ応答する。 */
 static void test_network_peer(void) {
 	uint64_t size = 0;
@@ -36,6 +68,11 @@ static void test_network_peer(void) {
 	if (size != 16 + sizeof(expected) || ipm_read_le64(mailbox) != 4 || ipm_read_le64(mailbox + 8) != 1 ||
 	    ipm_read_le64(frame) != system_generation(1) || ipm_read_le64(frame + 8) != 5 ||
 	    memcmp(frame + 16, expected, sizeof(expected))) finish(202);
+
+#ifdef IPM_TEST_PRIOR_DATAGRAM
+	replay_receipt(frame, size);
+#endif
+	report_receipt(frame, size);
 
 	/* 起動番号と要求番号を含む元のフレームをそのまま返す。 */
 	peer_exchange(size, true);

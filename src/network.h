@@ -9,8 +9,8 @@
 #include "network_open.h"
 
 typedef struct ipm_send_ticket {
-	ipm_ea01_ref_t scope, principal, endpoint, buffer, adapter;
-	uint64_t serial, version, offset, length;
+	ipm_ea01_ref_t scope, principal, recipient, authority, endpoint, buffer, adapter;
+	uint64_t reference_epoch, serial, version, offset, length;
 	ipm_network_address_t address;
 	uint16_t port;
 	uint8_t protocol;

@@ -108,6 +108,9 @@ static bool prepare(const ipm_network_t *net, const ipm_ea01_submit_t *submit, i
 	ticket->adapter = net->adapter;
 	ticket->scope = net->scope->config.scope;
 	ticket->principal = submit->principal;
+	ticket->recipient = net->scope->config.recipient;
+	ticket->authority = submit->authority;
+	ticket->reference_epoch = epoch;
 	ticket->serial = submit->serial;
 	ticket->version = net->version;
 	ticket->protocol = IpmUdp;
@@ -184,12 +187,15 @@ ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *subm
 	    !registered_route(net) || !prepare(net, submit, &ticket))
 		return denied;
 
+	ipm_ea01_scope_t *scope = net->scope;
+	ipm_time_limit_t *limit = net->limit;
 	memcpy(net->snapshot, net->input.data + ticket.offset, (size_t)ticket.length);
-	if (!net->authorize(net->context, submit, &ticket) || !bound(net) || net->closed || net->uncertain ||
+	if (!net->authorize(net->context, submit, &ticket) || scope != net->scope ||
+	    !bound(net) || net->closed || net->uncertain ||
 	    net->scope->config.controls.records[0].closed || !registered_route(net) || !same_route(net, &ticket) ||
 	    !same_ref(net->buffer, ticket.buffer) || net->version != ticket.version ||
 	    !same_ref(ticket.scope, net->scope->config.scope) || !same_ref(ticket.principal, net->scope->config.owner) ||
-	    !net->packets || net->bytes < ticket.length || !ipm_time_permits(net->limit) ||
+	    !net->packets || net->bytes < ticket.length || limit != net->limit || !ipm_time_permits(limit) ||
 	    !ipm_ea01_begin_handoff(net->scope))
 		return denied;
 
@@ -203,6 +209,8 @@ ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *subm
 
 static bool same_packet(const ipm_send_ticket_t *a, const ipm_send_ticket_t *b) {
 	return same_ref(a->scope, b->scope) && same_ref(a->principal, b->principal) &&
+	       same_ref(a->recipient, b->recipient) && same_ref(a->authority, b->authority) &&
+	       a->reference_epoch == b->reference_epoch &&
 	       same_ref(a->endpoint, b->endpoint) && same_ref(a->buffer, b->buffer) &&
 	       same_ref(a->adapter, b->adapter) && a->serial == b->serial && a->version == b->version &&
 	       a->offset == b->offset && a->length == b->length &&
@@ -215,6 +223,9 @@ static bool observe_packet(ipm_network_t *net, ipm_ea01_ref_t sender,
 	if (!net->uncertain || !ticket || !same_ref(sender, net->ticket.adapter) ||
 	    !same_packet(ticket, &net->ticket) || !same_ref(ticket->principal, net->scope->config.owner) ||
 	    !same_ref(ticket->scope, net->scope->config.scope) ||
+	    !same_ref(ticket->recipient, net->scope->config.recipient) ||
+	    !same_ref(ticket->authority, net->request.authority) ||
+	    ticket->reference_epoch != net->scope->config.reference_epoch ||
 	    (result != IpmNetworkAccepted && result != IpmNetworkRefused))
 		return false;
 

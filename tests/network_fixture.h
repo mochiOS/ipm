@@ -52,7 +52,10 @@ static ipm_network_result_t take_datagram(void *context, const ipm_send_ticket_t
 	frame->family = ticket->address.family;
 	frame->protocol = ticket->protocol;
 	memcpy(frame->address, ticket->address.bytes, sizeof(frame->address));
-	network_test_encode(frame, datagram.scope.config.reference_epoch, ticket->serial, ticket->port, bytes);
+	if (ticket->reference_epoch != datagram.scope.config.reference_epoch ||
+	    ticket->recipient.id != 1 || ticket->recipient.generation != 1 ||
+	    ticket->authority.id != 8 || ticket->authority.generation != 1) finish(216);
+	network_test_encode(frame, ticket->reference_epoch, ticket->serial, ticket->port, bytes);
 
 	datagram.receipt = *ticket;
 	memcpy(mailbox, frame, sizeof(datagram.frame));
@@ -76,22 +79,43 @@ static void network_request(ipm_ea01_scope_t *scope) {
 	if (call(Send, 11, length)) finish(175);
 }
 
-/* 完了は元の担当と引き渡した送信内容の両方が一致した場合だけ受理する。 */
-static void settle_datagram(ipm_network_t *net) {
+/* 起動番号は受信した値を台帳で照合する。他のフィールドは送信時の写しと一致させる。 */
+static ipm_ea01_ref_t receive_datagram_receipt(ipm_send_ticket_t *receipt) {
 	const uint64_t bit = UINT64_C(1) << 12;
 	if (call(WaitMailbox, bit, 0) != bit) finish(206);
 	const uint64_t size = call(Receive, 12, 0);
 	const ipm_ea01_ref_t peer = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
+	const uint8_t *frame = mailbox + MailboxPrefix;
 	if (size != sizeof(datagram.frame) || peer.id != 3 || peer.generation != 1 ||
-	    memcmp(mailbox + MailboxPrefix, &datagram.frame, sizeof(datagram.frame))) finish(207);
+	    memcmp(frame + 8, (const uint8_t *)&datagram.frame + 8, size - 8)) finish(207);
 
-	ipm_send_ticket_t other = datagram.receipt;
+	*receipt = datagram.receipt;
+	receipt->reference_epoch = ipm_read_le64(frame);
+	return peer;
+}
+
+static void settle_datagram(ipm_network_t *net) {
+	ipm_send_ticket_t receipt;
+#ifdef IPM_TEST_NETWORK_REPLAY
+	const ipm_ea01_ref_t old = receive_datagram_receipt(&receipt);
+	if (!receipt.reference_epoch || receipt.reference_epoch == datagram.receipt.reference_epoch ||
+	    ipm_network_observe(net, old, &receipt, IpmNetworkAccepted) ||
+	    !net->uncertain || datagram.handoffs != 1 || memcmp(net->snapshot, "abc", 3)) finish(217);
+	mailbox[0] = 0;
+	if (call(Send, 12, 1)) finish(218);
+#endif
+	/* 正しい応答を照合する前の再送は、閉鎖後でも結果不明のまま返す。 */
+	network_request(&datagram.scope);
+	if (!net->uncertain || datagram.handoffs != 1) finish(219);
+
+	const ipm_ea01_ref_t peer = receive_datagram_receipt(&receipt);
+	ipm_send_ticket_t other = receipt;
 	other.port++;
 	if (ipm_network_stop_status(net, net->endpoint) != IpmEa01ControlDraining ||
 	    ipm_network_observe(net, (ipm_ea01_ref_t){3, 2}, &datagram.receipt, IpmNetworkAccepted) ||
 	    ipm_network_observe(net, peer, &other, IpmNetworkAccepted) ||
-	    !ipm_network_observe(net, peer, &datagram.receipt, IpmNetworkAccepted) ||
-	    ipm_network_observe(net, peer, &datagram.receipt, IpmNetworkAccepted)) finish(179);
+	    !ipm_network_observe(net, peer, &receipt, IpmNetworkAccepted) ||
+	    ipm_network_observe(net, peer, &receipt, IpmNetworkAccepted)) finish(179);
 
 	mailbox[0] = 1;
 	if (call(Send, 12, 1)) finish(208);
@@ -150,7 +174,6 @@ static void exercise_network(uint64_t epoch) {
 	if (datagram.scope.config.recipient.generation != 2 || datagram.control.closed ||
 	    net->closed || !net->uncertain || memcmp(net->snapshot, "abc", 3)) finish(213);
 	datagram.scope.config.recipient.generation = 1;
-	network_request(&datagram.scope);
 	network_request(&datagram.scope);
 	settle_datagram(net);
 
