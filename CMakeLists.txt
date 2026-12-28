@@ -38,6 +38,7 @@ set(IPM_CORE_SOURCES
         src/input.c
         src/ipc.c
         src/network.c
+        src/network_receive.c
         src/memory.c
         src/memory_claim.c
         src/frame_access.c
@@ -61,7 +62,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian device exec_review frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network repair invariant stream)
+foreach (test_name IN ITEMS endian device exec_review frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network network_receive repair invariant stream)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
@@ -90,11 +91,11 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(ipm_frame_access_test PRIVATE "LINKER:--wrap=ipm_code_matches")
     target_compile_definitions(ipm_frame_access_test PRIVATE IPM_TEST_VERIFY_INTERLEAVING)
 
-    foreach (target IN ITEMS ipm_delegation_test ipm_query_test ipm_network_test ipm_storage_test ipm_directory_test ipm_file_binding_test)
+    foreach (target IN ITEMS ipm_delegation_test ipm_query_test ipm_network_test ipm_network_receive_test ipm_storage_test ipm_directory_test ipm_file_binding_test)
         target_link_libraries(${target} PRIVATE Threads::Threads)
         target_compile_definitions(${target} PRIVATE IPM_TEST_CONCURRENCY _POSIX_C_SOURCE=200809L)
     endforeach ()
-    foreach (target IN ITEMS ipm_storage_test ipm_storage_read_test ipm_file_binding_test ipm_data_volume_test ipm_network_test)
+    foreach (target IN ITEMS ipm_storage_test ipm_storage_read_test ipm_file_binding_test ipm_data_volume_test ipm_network_test ipm_network_receive_test)
         target_compile_definitions(${target} PRIVATE IPM_TEST_POSIX _POSIX_C_SOURCE=200809L)
     endforeach ()
 endif ()

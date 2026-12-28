@@ -1,0 +1,57 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_NETWORK_RECEIVE_H
+#define IPM_NETWORK_RECEIVE_H
+
+#include "network.h"
+
+/* 受信元のアドレスはパケットの属性。アダプターの識別には保護された通信元を使う。 */
+typedef struct ipm_datagram {
+	ipm_ea01_ref_t endpoint;
+	uint64_t epoch, version;
+	uint8_t address[4];
+	uint16_t port;
+	uint8_t protocol;
+	ipm_cbor_span_t bytes;
+} ipm_datagram_t;
+
+typedef struct ipm_receive_grant {
+	ipm_ea01_ref_t scope, principal, authority, recipient, endpoint, buffer;
+	uint64_t serial, version, length;
+} ipm_receive_grant_t;
+
+typedef enum ipm_receive_boundary { IpmReceiveRequest, IpmReceiveDisclosure } ipm_receive_boundary_t;
+
+/* 受信専用の IPv4/UDP 端点。開示先は登録済みの同期処理に限る。
+ * deliver は戻る前に受取先へ一度だけ複製し、参照を保持しない。 */
+typedef struct ipm_receive_policy {
+	ipm_ea01_ref_t endpoint, adapter, buffer;
+	uint8_t address[4];
+	uint16_t port;
+	uint64_t packets, bytes;
+	struct ipm_time_limit *limit;
+	bool (*authorize)(void *, ipm_receive_boundary_t, const ipm_receive_grant_t *);
+	void (*deliver)(void *, const ipm_receive_grant_t *, ipm_cbor_span_t);
+	/* 通常閉鎖の CONTROL は RECEIVE と分け、未登録なら固定停止だけを許可する。 */
+	bool (*authorize_close)(void *, const ipm_ea01_submit_t *, ipm_ea01_ref_t);
+	struct ipm_time_limit *close_limit;
+	void *context;
+} ipm_receive_policy_t;
+
+typedef struct ipm_network_receiver {
+	ipm_ea01_scope_t scope;
+	ipm_receive_policy_t policy;
+	uint64_t version;
+	size_t length;
+	bool bound, closed;
+	uint8_t snapshot[IpmDatagramLimit];
+} ipm_network_receiver_t;
+
+bool ipm_network_bind_receiver(ipm_network_receiver_t *, const ipm_receive_policy_t *,
+			       const ipm_ea01_scope_config_t *);
+bool ipm_network_arrive(ipm_network_receiver_t *, ipm_ea01_ref_t adapter, const ipm_datagram_t *);
+
+#endif
