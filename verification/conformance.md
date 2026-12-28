@@ -3203,6 +3203,18 @@ mBoot の公開が1回であること、System による読み取り、親の停
 
 ### 第31.4節の割り当て解除
 
+メモリ復旧契約を使わない IPM は、メモリ操作用の窓に memory_unmap を登録する。
+mBoot が起動時に端点を確認した System のポート 11 から、既存の停止資格を使う。
+参照は発行順に 21 から始まり、世代は起動番号とする。解除後に同じ世代で番号を再利用しない。
+通常の権限には UNLINK を追加していない。ポート 11 を持たないデスクトップ設定では
+この窓を使えない。ポート 17 の照会や論理操作にメモリ操作の権限は含まれない。
+
+「scripts/test-ea-status.sh window-unmap」と「multi-window-unmap」は System 側だけで
+解除要求を追加する。前者は service、後者は multi と同一条件で IPM をビルドする。
+同じ構成で各試験の sha256 にある IPM.ELF が一致し、SYSTEM.ELF が異なることを照合する。
+親の制限は parent-cutoff と multi-parent-cutoff で検査する。解除を始めた表の旧計画は
+再認可しない。
+
 mBoot で「scripts/test-ea-status.sh memory-unmap」を実行する。memory-share-map と同じ
 1 件の固定割り当てに、起動番号を世代とする割り当て参照を登録する。System は
 割り当て要求の応答を ACK で回収してから memory_unmap を送る。異なる世代は拒否し、
@@ -3247,7 +3259,7 @@ unmap_before_capacity_requires_a_confirmed_row で検査する。
 
 対象は DMA と競合しない固定枠の CPU 割り当てだけ。共有の所有権移転や物理資源の
 回収は行わない。解除した枠の再利用、一般の規則から割り当ての寿命を参照する機能、
-通常起動での解除窓口の登録は未対応。
+メモリの再発行を伴う復旧契約と個別解除の併用、デスクトップ版 mnu からの利用は未対応。
 
 ### メモリ割り当て要求の確定前検査
 

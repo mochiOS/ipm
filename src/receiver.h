@@ -527,14 +527,14 @@ static bool shorten_parent(void *context, ipm_ea01_ref_t target) {
 }
 #endif
 
-/* 停止応答を失ったまま次の要求や受信待ちへ進まない。再試行でも不明なら監視を終了する。 */
-#ifdef IPM_TEST_MULTI_UNMAP
+#if IPM_MAPPING_LIMIT > 1 && !defined(IPM_RECOVERY)
 static bool release_mapping_row(void *context, size_t index, uint64_t epoch) {
 	const ipm_eap1_status_session_t *session = context;
 	return call3(ReleaseMapping, index, session->boot_epoch, epoch) == 0;
 }
 #endif
 
+/* 停止応答を失ったまま次の要求や受信待ちへ進まない。再試行でも不明なら監視を終了する。 */
 static void require_memory_stop(ipm_memory_policy_t *policy) {
 	if (policy->quarantined && !policy->gate_closed && !ipm_memory_confirm_quarantine(policy))
 		finish(91);
@@ -720,11 +720,12 @@ static ipm_memory_capability_t serve(
 	session->boot_epoch = boot_clock.boot_epoch;
 	if (!session->boot_epoch) finish(49);
 	config.reference_epoch = session->boot_epoch;
-#if defined(IPM_TEST_UNMAP) || defined(IPM_TEST_MULTI_UNMAP)
+#ifndef IPM_RECOVERY
+	/* メモリ窓の既存の停止資格を使う。再発行を伴う構成は復旧用の世代管理を優先する。 */
 	ipm_mapping_release_t release = {
 		.mapping = {21, session->boot_epoch}, .scope = config.scope,
 		.control = &control, .observe = observe_mapping};
-#ifdef IPM_TEST_MULTI_UNMAP
+#if IPM_MAPPING_LIMIT > 1
 	release.release_row = release_mapping_row;
 #endif
 	policy.release = &release;

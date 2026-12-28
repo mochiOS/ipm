@@ -1260,12 +1260,14 @@ static void unmap_before_capacity_requires_a_confirmed_row(void) {
 		wrong.arguments.data = absent;
 		Assert(ipm_memory_issue(&test.policy, &wrong).phase == IpmEa01NotIssued);
 		Assert(!test.closes && !release.released && release.phase == IpmMappingLive);
+		Assert(ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
 
 		test.closes = confirmed;
 		const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &valid);
 		Assert(result.phase == (confirmed ? IpmEa01Completed : IpmEa01IssuedUnknown));
 		Assert(release.phase == (confirmed ? IpmMappingStopped : IpmMappingClosing));
 		Assert(release.released == confirmed && test.policy.quarantined == !confirmed);
+		Assert(!ipm_memory_reauthorize(&test.policy, &test.mapping, request.authority));
 		Assert(ipm_memory_issue(&test.policy, &valid).phase == IpmEa01NotIssued);
 		Assert(test.closes == confirmed + 1 && test.issued == 1);
 		Assert(test.objects[4].value.capability.remaining == 2);

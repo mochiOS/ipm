@@ -301,8 +301,13 @@ static ipm_ea01_reason_t check_candidate(const ipm_memory_policy_t *policy,
 /* 旧計画の写しからアクセス条件を再構築する。再発行や残高の復元は行わない。 */
 bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mapping_t *previous,
 			    ipm_ea01_ref_t authority) {
-	if (!policy || policy->share || policy->release || !previous || !policy->plan_size || policy->quarantined ||
+	if (!policy || policy->share || !previous || !policy->plan_size || policy->quarantined ||
 	    !previous->count || previous->count > IpmMemoryMaxLineage) return false;
+
+	/* 解除を開始した表から旧計画を再認可しない。発行準備中の親権限の再検査は維持する。 */
+	const ipm_mapping_release_t *release = policy->release;
+	if (release && (release->released || (release->phase != IpmMappingUnused && release->phase != IpmMappingLive)))
+		return false;
 
 	ipm_invalidate(&policy->registry);
 	if (!ipm_memory_certify(policy)) return false;
