@@ -365,6 +365,8 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	/* 専用機器は予約中。実行ページの許可が済むまでドライバーは入場しない。 */
 	if (result == CodeSubmit && !isolated.count && !block_lease)
 		result = decide_code(boot_epoch);
+	if (block_lease && result == ExecSubmit)
+		result = decide_exec(exec);
 	while (!block_lease) {
 		if (result == ExecSubmit)
 			result = decide_exec(exec);
