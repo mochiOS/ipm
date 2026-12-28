@@ -209,7 +209,10 @@ static void retire_recipient(bool delivered) {
 }
 #endif
 
-static void exercise_ipc(uint64_t epoch) {
+static void exercise_ipc(uint64_t epoch, const ipm_boot_rules_t *rules) {
+#ifndef IPM_TEST_IPC_GENERATION
+	(void)rules;
+#endif
 	const ipm_ea01_scope_config_t app = endpoint(&app_side, 3, epoch);
 	const ipm_ea01_scope_config_t system = endpoint(&system_side, 1, epoch);
 	const ipm_ipc_policy_t policy = {
@@ -314,7 +317,7 @@ static void exercise_ipc(uint64_t epoch) {
 	static const char message[] = "IPM: two sends charged, one receipt, unread unit cancelled\n";
 #endif
 #ifdef IPM_TEST_IPC_GENERATION
-	register_successor(epoch);
+	register_successor(epoch, rules);
 	reuse_service_storage(epoch);
 	check_control_generation(epoch, false);
 	static const char reclaimed[] = "IPM: final ACKs released cleared storage and retained stop evidence\n";

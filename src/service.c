@@ -4,6 +4,7 @@
  */
 
 #include "service.h"
+#include "boot_policy.h"
 #include "ea01_gate.h"
 #include "ea01_pending.h"
 #include "ea01_ref.h"
@@ -93,14 +94,51 @@ static ipm_ea01_result_t issue_renewal(void *context, const ipm_ea01_submit_t *s
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
+/* mBoot が検証したモジュールと IPM の初期検査を通った読取り専用の宣言に限定する。 */
+static bool renewal_declared(const ipm_boot_rules_t *rules, const ipm_service_rule_t *rule) {
+	if (!rules || !rules->count || rules->count > MaxBootRules ||
+	    rules->initial.count > IpmInvariantCapacity || rules->external_count != 4 ||
+	    rule->authority.generation != 1 || rule->holder.generation != 1) return false;
+
+	const struct { const char *name; uint64_t value; } fields[] = {
+		{"::contract::RenewalService", rule->previous.id},
+		{"::contract::RenewalGeneration", rule->previous.generation},
+		{"::contract::RenewalHolder", rule->holder.id},
+		{"::contract::RenewalAuthority", rule->authority.id}};
+	uint32_t required = 0;
+	for (size_t i = 0; i < rules->initial.count; i++) {
+		const ipm_fact_t *fact = &rules->initial.facts[i];
+		if (!ipm_external_kind(fact->kind)) continue;
+		if (!ipm_external_fact(fact) || fact->ref.id < 32 || fact->ref.id > 35) return false;
+
+		const size_t index = fact->ref.id - 32;
+		const ipm_cbor_span_t type = rules->external[fact->kind - IpmExternal];
+		const uint32_t bit = 1u << fact->kind;
+		size_t length = 0;
+		while (fields[index].name[length]) length++;
+		if ((required & bit) || !type.data || type.len != length ||
+		    memcmp(type.data, fields[index].name, type.len) || fact->state != fields[index].value)
+			return false;
+		required |= bit;
+	}
+
+	/* 四つの値をまとめて検査した不変条件が必要。型の宣言だけでは許可しない。 */
+	if (required != (UINT32_MAX << IpmExternal)) return false;
+	for (size_t i = 0; i < rules->count; i++) {
+		if (rules->rules[i] && (rules->reads[i] & required) == required) return true;
+	}
+	return false;
+}
+
 bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *service,
+			      const struct ipm_boot_rules *rules,
 			      const ipm_service_rule_t *rule) {
 	if (!renewal || renewal->service || !rule || !rule->epoch || !service || service->epoch != rule->epoch ||
 	    service->active || service->channel || !valid_ref(rule->previous) ||
 	    !same_ref(rule->previous, service->ref) || rule->previous.generation == UINT64_MAX ||
 	    !valid_ref(rule->authority) || !valid_ref(rule->holder) || !valid_ref(rule->scope) ||
 	    !valid_ref(rule->control) || !valid_ref(rule->supervisor) ||
-	    same_ref(rule->authority, rule->previous)) return false;
+	    same_ref(rule->authority, rule->previous) || !renewal_declared(rules, rule)) return false;
 
 	for (const ipm_ipc_t *old = service->retired; old; old = old->previous) {
 		if (same_ref(rule->authority, old->send_authority) || same_ref(rule->authority, old->receive_authority) ||

@@ -35,7 +35,9 @@ typedef struct ipm_service_renewal {
 	bool consumed;
 } ipm_service_renewal_t;
 
+struct ipm_boot_rules;
 bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *service,
+			      const struct ipm_boot_rules *rules,
 			      const ipm_service_rule_t *rule);
 
 /* 認可済みの変更を直列に反映する内部処理。登録だけでは通信できない。 */

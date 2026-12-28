@@ -1,0 +1,42 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include <effect.idl>
+
+module contract {
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct RenewalService { uint64 state; };
+
+    @ea::reference("::contract::RenewalService")
+    struct RenewalServiceRef { ea::ObjectRef value; };
+
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct RenewalGeneration { uint64 state; };
+
+    @ea::reference("::contract::RenewalGeneration")
+    struct RenewalGenerationRef { ea::ObjectRef value; };
+
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct RenewalHolder { uint64 state; };
+
+    @ea::reference("::contract::RenewalHolder")
+    struct RenewalHolderRef { ea::ObjectRef value; };
+
+    @ea::object_type
+    @ea::lifecycle(ea::EXPLICIT)
+    struct RenewalAuthority { uint64 state; };
+
+    @ea::reference("::contract::RenewalAuthority")
+    struct RenewalAuthorityRef { ea::ObjectRef value; };
+
+    interface Rules {
+        @ea::invariant
+        @ea::reads("::contract::RenewalService,::contract::RenewalGeneration,::contract::RenewalHolder,::contract::RenewalAuthority")
+        ea::PolicyResult renewal();
+    };
+};
