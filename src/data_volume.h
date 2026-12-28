@@ -34,6 +34,7 @@ typedef struct ipm_data_policy {
 	ipm_resource_ref_t client, adapter, group;
 	uint64_t first, sectors, boot_epoch;
 	uint32_t rights;
+	bool directory_reserved;
 	/* 専用媒体の先頭を原点とする共通空間。ファイル表と対で登録する。 */
 	ipm_resource_ref_t space;
 	struct ipm_storage_registry *files;
@@ -63,7 +64,7 @@ typedef struct ipm_data_volume {
 	ipm_data_request_t pending;
 	/* ファイル経由では書き込みと直後の同期まで同じ受付枠を使う。 */
 	struct ipm_storage *writer;
-	bool busy, metadata_pending;
+	bool busy, metadata_pending, directory_write;
 	/* 停止時に pending が残り、正当な失敗報告もなければ結果は不明。 */
 	bool stopped, reported_failure;
 	ipm_data_writes_t unflushed;
@@ -89,6 +90,8 @@ bool ipm_data_verify_metadata(ipm_data_volume_t *volume);
 
 /* 制御ページは最初に入力の写しを置き、以降は専用 VM の報告にだけ使う。 */
 bool ipm_data_transfer_file(struct ipm_storage *file);
+/* IPM の私有領域にある旧版と確定候補だけを受け取る。媒体位置は指定できない。 */
+bool ipm_data_replace_directory(ipm_data_volume_t *volume, const uint8_t *before, const uint8_t *after);
 void ipm_data_reject_read(ipm_data_volume_t *volume);
 void ipm_data_stop(ipm_data_volume_t *volume);
 

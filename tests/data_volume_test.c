@@ -5,11 +5,11 @@
 
 #include "../src/data_volume.h"
 #include "framework/test.h"
+#include <string.h>
 
 #ifdef IPM_TEST_POSIX
 #include <stdio.h>
 #include <unistd.h>
-#include <string.h>
 #endif
 
 static const ipm_device_contract_t contract = {
@@ -150,6 +150,111 @@ static void inventory_and_frames(void) {
 	Assert(!ipm_data_dispatch(&volume, frame, sizeof(frame)));
 	Assert(volume.stopped && !volume.reported_failure && volume.pending.serial == 2);
 	Assert(volume.last_write == 1 && !volume.flushed_write);
+}
+
+enum directory_fault { NoFault, WrongBase, MissingFlush, WrongReadback, WrongExtent };
+static enum directory_fault fault;
+static unsigned rejections;
+static uint8_t page[4096], media[4096], candidate[4096];
+static const uint8_t empty[4096];
+
+static uint64_t report_directory(void) {
+	const ipm_data_request_t request = volume.pending;
+	memset(page, 0, sizeof(page));
+	page[0] = 2;
+	page[1] = 2;
+	page[2] = 1;
+	page[4] = 2;
+	page[8] = 1;
+	page[16] = request.serial;
+	page[24] = request.lba;
+	page[25] = request.lba >> 8;
+	page[26] = request.lba >> 16;
+	page[32] = request.sectors;
+	page[36] = request.operation;
+	page[40] = 42;
+	page[48] = volume.exchange + 1;
+	if (fault == WrongExtent && request.operation == IpmDataWrite) page[24] ^= 1;
+	return DataSubmit;
+}
+
+static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
+	Assert(c == volume.exchange);
+	if (number == DataFileRejected) {
+		Assert(volume.stopped && a == volume.issued && b == policy.boot_epoch);
+		rejections++;
+		return 0;
+	}
+	if (number == DataDefer) return 0;
+	if (number == DataResume) return DataSubmit;
+	if (number == DataMetadataRead) return report_directory();
+
+	if (number == DataDecide) {
+		Assert(b == policy.boot_epoch);
+		if (!a) return 1;
+		if (volume.issued == 1) memset(page, 0, sizeof(page));
+		if (volume.issued == 2 || volume.issued == 5) memcpy(page, media, sizeof(page));
+		if (volume.issued == 5 && fault == WrongReadback) page[4095] ^= 1;
+		if (volume.pending.operation != IpmDataFlush) return 0;
+		return fault == MissingFlush ? 1 : report_directory();
+	}
+
+	Assert(a == volume.pending.serial && a == volume.issued);
+	Assert(b == ((UINT64_C(8) << 32) | (IpmDataSectors - 8)));
+	Assert(!ipm_data_replace_directory(&volume, empty, candidate));
+	if (number == DataFileWrite) {
+		Assert(a == 3 && !memcmp(page, candidate, sizeof(page)));
+		memcpy(media, page, sizeof(page));
+	} else {
+		Assert(number == DataFileRead && (a == 2 || a == 5));
+	}
+	return report_directory();
+}
+
+static void directory_round_trip(void) {
+	const uint8_t inventory[48] = {
+		4, 3, 7, 1, 24, 0, 0xf4, 0x1a, 0x42, 0x10,
+		[12] = 2, [16] = 1, [34] = 4, [40] = 1, [44] = 1,
+	};
+	const ipm_data_metadata_t range = {.offset = 1028, .size = 4};
+	ipm_data_policy_t fixed = policy;
+	fixed.group.generation = 1;
+	fixed.first = 0;
+	fixed.sectors = IpmDataSectors - IpmDirectorySectors;
+	fixed.directory_reserved = true;
+	fixed.metadata = &range;
+	fixed.metadata_count = 1;
+	fixed.call = directory_call;
+	fixed.page = page;
+	candidate[4095] = 42;
+
+	for (fault = NoFault; fault <= WrongExtent; ++fault) {
+		table = (ipm_device_table_t){0};
+		volume = (ipm_data_volume_t){0};
+		rejections = 0;
+		memset(media, 0, sizeof(media));
+		if (fault == WrongBase) media[0] = 1;
+
+		const ipm_device_lease_t *lease = ipm_device_bind_data(&table, inventory, sizeof(inventory));
+		Assert(ipm_data_open(&volume, &fixed, &table, lease, 0));
+		Assert(!ipm_data_replace_directory(&volume, empty, candidate));
+		Assert(ipm_data_verify_metadata(&volume));
+		Assert(!ipm_data_replace_directory(&volume, page, candidate));
+		Assert(!ipm_data_replace_directory(&volume, empty, page + 1));
+		Assert(!ipm_data_replace_directory(&volume, empty, (const uint8_t *)&volume));
+		Assert(!ipm_data_replace_directory(&volume, empty, empty));
+		Assert(volume.issued == 1);
+
+		Assert(ipm_data_replace_directory(&volume, empty, candidate) == (fault == NoFault));
+		Assert(volume.stopped == (fault != NoFault));
+		Assert(rejections == (fault == WrongBase || fault == WrongReadback));
+		Assert(!volume.busy && !memcmp(page, empty, sizeof(page)));
+		if (fault == WrongBase) Assert(volume.issued == 2 && !volume.last_write);
+		if (fault == MissingFlush) Assert(volume.pending.operation == IpmDataFlush && !volume.flushed_write);
+		if (fault == WrongExtent) Assert(!volume.last_write && volume.pending.serial == 3);
+		if (fault == NoFault) Assert(volume.issued == 5 && volume.flushed_write == 3);
+		if (fault != NoFault) Assert(!ipm_data_replace_directory(&volume, empty, candidate));
+	}
 }
 
 static void ordinary_io_excludes_directory(void) {
@@ -512,6 +617,7 @@ int main(void) {
 	RunTest(inventory_and_frames);
 	RunTest(policy_must_fit_medium);
 	RunTest(ordinary_io_excludes_directory);
+	RunTest(directory_round_trip);
 	RunTest(extent_and_rights);
 	RunTest(owner_and_sequence);
 	RunTest(uncertain_result);

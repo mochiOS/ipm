@@ -70,6 +70,7 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 	if (data_rule.reserved_tail) {
 		if (policy.files || !count) finish(142);
 		policy.sectors -= IpmDirectorySectors;
+		policy.directory_reserved = true;
 	} else if (data_rule.parent.id && !ipm_directory_reserved(policy.files, &data_rule, boot_epoch)) {
 		finish(142);
 	}
