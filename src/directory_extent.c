@@ -128,11 +128,19 @@ size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t s
 	ipm_storage_t *file = &port->body.file;
 	const size_t length = ipm_ea01_receive(file->scope, source, request, size, reply, IpmEa01ReplyCapacity);
 	if (port->body.staged) {
+#ifdef IPM_TEST_DIRECTORY_STOP
+		/* 退避後に通常の停止処理を通す。引き渡し結果の確定までは停止完了にしない。 */
+		if (ipm_ea01_disconnect(file->scope) || !file->closed ||
+		    port->body.control.phase != IpmEa01ControlDraining) return 0;
+#endif
 		const bool copied = length && copy_read(port, reply + length);
 		port->body.staged = false;
 		const ipm_storage_delivery_t result = copied ? IpmStorageDelivered : IpmStorageNotDelivered;
 		const bool confirmed = ipm_storage_confirm_read(file, source.reply_endpoint, &file->ticket, result);
 
+#ifdef IPM_TEST_DIRECTORY_STOP
+		if (copied || !ipm_ea01_disconnect(file->scope)) return 0;
+#endif
 		/* 同じ通番の確定結果だけを取得する。返信の境界が変われば内容を破棄する。 */
 		const size_t final = confirmed ?
 			ipm_ea01_receive(file->scope, source, request, size, reply, IpmEa01ReplyCapacity) : 0;

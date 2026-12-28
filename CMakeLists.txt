@@ -439,6 +439,11 @@ if (NOT IPM_TEST_FILE_SECTOR STREQUAL "")
     target_compile_definitions(ipm_domain PRIVATE IPM_TEST_FILE_SECTOR=${IPM_TEST_FILE_SECTOR})
 endif ()
 
+option(IPM_TEST_DIRECTORY_STOP "Stop the file after verification and before reply handoff" OFF)
+if (IPM_TEST_DIRECTORY_STOP)
+    target_compile_definitions(ipm_domain PRIVATE IPM_TEST_DIRECTORY_STOP)
+endif ()
+
 option(IPM_TEST_WINDOW_MOVED "Change the input backing before the second device review" OFF)
 if (IPM_TEST_WINDOW_MOVED)
     target_compile_definitions(ipm_domain PRIVATE IPM_TEST_WINDOW_MOVED IPM_TEST_QUARANTINE_EPOCH)
