@@ -7,6 +7,7 @@
 #include "../src/frame_access.h"
 #include "../src/ea01_gate.h"
 #include "../src/memory_claim.h"
+#include "../src/process_share.h"
 #include "../src/boot_policy.h"
 #include "ea01.h"
 #include "../src/wire_write.h"
@@ -2255,7 +2256,24 @@ static void uncertain_mapping_seals_the_batch(void) {
 	Assert(test.objects[4].value.capability.remaining == 1 && test.issued == 1);
 }
 
+static void application_share_requires_signed_layout(void) {
+	uint8_t descriptor[112] = {
+		[72] = 1, [81] = 0x20, [82] = 3, [89] = 0x30, [96] = IpmMemoryRead, [104] = 1};
+	Assert(ipm_process_layout(descriptor, sizeof(descriptor), true));
+	Assert(!ipm_process_layout(descriptor, sizeof(descriptor), false));
+	Assert(!ipm_process_layout(descriptor, sizeof(descriptor) + 1, true));
+	for (size_t size = 0; size < sizeof(descriptor); ++size)
+		Assert(!ipm_process_layout(descriptor, size, true));
+
+	for (size_t i = 72; i < sizeof(descriptor); ++i) {
+		descriptor[i] ^= 2;
+		Assert(!ipm_process_layout(descriptor, sizeof(descriptor), true));
+		descriptor[i] ^= 2;
+	}
+}
+
 int main(void) {
+	RunTest(application_share_requires_signed_layout);
 	RunTest(mapping_batch_refuses_overlap_before_debit);
 	RunTest(rejected_append_preserves_the_committed_plan);
 	RunTest(changed_window_seals_partial_batch);

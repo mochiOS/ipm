@@ -6,6 +6,8 @@
 #ifndef IPM_PROCESS_H
 #define IPM_PROCESS_H
 
+#include "process_share.h"
+
 enum { ProcessPort = 20, ApplicationDomain = 3, ProcessAuthority = 14, ApplicationPrincipal = 13 };
 
 enum { ProcessControl = 1u << 12, ProcessDestroy = 1u << 5 };
@@ -142,7 +144,12 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 	};
 	if (!epoch || !policy->rules || !policy->rules->resource_count) return false;
 	const uint64_t size = call3(DescribeProcess, epoch, ApplicationDomain, 1);
-	if ((size != 64 && size != 72 && size != 88 && size != 112) ||
+#ifdef IPM_APPLICATION_SHARE
+	const bool sharing = true;
+#else
+	const bool sharing = false;
+#endif
+	if (!ipm_process_layout(page, size, sharing) ||
 	    ipm_read_le64(page) != epoch || ipm_read_le64(page + 8) != ApplicationDomain ||
 	    memcmp(page + 32, digest, sizeof(digest))) return false;
 
@@ -157,13 +164,8 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 	root->entry = ipm_read_le64(page + 16);
 	root->stack = ipm_read_le64(page + 24);
 	/* 40 MiB の VM から共有枠32 MiB、機器枠256 KiB、初期余白16バイトを除く。 */
-	const uint64_t entry = size == 112 ? 0x35000 : size == 88 ? 0x31000 : 0x10000;
+	const uint64_t entry = sharing ? 0x35000 : size == 88 ? 0x31000 : 0x10000;
 	if (root->entry != entry || root->stack != 0x7bfff0) return false;
-	if (size == 112) {
-		if (ipm_read_le64(page + 72) != 1 || ipm_read_le64(page + 80) != 0x32000 ||
-		    ipm_read_le64(page + 88) != WindowSize || ipm_read_le64(page + 96) != IpmMemoryRead ||
-		    ipm_read_le64(page + 104) != 1) return false;
-	}
 	if (size == 88 && !bind_process_ipc(root, ipm_read_le64(page + 72), ipm_read_le64(page + 80)))
 		return false;
 
