@@ -353,11 +353,17 @@ ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *subm
 	    !ipm_ea01_pending(storage->scope, submit))
 		return denied;
 
+	/* 専用領域では作成時に返した起動世代を照合する。媒体の世代と内容版は変えない。 */
+	const ipm_directory_slot_t *parent = storage->directory ? storage->directory->slot : NULL;
+	ipm_ea01_ref_t expected = storage->file;
+	if (parent && parent->policy.rule && parent->policy.rule->bind.id)
+		expected = wire_ref(expected, parent->reference_epoch);
+
 	ipm_cbor_reader_t reader = {submit->arguments.data, submit->arguments.len, 0};
 	ipm_ea01_ref_t file;
 	uint64_t count;
 	if (ipm_cbor_read_array(&reader, &count) != IpmCborOk ||
-	    !read_ref(&reader, &file) || !same_ref(file, storage->file))
+	    !read_ref(&reader, &file) || !same_ref(file, expected))
 		return denied;
 	static const char read_name[] = "::ea::core::file_read";
 	if (count == 4 && operation(submit->operation, read_name, sizeof(read_name) - 1))

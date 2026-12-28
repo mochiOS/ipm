@@ -46,7 +46,18 @@ static bool authorize(void *context, const ipm_ea01_submit_t *submit, ipm_direct
 	       ipm_directory_permits(rule, submit, action, parent, entry);
 }
 
-/* この受付から参照を外部に公開しない。別途予約・結合した行は削除対象にしない。 */
+/* 作成した名前への割り当てを許された System にだけ、確定後の参照を返す。 */
+static bool disclose(void *context, const ipm_ea01_submit_t *submit, ipm_ea01_source_t source,
+		     ipm_ea01_ref_t file) {
+	const ipm_directory_media_t *media = context;
+	const ipm_data_volume_t *volume = media->volume;
+	const ipm_directory_rule_t *rule = volume->policy.directory_rule;
+	return ipm_directory_valid_rights(rule) && rule->bind.id && !volume->pending.serial &&
+	       same_ref(source.principal, rule->system) && same_ref(source.reply_endpoint, (ipm_ea01_ref_t){17, 1}) &&
+	       same_ref(file, rule->file) && authorize(context, submit, IpmFileCreate, rule->parent, &media->entry);
+}
+
+/* 別途予約・結合した行は削除対象にしない。 */
 static bool can_unlink(void *context, ipm_ea01_ref_t file) {
 	const ipm_directory_media_t *media = context;
 	return media->entry.linked && !media->entry.bound && !media->entry.reservation &&
@@ -83,7 +94,8 @@ bool ipm_directory_bind_media(ipm_directory_catalog_t *catalog, ipm_directory_me
 
 	const ipm_directory_policy_t policy = {
 		.directory = rule->parent, .first_file = rule->file.id, .rule = rule,
-		.authorize = authorize, .can_unlink = can_unlink, .handoff = handoff, .context = media,
+		.authorize = authorize, .disclose = rule->bind.id ? disclose : NULL,
+		.can_unlink = can_unlink, .handoff = handoff, .context = media,
 	};
 	if (!ipm_directory_bind(catalog, &media->directory, &policy, &media->entry, 1, receiver)) return false;
 	media->volume = volume;
@@ -143,8 +155,16 @@ size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t s
 	ipm_ea01_ref_t scope;
 	if (!request_reference(message, size, &header, &scope) || header.kind != IpmEa01Submit) return 0;
 	const ipm_ea01_source_t source = {port->slot.owner, port->slot.recipient};
-	if (scope.id != 13 || scope.generation != volume->policy.boot_epoch)
-		return content ? 0 : ipm_directory_receive(&port->catalog, source, message, size, frame, IpmEa01ReplyCapacity);
+	if (scope.id != 13 || scope.generation != volume->policy.boot_epoch) {
+		if (content) return 0;
+
+		/* 媒体の往復で通信ページが上書きされる。要求の長さを超えて返信しない。 */
+		uint8_t reply[IpmEa01ReferenceReplyCapacity];
+		const size_t length = ipm_directory_receive(&port->catalog, source, message, size, reply, sizeof(reply));
+		if (length > size) return 0;
+		memcpy(frame, reply, length);
+		return length;
+	}
 
 	ipm_directory_extent_t *body = &port->body;
 	if (content) {
