@@ -21,7 +21,8 @@ typedef struct ipm_service {
 /* 一つの解除済みサービスに対する再登録要求。通信の権限は含まない。 */
 typedef struct ipm_service_rule {
 	uint64_t epoch;
-	ipm_ea01_ref_t previous, holder, authority;
+	ipm_ipc_peer_t requester;
+	ipm_ea01_ref_t previous, authority;
 	ipm_ea01_ref_t scope, control, supervisor;
 } ipm_service_rule_t;
 
@@ -43,6 +44,10 @@ bool ipm_service_renewal_declared(const struct ipm_boot_rules *rules, const ipm_
 bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *service,
 			      const struct ipm_memory_policy *policy,
 			      const ipm_service_rule_t *rule);
+
+size_t ipm_service_receive_renewal(ipm_service_renewal_t *renewal, uint64_t epoch,
+				   ipm_ipc_peer_t peer, const uint8_t *frame, size_t size,
+				   uint8_t *reply, size_t capacity);
 
 /* 認可済みの変更を直列に反映する内部処理。登録だけでは通信できない。 */
 bool ipm_service_register(ipm_service_t *service, uint64_t epoch, ipm_ea01_ref_t ref);

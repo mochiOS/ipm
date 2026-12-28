@@ -231,8 +231,20 @@ static void reuse_service_storage(uint64_t epoch) {
 
 static ipm_service_rule_t renewal_rule(uint64_t epoch) {
 	return (ipm_service_rule_t){
-		.epoch = epoch, .previous = first_service, .holder = {1, 1}, .authority = {22, 1},
+		.epoch = epoch, .previous = first_service, .requester = system_vm, .authority = {22, 1},
 		.scope = {21, 1}, .control = {23, 1}, .supervisor = {4, 1}};
+}
+
+/* 同じ申請を別の経路から渡しても受付や保存済みの結果に触れない。 */
+static void check_renewal_route(ipm_service_renewal_t *renewal, const uint8_t *frame, size_t size) {
+	const uint64_t epoch = service.epoch;
+	const ipm_ipc_peer_t stale = {{system_vm.vm.id, system_vm.vm.generation + 1}, SystemPort};
+	const ipm_ipc_peer_t misplaced = {system_vm.vm, AppPort};
+	uint8_t reply[IpmEa01ReplyCapacity];
+	if (ipm_service_receive_renewal(renewal, epoch ^ 1, system_vm, frame, size, reply, sizeof(reply)) ||
+	    ipm_service_receive_renewal(renewal, epoch, stale, frame, size, reply, sizeof(reply)) ||
+	    ipm_service_receive_renewal(renewal, epoch, misplaced, frame, size, reply, sizeof(reply)) ||
+	    ipm_service_receive_renewal(renewal, epoch, app_vm, frame, size, reply, sizeof(reply))) finish(194);
 }
 
 /* 再登録の申請は旧通信路の受信要求と異なる受付・権限で処理する。 */
@@ -241,6 +253,9 @@ static void request_renewal(const ipm_memory_policy_t *memory) {
 	const ipm_service_rule_t rule = renewal_rule(service.epoch);
 	if (ipm_service_bind_renewal(&renewal, &service, NULL, &rule)) finish(190);
 	ipm_service_rule_t other = rule;
+	other.requester.port = 0;
+	if (ipm_service_bind_renewal(&renewal, &service, memory, &other)) finish(190);
+	other = rule;
 	other.epoch ^= 1;
 	if (ipm_service_bind_renewal(&renewal, &service, memory, &other)) finish(190);
 	other = rule;
@@ -251,21 +266,32 @@ static void request_renewal(const ipm_memory_policy_t *memory) {
 	if (ipm_service_bind_renewal(&renewal, &service, memory, &other) ||
 	    !ipm_service_bind_renewal(&renewal, &service, memory, &rule)) finish(190);
 
-	for (unsigned i = 0; i < 5; ++i) {
+	/* 申請と再送の後、受付を停止しても結果の照会と受領確認は許す。 */
+	for (unsigned i = 0; i < 8; ++i) {
+		if (i == 5 && (renewal.records[3].serial != 4 ||
+		    renewal.records[3].result.phase != IpmEa01NotIssued ||
+		    !ipm_ea01_disconnect(&renewal.scope))) finish(193);
+
 		const size_t size = ipc_input(SystemPort);
 		const ipm_ipc_peer_t peer = incoming_peer(SystemPort);
-		const ipm_ea01_source_t source = {peer.vm, peer.vm};
+		const uint8_t *frame = mailbox + MailboxPrefix;
+		check_renewal_route(&renewal, frame, size);
+		if (i == 2 && (renewal.records[2].serial || renewal.consumed || service.active)) finish(195);
+		if (i == 6 && (renewal.scope.retired_through || renewal.records[2].serial != 3)) finish(196);
+
 		uint8_t reply[IpmEa01ReplyCapacity];
-		const size_t length = ipm_ea01_receive(&renewal.scope, source, mailbox + MailboxPrefix, size,
-						       reply, sizeof(reply));
+		const size_t length = ipm_service_receive_renewal(&renewal, service.epoch, peer, frame, size,
+								 reply, sizeof(reply));
 		const bool issued = i >= 2;
 		if (!length || renewal.consumed != issued || service.active != issued || service.channel ||
 		    !same_ref(service.ref, issued ? next_service : first_service)) finish(191);
 		memcpy(mailbox, reply, length);
 		if (call(Send, SystemPort, length)) finish(192);
 	}
-	if (renewal.records[3].serial != 4 || renewal.records[3].result.phase != IpmEa01NotIssued ||
-	    !ipm_ea01_disconnect(&renewal.scope)) finish(193);
+
+	if (renewal.scope.retired_through != 4 || !renewal.control.closed) finish(196);
+	for (size_t i = 0; i < renewal.scope.config.count; i++)
+		if (renewal.records[i].serial) finish(197);
 }
 
 /* 新しい世代の通信先には独立した受付を用意する。実機の端点は再割り当てしない。 */

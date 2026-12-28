@@ -65,8 +65,8 @@ static bool requested_renewal(const ipm_service_renewal_t *renewal, const ipm_ea
 	const ipm_service_rule_t *rule = &renewal->rule;
 	const ipm_ea01_scope_config_t *config = &renewal->scope.config;
 	if (renewal->consumed || renewal->control.closed || submit->delegated || submit->version != 1 ||
-	    !same_ref(submit->scope, rule->scope) || !same_ref(submit->principal, rule->holder) ||
-	    !same_ref(config->recipient, rule->holder) || !same_ref(submit->authority, rule->authority) ||
+	    !same_ref(submit->scope, rule->scope) || !same_ref(submit->principal, rule->requester.vm) ||
+	    !same_ref(config->recipient, rule->requester.vm) || !same_ref(submit->authority, rule->authority) ||
 	    !same_ref(renewal->control.target, rule->authority) || !same_ref(renewal->control.id, rule->control) ||
 	    submit->operation.len != sizeof(operation) - 1 ||
 	    memcmp(submit->operation.data, operation, sizeof(operation) - 1)) return false;
@@ -112,14 +112,15 @@ static ipm_ea01_result_t issue_renewal(void *context, const ipm_ea01_submit_t *s
 
 /* mBoot が検証したモジュールと IPM の初期検査を通った読取り専用の宣言に限定する。 */
 bool ipm_service_renewal_declared(const ipm_boot_rules_t *rules, const ipm_service_rule_t *rule) {
-	if (!rule || !rule->epoch || !valid_ref(rule->previous) || rule->previous.generation == UINT64_MAX ||
-	    !valid_ref(rule->authority) || !valid_ref(rule->holder) || !valid_ref(rule->scope) ||
+	if (!rule || !rule->epoch || !rule->requester.port ||
+	    !valid_ref(rule->previous) || rule->previous.generation == UINT64_MAX ||
+	    !valid_ref(rule->authority) || !valid_ref(rule->requester.vm) || !valid_ref(rule->scope) ||
 	    !valid_ref(rule->control) || !valid_ref(rule->supervisor) ||
 	    same_ref(rule->authority, rule->previous)) return false;
 
 	if (!rules || !rules->count || rules->count > MaxBootRules ||
 	    rules->initial.count > IpmInvariantCapacity || rules->external_count > IpmKindLimit - IpmExternal ||
-	    rule->authority.generation != 1 || rule->holder.generation != 1) return false;
+	    rule->authority.generation != 1 || rule->requester.vm.generation != 1) return false;
 
 	static const char name[] = "::renewal::Field";
 	uint32_t kind = 0;
@@ -133,7 +134,7 @@ bool ipm_service_renewal_declared(const ipm_boot_rules_t *rules, const ipm_servi
 
 	/* 同じ型の四件を番号順に照合する。他の規則の値は使わない。 */
 	enum { FirstRenewalField = 40 };
-	const uint64_t values[] = {rule->previous.id, rule->previous.generation, rule->holder.id, rule->authority.id};
+	const uint64_t values[] = {rule->previous.id, rule->previous.generation, rule->requester.vm.id, rule->authority.id};
 	const size_t count = sizeof(values) / sizeof(values[0]);
 	size_t index = 0;
 	for (size_t i = 0; i < rules->initial.count; i++) {
@@ -166,9 +167,9 @@ bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *ser
 	}
 
 	renewal->control = (ipm_ea01_control_record_t){
-		.target = rule->authority, .id = rule->control, .stopper = rule->supervisor, .observer = rule->holder};
+		.target = rule->authority, .id = rule->control, .stopper = rule->supervisor, .observer = rule->requester.vm};
 	const ipm_ea01_scope_config_t config = {
-		.scope = rule->scope, .owner = rule->holder, .recipient = rule->holder, .reference_epoch = rule->epoch,
+		.scope = rule->scope, .owner = rule->requester.vm, .recipient = rule->requester.vm, .reference_epoch = rule->epoch,
 		.records = renewal->records, .count = sizeof(renewal->records) / sizeof(renewal->records[0]),
 		.envelopes = renewal->envelopes, .envelope_capacity = sizeof(renewal->envelopes),
 		.issue = issue_renewal, .context = renewal,
@@ -180,6 +181,23 @@ bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *ser
 	renewal->rule = *rule;
 	renewal->service = service;
 	return true;
+}
+
+/* 申請と再送は同じ起動世代・VM・ポートに限定する。確定後も元の受付で応答する。 */
+size_t ipm_service_receive_renewal(ipm_service_renewal_t *renewal, uint64_t epoch,
+				   ipm_ipc_peer_t peer, const uint8_t *frame, size_t size,
+				   uint8_t *reply, size_t capacity) {
+	if (!renewal || !renewal->service || !epoch || renewal->service->epoch != epoch) return 0;
+
+	const ipm_service_rule_t *rule = &renewal->rule;
+	const ipm_ea01_scope_config_t *config = &renewal->scope.config;
+	if (rule->epoch != epoch || config->reference_epoch != epoch || config->context != renewal ||
+	    rule->requester.port != peer.port || !same_ref(rule->requester.vm, peer.vm) ||
+	    !same_ref(config->scope, rule->scope) || !same_ref(config->owner, peer.vm) ||
+	    !same_ref(config->recipient, peer.vm)) return 0;
+
+	const ipm_ea01_source_t source = {config->owner, config->recipient};
+	return ipm_ea01_receive(&renewal->scope, source, frame, size, reply, capacity);
 }
 
 /* 固定枠では端点・受付・停止記録をサービスと同じ世代で発行する。 */

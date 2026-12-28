@@ -243,6 +243,27 @@ static void renew_service(uint8_t serial, uint8_t sequence, uint8_t authority, u
 	if (memcmp(checked_reply(received, sequence, length), expected, length)) finish(158);
 }
 
+/* 受付の停止後も元の結果を確認できる。受領確認後には再開示しない。 */
+static void settle_renewal(void) {
+	const uint8_t status[] = {0x83, 0x82, 21, 1, 3, 0xf4};
+	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, 3,
+		IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone, 0xf6};
+	uint8_t expected[MailboxLimit];
+	const size_t length = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
+	uint64_t received = ipc_exchange(client_frame(IpmEa01Status, 14, status, sizeof(status)));
+	if (memcmp(checked_reply(received, 14, length), expected, length)) finish(176);
+
+	const uint8_t ack[] = {0x82, 0x82, 21, 1, 4};
+	const uint8_t accepted[] = {0x83, 0, 3, 0};
+	received = ipc_exchange(client_frame(IpmEa01Ack, 15, ack, sizeof(ack)));
+	if (memcmp(checked_reply(received, 15, sizeof(accepted)), accepted, sizeof(accepted))) finish(177);
+
+	const uint8_t absent[] = {0x83, 1, 0, 0xf6};
+	received = ipc_exchange(client_frame(IpmEa01Status, 16, status, sizeof(status)));
+	if (memcmp(checked_reply(received, 16, sizeof(absent)), absent, sizeof(absent))) finish(178);
+	report("EA IPC: renewal result retained until System ACK\n");
+}
+
 static void test_renewal(void) {
 #ifdef IPM_TEST_IPC_STOP
 	renew_service(1, 4, IpcAuthority, 1, IpmEa01ReasonDenied);
@@ -256,6 +277,7 @@ static void test_renewal(void) {
 	renew_service(3, 6, 22, 1, IpmEa01ReasonNone);
 	renew_service(3, 7, 22, 1, IpmEa01ReasonNone);
 	renew_service(4, 8, 22, 1, IpmEa01ReasonDenied);
+	settle_renewal();
 	report("EA IPC: System renewed service once without borrowing receive authority\n");
 }
 #endif
