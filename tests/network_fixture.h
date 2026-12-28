@@ -4,8 +4,9 @@
  */
 
 #include "../src/network.h"
+#include "network_test_frame.h"
 
-/* 実機へは送らない。固定した送信内容を預かり、閉鎖後に受領を通知する。 */
+/* 試験用 VM に渡したフレームを保持し、閉鎖後にその応答を照合する。 */
 static struct {
 	ipm_network_t sender;
 	ipm_ea01_scope_t scope;
@@ -13,6 +14,7 @@ static struct {
 	ipm_ea01_record_t records[8];
 	uint8_t envelopes[8 * MailboxLimit];
 	ipm_send_ticket_t receipt;
+	struct network_test_frame frame;
 	unsigned handoffs, checks;
 } datagram;
 
@@ -44,7 +46,15 @@ static ipm_network_result_t take_datagram(void *context, const ipm_send_ticket_t
 	if (context != &datagram || ++datagram.handoffs != 1 || ticket->serial != 5 ||
 	    ticket->protocol != IpmUdp || ticket->port != 2048 ||
 	    !ipm_network_address_equal(&ticket->address, &target) || memcmp(bytes, "abc", 3)) finish(171);
+	struct network_test_frame *frame = &datagram.frame;
+	frame->family = ticket->address.family;
+	frame->protocol = ticket->protocol;
+	memcpy(frame->address, ticket->address.bytes, sizeof(frame->address));
+	network_test_encode(frame, datagram.scope.config.reference_epoch, ticket->serial, ticket->port, bytes);
+
 	datagram.receipt = *ticket;
+	memcpy(mailbox, frame, sizeof(datagram.frame));
+	if (call(Send, 12, sizeof(datagram.frame))) finish(205);
 	return IpmNetworkUnknown;
 }
 
@@ -66,13 +76,23 @@ static void network_request(ipm_ea01_scope_t *scope) {
 
 /* 完了は元の担当と引き渡した送信内容の両方が一致した場合だけ受理する。 */
 static void settle_datagram(ipm_network_t *net) {
+	const uint64_t bit = UINT64_C(1) << 12;
+	if (call(WaitMailbox, bit, 0) != bit) finish(206);
+	const uint64_t size = call(Receive, 12, 0);
+	const ipm_ea01_ref_t peer = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
+	if (size != sizeof(datagram.frame) || peer.id != 3 || peer.generation != 1 ||
+	    memcmp(mailbox + MailboxPrefix, &datagram.frame, sizeof(datagram.frame))) finish(207);
+
 	ipm_send_ticket_t other = datagram.receipt;
 	other.port++;
 	if (ipm_network_stop_status(net, net->endpoint) != IpmEa01ControlDraining ||
-	    ipm_network_observe(net, net->endpoint, &datagram.receipt, IpmNetworkAccepted) ||
-	    ipm_network_observe(net, net->adapter, &other, IpmNetworkAccepted) ||
-	    !ipm_network_observe(net, net->adapter, &datagram.receipt, IpmNetworkAccepted) ||
-	    ipm_network_observe(net, net->adapter, &datagram.receipt, IpmNetworkAccepted)) finish(179);
+	    ipm_network_observe(net, (ipm_ea01_ref_t){3, 2}, &datagram.receipt, IpmNetworkAccepted) ||
+	    ipm_network_observe(net, peer, &other, IpmNetworkAccepted) ||
+	    !ipm_network_observe(net, peer, &datagram.receipt, IpmNetworkAccepted) ||
+	    ipm_network_observe(net, peer, &datagram.receipt, IpmNetworkAccepted)) finish(179);
+
+	mailbox[0] = 1;
+	if (call(Send, 12, 1)) finish(208);
 }
 
 static void reserve_datagram(uint64_t epoch, uint8_t *input, size_t size) {
@@ -80,7 +100,7 @@ static void reserve_datagram(uint64_t epoch, uint8_t *input, size_t size) {
 	datagram.control = (ipm_ea01_control_record_t){
 		.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}};
 	*net = (ipm_network_t){
-		.scope = &datagram.scope, .endpoint = {3, 1}, .adapter = {2, 1}, .buffer = {4, 1},
+		.scope = &datagram.scope, .endpoint = {3, 1}, .adapter = {3, 1}, .buffer = {4, 1},
 		.address = {IpmIPv4, {192, 0, 2, 1}}, .port = 2048, .version = 3, .packets = 2, .bytes = 6,
 		.input = {input, size}, .authorize = allow_datagram, .authorize_close = allow_network_close,
 		.handoff = take_datagram, .context = &datagram};

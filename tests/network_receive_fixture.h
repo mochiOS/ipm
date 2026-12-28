@@ -5,6 +5,7 @@
 
 #include "../src/network_receive.h"
 #include "../src/tracked_frame.h"
+#include "network_test_frame.h"
 
 static struct {
 	ipm_network_receiver_t receiver;
@@ -70,7 +71,7 @@ static void bind_inbound(uint64_t epoch) {
 	inbound.control = (ipm_ea01_control_record_t){
 		.target = {6, 1}, .id = {13, 1}, .stopper = {1, 1}, .observer = {1, 1}};
 	const ipm_receive_policy_t policy = {
-		.endpoint = {6, 1}, .adapter = {2, 1}, .buffer = {7, 1},
+		.endpoint = {6, 1}, .adapter = {3, 1}, .buffer = {7, 1},
 		.address = {IpmIPv4, {192, 0, 2, 1}}, .port = 2048, .packets = 2, .bytes = 6,
 		.authorize = allow_receive, .authorize_close = allow_receive_close,
 		.deliver = deliver_udp, .context = &inbound};
@@ -87,53 +88,64 @@ static bool inbound_empty(void) {
 	return !inbound.receiver.length && !memcmp(inbound.receiver.snapshot, (uint8_t[3]){0}, 3);
 }
 
+/* 送信元は mBoot の付けた接頭部から取り、パケットの指定とは区別する。 */
+static bool inbound_packet(ipm_network_receiver_t *receiver) {
+	struct network_test_frame frame;
+	const uint64_t bit = UINT64_C(1) << 12;
+	if (call(WaitMailbox, bit, 0) != bit || call(Receive, 12, 0) != sizeof(frame)) finish(209);
+	const ipm_ea01_ref_t peer = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
+	memcpy(&frame, mailbox + MailboxPrefix, sizeof(frame));
+	ipm_datagram_t packet = {
+		.endpoint = receiver->policy.endpoint, .epoch = ipm_read_le64(frame.epoch),
+		.version = ipm_read_le64(frame.serial), .address = {.family = frame.family},
+		.protocol = frame.protocol, .port = ipm_read_be16(frame.port), .bytes = {frame.payload, sizeof(frame.payload)}};
+	memcpy(packet.address.bytes, frame.address, sizeof(frame.address));
+	if (peer.id != 3 || peer.generation != 1 ||
+	    ipm_network_arrive(receiver, (ipm_ea01_ref_t){3, 2}, &packet)) finish(210);
+
+	const bool accepted = ipm_network_arrive(receiver, peer, &packet);
+	memset(&frame, 0, sizeof(frame));
+	memset(mailbox, 0, MailboxPrefix + sizeof(frame));
+	mailbox[0] = accepted;
+	if (call(Send, 12, 1)) finish(211);
+	return accepted;
+}
+
 static void exercise_network_receive(uint64_t epoch) {
 	bind_inbound(epoch);
 	ipm_network_receiver_t *receiver = &inbound.receiver;
-	const ipm_ea01_ref_t adapter = receiver->policy.adapter;
-	uint8_t data[] = "abc";
-	ipm_datagram_t packet = {
-		.endpoint = {6, 1}, .epoch = epoch, .version = 1, .address = receiver->policy.address,
-		.port = 2048, .protocol = IpmUdp, .bytes = {data, 3}};
 
 	/* 方向・プロトコルが一致する開設要求を受けるまで本文を預からない。 */
 	network_request(&receiver->scope);
 	network_request(&receiver->scope);
-	if (receiver->registration.active || inbound.checks || ipm_network_arrive(receiver, adapter, &packet)) finish(200);
+	if (receiver->registration.active || inbound.checks || inbound_packet(receiver)) finish(200);
 	network_request(&receiver->scope);
 	network_request(&receiver->scope);
 	if (!receiver->registration.active || inbound.checks != 3) finish(201);
 
-	packet.port = 2049;
-	if (ipm_network_arrive(receiver, adapter, &packet)) finish(190);
-	packet.port = 2048;
-	if (ipm_network_arrive(receiver, (ipm_ea01_ref_t){2, 2}, &packet) ||
-	    !ipm_network_arrive(receiver, adapter, &packet)) finish(191);
+	/* ポート違いと旧起動世代を拒否してから、第1版を預かる。 */
+	if (inbound_packet(receiver) || inbound_packet(receiver)) finish(190);
+	if (!inbound_packet(receiver)) finish(191);
 
 	/* 権限違いでは保留し、開示直前に失効した場合は本文を破棄する。 */
 	network_request(&receiver->scope);
 	if (receiver->length != 3 || inbound.requests) finish(192);
 	network_request(&receiver->scope);
 	if (!inbound_empty() || inbound.receipts || inbound.disclosures != 1 ||
-	    ipm_network_arrive(receiver, adapter, &packet)) finish(193);
+	    inbound_packet(receiver)) finish(193);
 
-	packet.version++;
-	memcpy(data, "xyz", 3);
-	if (!ipm_network_arrive(receiver, adapter, &packet)) finish(194);
-	memcpy(data, "end", 3);
+	if (!inbound_packet(receiver)) finish(194);
 	network_request(&receiver->scope);
 	if (!inbound_empty() || inbound.receipts != 1) finish(195);
 
 	/* 前の要求の再送と閉鎖権限のない要求では次の版を消費しない。 */
-	packet.version++;
-	if (!ipm_network_arrive(receiver, adapter, &packet)) finish(196);
+	if (!inbound_packet(receiver)) finish(196);
 	network_request(&receiver->scope);
 	network_request(&receiver->scope);
 	if (receiver->closed || receiver->length != 3 || memcmp(receiver->snapshot, "end", 3)) finish(197);
 	network_request(&receiver->scope);
 	network_request(&receiver->scope);
-	packet.version++;
-	if (!receiver->closed || !inbound_empty() || ipm_network_arrive(receiver, adapter, &packet) ||
+	if (!receiver->closed || !inbound_empty() || inbound_packet(receiver) ||
 	    inbound.requests != 2 || inbound.disclosures != 2 || inbound.receipts != 1 ||
 	    receiver->policy.packets != 1 || receiver->policy.bytes != 3) finish(198);
 	static const char message[] = "IPM: revoked and unread datagrams discarded\n";

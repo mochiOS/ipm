@@ -24,6 +24,8 @@ static void report(const char *message) {
 #include "mboot_submit_fixture.h"
 #ifdef IPM_TEST_NETWORK
 #include "mboot_network_fixture.h"
+#elif defined(IPM_TEST_NETWORK_PEER)
+#include "mboot_network_peer.h"
 #endif
 #ifdef IPM_TEST_IPC
 #include "mboot_ipc_fixture.h"
@@ -98,6 +100,8 @@ void domain_entry(const struct boot_prefix *info) {
 #ifdef IPM_TEST_NETWORK
 	test_network();
 	test_network_receive();
+#elif defined(IPM_TEST_NETWORK_PEER)
+	test_network_peer();
 #endif
 #ifdef IPM_TEST_IPC
 	test_ipc();
