@@ -320,6 +320,15 @@ static void acknowledge_channel(uint64_t through, uint64_t sequence) {
 }
 #endif
 
+#if IPM_MBOOT_DOMAIN == 1 && defined(IPM_TEST_IPC_READ) && !defined(IPM_TEST_IPC_GENERATION)
+static void acknowledge_batch(uint64_t sequence, bool accepted) {
+	const uint8_t body[] = {0x82, 0x82, 11, 1, 3};
+	const uint8_t expected[] = {0x83, 0, 3, accepted ? 0 : 1};
+	const uint64_t received = ipc_exchange(client_frame(IpmEa01Ack, sequence, body, sizeof(body)));
+	if (memcmp(checked_reply(received, sequence, sizeof(expected)), expected, sizeof(expected))) finish(175);
+}
+#endif
+
 static void test_ipc(void) {
 #if IPM_MBOOT_DOMAIN == 3
 	static const char send[] = "::ea::core::ipc_send";
@@ -354,9 +363,29 @@ static void test_ipc(void) {
 	report("EA IPC: buffer replaced, send repeated, channel disconnected\n");
 #else
 	static const char receive[] = "::ea::core::ipc_receive";
+#if defined(IPM_TEST_IPC_READ) && !defined(IPM_TEST_IPC_GENERATION)
+	/* 受信権限では切断できない。拒否の記録を実際の受信より先に台帳へ置く。 */
+	static const char disconnect[] = "::ea::core::ipc_disconnect";
+	ipc_submit(3, 4, disconnect, sizeof(disconnect) - 1, 1, false, true);
+#endif
 	ipc_submit(1, 1, receive, sizeof(receive) - 1, 1, true, false);
+#if defined(IPM_TEST_IPC_READ) && !defined(IPM_TEST_IPC_GENERATION)
+	acknowledge_batch(5, false);
+#endif
 	ipc_submit(1, 2, receive, sizeof(receive) - 1, 1, false, false);
 	ipc_submit(2, 3, receive, sizeof(receive) - 1, 1, false, true);
+#if defined(IPM_TEST_IPC_READ) && !defined(IPM_TEST_IPC_GENERATION)
+	const uint8_t status[] = {0x83, 0x82, 11, 1, 3, 0xf4};
+	const size_t frame = client_frame(IpmEa01Status, 6, status, sizeof(status));
+	/* 状態照会は拒否の詳細を開示しない。 */
+	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 3,
+		IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonNone, 0xf6};
+	uint8_t expected[MailboxLimit];
+	const size_t length = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
+	if (memcmp(checked_reply(ipc_exchange(frame), 6, length), expected, length)) finish(135);
+	acknowledge_batch(7, true);
+	report("EA IPC: mixed ACK refused until delivery settled\n");
+#endif
 #ifdef IPM_TEST_IPC_STOP
 	report("EA IPC: withdrawal confirmed, no payload received\n");
 #else

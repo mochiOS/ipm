@@ -117,11 +117,30 @@ static void replace_buffer(bool expected) {
 	if (call(Send, AppPort, 1)) finish(128);
 }
 
-static void ipc_request(unsigned port) {
-	const size_t size = ipc_input(port);
+static size_t dispatch_ipc(unsigned port, size_t size, uint8_t *reply, size_t capacity) {
 	const ipm_ea01_ref_t peer = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
 	const ipm_ea01_source_t source = {peer, peer};
 	ipm_ea01_scope_t *scope = port == AppPort ? &channel.source : &channel.target;
+	return ipm_ipc_receive(&channel, scope, source, mailbox + MailboxPrefix, size, reply, capacity);
+}
+
+#if defined(IPM_TEST_IPC_READ) && !defined(IPM_TEST_IPC_GENERATION)
+/* 受領票は回収せず、確定した拒否と未確定の受信をまとめて ACK する。 */
+static void check_pending_ack(void) {
+	const size_t size = ipc_input(SystemPort);
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
+	const size_t length = dispatch_ipc(SystemPort, size, reply, sizeof(reply));
+	if (!length || channel.target.retired_through || !transport.ticket || !channel.awaiting ||
+	    system_side.records[0].serial != 3 || system_side.records[0].result.phase != IpmEa01NotIssued ||
+	    system_side.records[1].serial != 1 || system_side.records[1].result.phase != IpmEa01IssuedUnknown)
+		finish(138);
+	memcpy(mailbox, reply, length);
+	if (call(Send, SystemPort, length)) finish(130);
+}
+#endif
+
+static void ipc_request(unsigned port) {
+	const size_t size = ipc_input(port);
 #ifdef IPM_TEST_IPC_ASYNC
 	if (port == SystemPort && channel.awaiting) {
 		if (channel.pending.serial != 3 || channel.received || !ipm_ipc_poll(&channel) ||
@@ -131,12 +150,18 @@ static void ipc_request(unsigned port) {
 	}
 #endif
 	uint8_t reply[IpmEa01ReferenceReplyCapacity];
-	const size_t length = ipm_ipc_receive(&channel, scope, source, mailbox + MailboxPrefix, size, reply, sizeof(reply));
+	const size_t length = dispatch_ipc(port, size, reply, sizeof(reply));
 	if (!length) finish(129);
 #ifdef IPM_TEST_IPC_ASYNC
 	/* 本文が返信枠を使う。再照会で確定済みの結果だけを返す。 */
 	if (port == SystemPort && channel.awaiting) {
-		if (!transport.ticket || system_side.records[0].result.phase != IpmEa01IssuedUnknown) finish(138);
+#if defined(IPM_TEST_IPC_READ) && !defined(IPM_TEST_IPC_GENERATION)
+		const size_t index = 1;
+#else
+		const size_t index = 0;
+#endif
+		if (!transport.ticket || channel.delivery_record != &system_side.records[index] ||
+		    channel.delivery_record->result.phase != IpmEa01IssuedUnknown) finish(138);
 		return;
 	}
 #endif
@@ -256,6 +281,9 @@ static void exercise_ipc(uint64_t epoch, const ipm_memory_policy_t *memory) {
 	replace_buffer(true);
 	replace_buffer(false);
 	ipc_request(AppPort);
+#if defined(IPM_TEST_IPC_READ) && !defined(IPM_TEST_IPC_GENERATION)
+	ipc_request(SystemPort);
+#endif
 	ipc_request(SystemPort);
 #ifdef IPM_TEST_IPC_STOP
 	ipc_request(AppPort);
@@ -281,6 +309,9 @@ static void exercise_ipc(uint64_t epoch, const ipm_memory_policy_t *memory) {
 #else
 #ifdef IPM_TEST_IPC_READ
 	ipc_request(AppPort);
+#ifndef IPM_TEST_IPC_GENERATION
+	check_pending_ack();
+#endif
 
 	/* System は本文を照合してから再照会する。要求を取り出さずに到着だけを待つ。 */
 	const uint64_t bit = UINT64_C(1) << SystemPort;
@@ -312,6 +343,13 @@ static void exercise_ipc(uint64_t epoch, const ipm_memory_policy_t *memory) {
 	ipc_request(AppPort);
 #endif
 	ipc_request(SystemPort);
+#if defined(IPM_TEST_IPC_READ) && !defined(IPM_TEST_IPC_GENERATION)
+	ipc_request(SystemPort);
+	ipc_request(SystemPort);
+	if (channel.target.retired_through != 3) finish(138);
+	for (size_t i = 0; i < IpcRecords; i++)
+		if (system_side.records[i].serial) finish(138);
+#endif
 	if (!channel.closed || channel.pending.serial || channel.sent != 2 || channel.bytes != 6 ||
 	    channel.received != 1 || channel.last_delivery.serial != 2) finish(131);
 	static const char message[] = "IPM: two sends charged, one receipt, unread unit cancelled\n";
