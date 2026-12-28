@@ -22,6 +22,9 @@ static void report(const char *message) {
 
 #ifdef IPM_MBOOT_SUBMIT
 #include "mboot_submit_fixture.h"
+#ifdef IPM_TEST_NETWORK
+#include "mboot_network_fixture.h"
+#endif
 #ifdef IPM_TEST_IPC
 #include "mboot_ipc_fixture.h"
 #endif
@@ -92,6 +95,9 @@ void domain_entry(const struct boot_prefix *info) {
 #ifdef IPM_MBOOT_SUBMIT
 #if IPM_MBOOT_DOMAIN != 4
 	save_client_session();
+#ifdef IPM_TEST_NETWORK
+	test_network();
+#endif
 #ifdef IPM_TEST_IPC
 	test_ipc();
 #endif

@@ -1,0 +1,128 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#include "../src/network.h"
+
+/* 実機へは送らない。固定した送信内容を預かり、閉鎖後に受領を通知する。 */
+static struct {
+	ipm_network_t sender;
+	ipm_ea01_scope_t scope;
+	ipm_ea01_control_record_t control;
+	ipm_ea01_record_t records[8];
+	uint8_t envelopes[8 * MailboxLimit];
+	ipm_send_ticket_t receipt;
+	unsigned handoffs, checks;
+} datagram;
+
+static bool allow_endpoint(void *context, ipm_network_boundary_t boundary, ipm_ea01_ref_t root,
+			   const ipm_ea01_submit_t *submit, const ipm_network_route_t *route) {
+	if (context != &datagram || root.id != 20 || root.generation != 1 ||
+	    submit->authority.id != 10 || submit->authority.generation != 1 ||
+	    route->direction != IpmOutbound || route->packets != 2 || route->bytes != 6) return false;
+
+	static const ipm_network_boundary_t order[] = {IpmNetworkCreate, IpmNetworkConfigure, IpmNetworkDisclose};
+	if (datagram.checks >= 3 || boundary != order[datagram.checks]) finish(182);
+	datagram.checks++;
+	return true;
+}
+
+static bool allow_datagram(void *context, const ipm_ea01_submit_t *submit, const ipm_send_ticket_t *ticket) {
+	return context == &datagram && submit->authority.id == 8 && submit->authority.generation == 1 &&
+	       ticket->principal.id == 1 && ticket->principal.generation == 1 &&
+	       ticket->offset == 1 && ticket->length == 3 && ticket->version == 3;
+}
+
+static bool allow_network_close(void *context, const ipm_ea01_submit_t *submit, ipm_ea01_ref_t endpoint) {
+	return context == &datagram && submit->authority.id == 9 && submit->authority.generation == 1 &&
+	       endpoint.id == 3 && endpoint.generation == 1;
+}
+
+static ipm_network_result_t take_datagram(void *context, const ipm_send_ticket_t *ticket, const uint8_t *bytes) {
+	const ipm_network_address_t target = {IpmIPv4, {192, 0, 2, 1}};
+	if (context != &datagram || ++datagram.handoffs != 1 || ticket->serial != 5 ||
+	    ticket->protocol != IpmUdp || ticket->port != 2048 ||
+	    !ipm_network_address_equal(&ticket->address, &target) || memcmp(bytes, "abc", 3)) finish(171);
+	datagram.receipt = *ticket;
+	return IpmNetworkUnknown;
+}
+
+static void network_request(void) {
+	const uint64_t bit = UINT64_C(1) << 11;
+	if (call(WaitMailbox, bit, 0) != bit) finish(172);
+	const uint64_t size = call(Receive, 11, 0);
+	const ipm_ea01_ref_t peer = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
+	if (!size || size > MailboxLimit || peer.id != 1 || peer.generation != 1) finish(173);
+
+	const ipm_ea01_source_t source = {peer, peer};
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
+	const size_t length = ipm_ea01_receive(&datagram.scope, source, mailbox + MailboxPrefix, size,
+					       reply, sizeof(reply));
+	if (!length) finish(174);
+	memcpy(mailbox, reply, length);
+	if (call(Send, 11, length)) finish(175);
+}
+
+/* 完了は元の担当と引き渡した送信内容の両方が一致した場合だけ受理する。 */
+static void settle_datagram(ipm_network_t *net) {
+	ipm_send_ticket_t other = datagram.receipt;
+	other.port++;
+	if (ipm_network_stop_status(net, net->endpoint) != IpmEa01ControlDraining ||
+	    ipm_network_observe(net, net->endpoint, &datagram.receipt, IpmNetworkAccepted) ||
+	    ipm_network_observe(net, net->adapter, &other, IpmNetworkAccepted) ||
+	    !ipm_network_observe(net, net->adapter, &datagram.receipt, IpmNetworkAccepted) ||
+	    ipm_network_observe(net, net->adapter, &datagram.receipt, IpmNetworkAccepted)) finish(179);
+}
+
+static void reserve_datagram(uint64_t epoch, uint8_t *input, size_t size) {
+	ipm_network_t *net = &datagram.sender;
+	datagram.control = (ipm_ea01_control_record_t){
+		.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}};
+	*net = (ipm_network_t){
+		.scope = &datagram.scope, .endpoint = {3, 1}, .adapter = {2, 1}, .buffer = {4, 1},
+		.address = {IpmIPv4, {192, 0, 2, 1}}, .port = 2048, .version = 3, .packets = 2, .bytes = 6,
+		.input = {input, size}, .authorize = allow_datagram, .authorize_close = allow_network_close,
+		.handoff = take_datagram, .context = &datagram};
+	const ipm_ea01_scope_config_t config = {
+		.scope = {15, 1}, .owner = {1, 1}, .recipient = {1, 1}, .reference_epoch = epoch,
+		.records = datagram.records, .count = 8, .envelopes = datagram.envelopes,
+		.envelope_capacity = sizeof(datagram.envelopes), .issue = ipm_network_issue, .context = net,
+		.controls = {&datagram.control, 1, ipm_network_close, ipm_network_stop_status, net}};
+	const ipm_network_open_policy_t opening = {
+		.root = {20, 1}, .authorize = allow_endpoint, .context = &datagram};
+	if (!ipm_network_reserve(&datagram.scope, &config, &opening)) finish(176);
+}
+
+static void exercise_network(uint64_t epoch) {
+	static uint8_t input[] = "_abc_";
+	ipm_network_t *net = &datagram.sender;
+	reserve_datagram(epoch, input, sizeof(input) - 1);
+
+	/* 異なる宛先とポートを拒否し、正しい開設の再送では参照を再開示しない。 */
+	network_request();
+	network_request();
+	if (net->registration.active || datagram.checks) finish(183);
+	network_request();
+	network_request();
+	if (!net->registration.active || datagram.checks != 3) finish(184);
+
+	/* 送信、閉鎖とも別の操作に与えた権限では発行できない。 */
+	network_request();
+	if (datagram.handoffs || net->packets != 2 || net->bytes != 6) finish(177);
+	network_request();
+	memcpy(input, "_xyz_", 5);
+	network_request();
+	network_request();
+	if (net->closed || !net->uncertain || memcmp(net->snapshot, "abc", 3)) finish(178);
+	network_request();
+	network_request();
+	settle_datagram(net);
+
+	network_request();
+	network_request();
+	if (datagram.checks != 3 || datagram.handoffs != 1 || net->packets != 1 || net->bytes != 3 ||
+	    ipm_network_stop_status(net, net->endpoint) != IpmEa01ControlStopped) finish(180);
+	static const char message[] = "IPM: one UDP handoff, late receipt matched once\n";
+	call(Console, (uintptr_t)message, sizeof(message) - 1);
+}

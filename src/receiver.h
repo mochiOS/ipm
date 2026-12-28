@@ -426,6 +426,9 @@ static uint64_t logical_global_epoch(const void *context) {
 
 #ifdef IPM_TEST_QUERY
 #include "../tests/query_fixture.h"
+#ifdef IPM_TEST_NETWORK
+#include "../tests/network_fixture.h"
+#endif
 #ifdef IPM_TEST_IPC
 #include "../tests/ipc_fixture.h"
 #endif
@@ -900,6 +903,9 @@ static ipm_memory_capability_t serve(
 
 	/* mBoot の Ready 応答後に限り、初期準備からの遷移を観測できる。 */
 	session->activation_pending = true;
+#ifdef IPM_TEST_NETWORK
+	exercise_network(session->boot_epoch);
+#endif
 #ifdef IPM_TEST_IPC
 	exercise_ipc(session->boot_epoch);
 #endif
