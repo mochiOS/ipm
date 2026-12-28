@@ -20,6 +20,7 @@ enum {
 	IpmMemoryExecute = 1u << 2,
 	IpmMemoryMap = 1u << 8,
 	IpmMemoryDelegate = 1u << 9,
+	IpmMemoryTransfer = 1u << 16,
 };
 
 typedef enum ipm_object_type {

@@ -5,6 +5,7 @@
 
 #include "memory.h"
 #include "../src/frame_access.h"
+#include "../src/memory_claim.h"
 #include "../src/boot_policy.h"
 #include "ea01.h"
 #include "../src/wire_write.h"
@@ -279,6 +280,69 @@ static void rejects_ambiguous_backing_registrations(void) {
 	test.policy.backing_count = 1;
 	test.backings[0].size = 8192;
 	denied(&test);
+}
+
+static void prepares_authorized_share(void) {
+	struct fixture test;
+	setup(&test);
+	const uint64_t rights = IpmMemoryRead | IpmMemoryTransfer | IpmMemoryDelegate;
+	ipm_memory_capability_t *child = &test.objects[5].value.capability;
+	ipm_memory_capability_t *parent = &test.objects[4].value.capability;
+	child->range = parent->range;
+	child->rights = parent->rights = rights;
+	ipm_memory_object_t original[7];
+	memcpy(original, test.objects, sizeof(original));
+	test.policy.registered = original;
+	test.policy.registered_count = 7;
+
+	static const uint8_t name[] = "::ea::core::memory_share";
+	uint8_t args[] = {0x83, 0x82, 2, 1, 0x82, 4, 1, IpmMemoryRead, 0};
+	ipm_ea01_submit_t share = request;
+	share.operation = (ipm_cbor_span_t){name, sizeof(name) - 1};
+	share.arguments = (ipm_cbor_span_t){args, sizeof(args) - 1};
+	ipm_memory_transfer_t grant = {
+		.sender = {1, 1}, .recipient = {4, 1}, .region = {2, 1}, .version = 1,
+		.extent = parent->range, .rights = IpmMemoryRead};
+	ipm_share_candidate_t candidate = {0};
+
+	Assert(!ipm_memory_prepare_share(&test.policy, &share, NULL, &candidate));
+	for (size_t i = 0; i < share.arguments.len; i++) {
+		args[i] ^= 1;
+		Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+		args[i] ^= 1;
+	}
+	share.arguments.len++;
+	Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+	share.arguments.len--;
+	grant.version++;
+	Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+	grant.version--;
+	grant.extent.length -= 4096;
+	Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+	grant.extent.length += 4096;
+
+	const uint64_t required[] = {IpmMemoryRead, IpmMemoryTransfer, IpmMemoryDelegate};
+	for (size_t i = 0; i < 3; i++) {
+		child->mask = ~required[i];
+		Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+		child->mask = UINT64_MAX;
+		parent->mask = ~required[i];
+		Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+		parent->mask = UINT64_MAX;
+	}
+	parent->remaining = 0;
+	Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+	parent->remaining = 1;
+	Assert(!candidate.count);
+	Assert(ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+	Assert(candidate.count == 2 && candidate.lineage[0].ref.id == 5 && candidate.lineage[1].ref.id == 8);
+	Assert(candidate.transfer.recipient.id == 4 && candidate.transfer.extent.length == 8192);
+	Assert(ipm_memory_issue(&test.policy, &share).reason == IpmEa01ReasonUnsupported);
+	Assert(parent->remaining == 1 && !test.issued && !test.policy.plan_size);
+
+	Assert(!ipm_memory_revoke(&test.policy, test.objects[4].ref));
+	Assert(!ipm_memory_prepare_share(&test.policy, &share, &grant, &candidate));
+	Assert(!test.issued && !test.policy.plan_size);
 }
 
 static void checks_canonical_arguments(void) {
@@ -1693,6 +1757,7 @@ int main(void) {
 	RunTest(resolves_exclusive_claims_before_charging);
 	RunTest(rejects_ambiguous_backing_registrations);
 	RunTest(checks_canonical_arguments);
+	RunTest(prepares_authorized_share);
 	RunTest(shares_ancestor_budget_across_siblings);
 	RunTest(accepted_plan_survives_adapter_refusal);
 	RunTest(invalid_refusal_cannot_restore_a_budget);

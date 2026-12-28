@@ -109,10 +109,12 @@ static bool permits_extent(const ipm_memory_capability_t *cap, ipm_memory_range_
 }
 
 static bool authorize(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
-		      ipm_memory_mapping_t *mapping, ipm_memory_object_t **charges) {
+		      ipm_memory_mapping_t *mapping, ipm_memory_object_t **charges,
+		      uint64_t operation) {
 	ipm_ea01_ref_t current = submit->authority;
 	const ipm_memory_capability_t *child = NULL;
-	uint64_t required = IpmMemoryMap | mapping->rights;
+	uint64_t required = operation | mapping->rights;
+	const uint64_t allowed = MemoryRights | operation;
 
 	for (;;) {
 		ipm_memory_object_t *object = active(policy, current, IpmCapability);
@@ -121,7 +123,7 @@ static bool authorize(const ipm_memory_policy_t *policy, const ipm_ea01_submit_t
 		ipm_memory_capability_t *cap = &object->value.capability;
 		if (cap->closing || !same_ref(cap->target, mapping->region) ||
 		    active(policy, cap->holder, IpmPrincipal) == NULL ||
-		    (cap->rights & ~(uint64_t)MemoryRights) != 0 ||
+		    (cap->rights & ~allowed) != 0 ||
 		    (cap->rights & cap->mask & required) != required ||
 		    (cap->limited && cap->remaining == 0) ||
 		    !permits_extent(cap, mapping->extent))
@@ -151,6 +153,51 @@ static bool requires_timed_cpu(const ipm_memory_policy_t *policy,
 		if (cap->deadline || cap->time_restricted) return true;
 	}
 	return false;
+}
+
+static bool read_share(const ipm_ea01_submit_t *submit, const ipm_memory_transfer_t *grant) {
+	static const char name[] = "::ea::core::memory_share";
+	if (!submit || submit->version != 1 || !submit->operation.data ||
+	    submit->operation.len != sizeof(name) - 1 ||
+	    memcmp(submit->operation.data, name, sizeof(name) - 1) || !submit->arguments.data)
+		return false;
+
+	ipm_cbor_reader_t reader = {.buf = submit->arguments.data, .len = submit->arguments.len};
+	ipm_ea01_ref_t region, recipient;
+	uint64_t fields, rights;
+	return ipm_cbor_read_array(&reader, &fields) == IpmCborOk && fields == 3 &&
+	       read_ref(&reader, &region) && same_ref(region, grant->region) &&
+	       read_ref(&reader, &recipient) && same_ref(recipient, grant->recipient) &&
+	       ipm_cbor_read_uint(&reader, &rights) == IpmCborOk && rights == grant->rights &&
+	       ipm_cbor_finish(&reader) == IpmCborOk;
+}
+
+/* 共有候補の作成だけを行う。受信者のアドレス空間への公開や残高の消費は行わない。 */
+bool ipm_memory_prepare_share(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
+			      const ipm_memory_transfer_t *grant, ipm_share_candidate_t *candidate) {
+	if (!policy || !candidate || !grant || !policy->registered || policy->gate_closed ||
+	    grant->rights != IpmMemoryRead || grant->sender.id == grant->recipient.id ||
+	    !read_share(submit, grant) || !same_ref(submit->principal, grant->sender) ||
+	    !ipm_memory_certify(policy) || !active(policy, grant->recipient, IpmPrincipal))
+		return false;
+
+	const ipm_memory_object_t *region = active(policy, grant->region, IpmMemoryRegion);
+	if (!region || region->version != grant->version ||
+	    !same_ref(region->value.region.reader, grant->sender) ||
+	    region->value.region.claim.length != grant->extent.length ||
+	    !covers(region->value.region.claim, grant->extent)) return false;
+
+	ipm_memory_mapping_t access = {
+		.principal = grant->sender, .region = grant->region,
+		.extent = grant->extent, .rights = grant->rights};
+	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
+	if (!authorize(policy, submit, &access, charges, IpmMemoryTransfer | IpmMemoryDelegate) ||
+	    requires_timed_cpu(policy, charges, access.count) ||
+	    !ipm_memory_check_window(policy, region)) return false;
+
+	*candidate = (ipm_share_candidate_t){.transfer = *grant, .count = access.count};
+	memcpy(candidate->lineage, access.lineage, access.count * sizeof(access.lineage[0]));
+	return true;
 }
 
 static ipm_ea01_result_t refuse(ipm_ea01_reason_t reason) {
@@ -228,7 +275,7 @@ bool ipm_memory_reauthorize(ipm_memory_policy_t *policy, const ipm_memory_mappin
 	const ipm_ea01_submit_t request = {.authority = authority, .principal = previous->principal};
 	ipm_memory_object_t *charges[IpmMemoryMaxLineage];
 	const bool permitted = resolve_mapping(policy, current.principal, &current) &&
-		authorize(policy, &request, &current, charges) &&
+		authorize(policy, &request, &current, charges, IpmMemoryMap) &&
 		!requires_timed_cpu(policy, charges, current.count) &&
 		current.count == previous->count && previous->extent.length == current.extent.length &&
 		covers(previous->extent, current.extent) &&
@@ -378,7 +425,7 @@ ipm_ea01_result_t ipm_memory_issue(void *context, const ipm_ea01_submit_t *submi
 		return refuse(IpmEa01ReasonInvalid);
 	if (!ipm_memory_certify(policy) ||
 	    !resolve_mapping(policy, submit->principal, &mapping) ||
-	    !authorize(policy, submit, &mapping, charges))
+	    !authorize(policy, submit, &mapping, charges, IpmMemoryMap))
 		return refuse(IpmEa01ReasonDenied);
 
 	if (requires_timed_cpu(policy, charges, mapping.count))

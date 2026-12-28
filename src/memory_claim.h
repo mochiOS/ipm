@@ -37,4 +37,23 @@ bool ipm_exclusive_range(const ipm_memory_policy_t *policy, const ipm_memory_obj
 
 bool ipm_memory_check_window(ipm_memory_policy_t *policy, const ipm_memory_object_t *region);
 
+/* 要求とは別に信頼側が固定した情報移転の範囲。 */
+typedef struct ipm_memory_transfer {
+	ipm_ea01_ref_t sender;
+	ipm_ea01_ref_t recipient;
+	ipm_ea01_ref_t region;
+	uint64_t version;
+	ipm_memory_range_t extent;
+	uint64_t rights;
+} ipm_memory_transfer_t;
+
+typedef struct ipm_share_candidate {
+	ipm_memory_transfer_t transfer;
+	ipm_authority_version_t lineage[IpmMemoryMaxLineage];
+	size_t count;
+} ipm_share_candidate_t;
+
+bool ipm_memory_prepare_share(ipm_memory_policy_t *policy, const ipm_ea01_submit_t *submit,
+			      const ipm_memory_transfer_t *grant, ipm_share_candidate_t *candidate);
+
 #endif
