@@ -41,6 +41,8 @@ typedef struct ipm_network {
 	struct ipm_time_limit *close_limit;
 
 	ipm_network_registration_t registration;
+	ipm_ea01_ref_t registered_buffer;
+	ipm_cbor_span_t registered_input;
 	bool closed, uncertain;
 	ipm_send_ticket_t ticket;
 	ipm_ea01_submit_t request;

@@ -7,6 +7,7 @@
 #define IPM_EA01_GATE_H
 
 #include "ea01_dispatch.h"
+#include "region.h"
 
 enum {
 	IpmReceiveActive = 1,
@@ -38,6 +39,10 @@ static inline bool ipm_ea01_begin_observation(ipm_ea01_scope_t *scope) {
 /* 通常の要求と同じ受付・台帳を使い、参照先の入力も再送時に照合する。 */
 size_t ipm_ea01_receive_bound(ipm_ea01_scope_t *, ipm_ea01_source_t, const uint8_t *, size_t,
 			      uint8_t *, size_t, ipm_cbor_span_t);
+
+/* 受付を初期化する前に、発行先の状態と入力が台帳や互いに重ならないことを確認する。 */
+bool ipm_ea01_bind_separate(ipm_ea01_scope_t *, const ipm_ea01_scope_config_t *,
+			    const ipm_region_t *, size_t);
 
 bool ipm_ea01_independent(const ipm_ea01_scope_t *left, const ipm_ea01_scope_t *right);
 void ipm_ea01_finish_receive(ipm_ea01_scope_t *scope);

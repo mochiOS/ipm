@@ -34,7 +34,9 @@ static bool bound(const ipm_network_t *net) {
 static bool registered_route(const ipm_network_t *net) {
 	const ipm_network_route_t *route = &net->registration.route;
 	const ipm_ea01_scope_config_t *config = &net->scope->config;
-	return route->direction == IpmOutbound && ipm_network_same_scope(route, config) &&
+	return same_ref(net->registered_buffer, net->buffer) &&
+	       net->registered_input.data == net->input.data && net->registered_input.len == net->input.len &&
+	       route->direction == IpmOutbound && ipm_network_same_scope(route, config) &&
 	       ipm_network_within_budget(&net->registration, net->packets, net->bytes) &&
 	       same_ref(route->endpoint, net->endpoint) && same_ref(route->adapter, net->adapter) &&
 	       route->port == net->port && ipm_network_address_equal(&route->address, &net->address);
@@ -52,6 +54,14 @@ static ipm_ea01_ref_t created(void *context, const ipm_ea01_submit_t *request, i
 	return ipm_network_created(&net->registration, net->scope, request, source);
 }
 
+/* 開設、送信、閉鎖の時計は共有できるが、送信状態や入力と同じ領域には置かない。 */
+static bool separate_clock(const ipm_time_limit_t *limit, const ipm_region_t *regions, size_t count) {
+	if (!limit) return true;
+	if (!ipm_disjoint((ipm_region_t){limit, sizeof(*limit)}, regions, count)) return false;
+	const void *page = (const void *)limit->clock.page;
+	return !page || ipm_disjoint((ipm_region_t){page, sizeof(ipm_clock_page_t)}, regions, count);
+}
+
 static bool bind_sender(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config,
 			 const ipm_network_open_policy_t *opening) {
 	if (!config || config->query || config->issue != ipm_network_issue) return false;
@@ -59,8 +69,17 @@ static bool bind_sender(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *
 	if (!valid_binding(net, config) || net->scope != scope || net->registration.route.endpoint.id ||
 	    !ipm_network_valid_open(opening, net->endpoint) ||
 	    (opening && (config->delegation || net->closed || net->uncertain || !net->packets || !net->bytes ||
-			 config->controls.records->closed)) || !ipm_ea01_bind(scope, config)) return false;
+			 config->controls.records->closed))) return false;
 
+	const ipm_region_t regions[] = {{net, sizeof(*net)}, {net->input.data, net->input.len}};
+	const size_t count = sizeof(regions) / sizeof(regions[0]);
+	if (!valid_ref(net->buffer) || !net->input.len ||
+	    !separate_clock(net->limit, regions, count) || !separate_clock(net->close_limit, regions, count) ||
+	    (opening && !separate_clock(opening->limit, regions, count)) ||
+	    !ipm_ea01_bind_separate(scope, config, regions, count)) return false;
+
+	net->registered_buffer = net->buffer;
+	net->registered_input = net->input;
 	ipm_network_registration_t *registration = &net->registration;
 	registration->route = (ipm_network_route_t){
 		.scope = config->scope, .owner = config->owner, .recipient = config->recipient,
@@ -131,6 +150,7 @@ static ipm_ea01_result_t finish(ipm_network_t *net, ipm_network_result_t result)
 
 	/* 旧経路への引き渡し結果だけを確定し、新しい経路へ権限を持ち越さない。 */
 	if (!same_route(net, &net->ticket)) net->closed = true;
+	memset(net->snapshot, 0, (size_t)net->ticket.length);
 	net->uncertain = false;
 	if (result == IpmNetworkAccepted)
 		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
@@ -196,8 +216,10 @@ ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *subm
 	    !same_ref(net->buffer, ticket.buffer) || net->version != ticket.version ||
 	    !same_ref(ticket.scope, net->scope->config.scope) || !same_ref(ticket.principal, net->scope->config.owner) ||
 	    !net->packets || net->bytes < ticket.length || limit != net->limit || !ipm_time_permits(limit) ||
-	    !ipm_ea01_begin_handoff(net->scope))
+	    !ipm_ea01_begin_handoff(net->scope)) {
+		memset(net->snapshot, 0, (size_t)ticket.length);
 		return denied;
+	}
 
 	/* 引き渡しの直前に両方の上限を消費する。応答喪失でも返却しない。 */
 	ipm_network_charge(&net->registration, &net->packets, &net->bytes, ticket.length);

@@ -12,8 +12,8 @@ static struct {
 	ipm_network_t sender;
 	ipm_ea01_scope_t scope;
 	ipm_ea01_control_record_t control;
-	ipm_ea01_record_t records[9];
-	uint8_t envelopes[9 * MailboxLimit];
+	ipm_ea01_record_t records[11];
+	uint8_t envelopes[11 * MailboxLimit];
 	ipm_send_ticket_t receipt;
 	struct network_test_frame frame;
 	unsigned handoffs, checks;
@@ -32,6 +32,8 @@ static bool allow_endpoint(void *context, ipm_network_boundary_t boundary, ipm_e
 }
 
 static bool allow_datagram(void *context, const ipm_ea01_submit_t *submit, const ipm_send_ticket_t *ticket) {
+	if (submit->serial == 10) datagram.sender.input.data = (const uint8_t *)"_def_";
+	if (submit->serial == 11) datagram.sender.input.len--;
 	return context == &datagram && submit->authority.id == 8 && submit->authority.generation == 1 &&
 	       ticket->principal.id == 1 && ticket->principal.generation == 1 &&
 	       ticket->offset == 1 && ticket->length == 3 && ticket->version == 3;
@@ -132,11 +134,18 @@ static void reserve_datagram(uint64_t epoch, uint8_t *input, size_t size) {
 		.handoff = take_datagram, .context = &datagram};
 	const ipm_ea01_scope_config_t config = {
 		.scope = {15, 1}, .owner = {1, 1}, .recipient = {1, 1}, .reference_epoch = epoch,
-		.records = datagram.records, .count = 9, .envelopes = datagram.envelopes,
+		.records = datagram.records, .count = 11, .envelopes = datagram.envelopes,
 		.envelope_capacity = sizeof(datagram.envelopes), .issue = ipm_network_issue, .context = net,
 		.controls = {&datagram.control, 1, ipm_network_close, ipm_network_stop_status, net}};
 	const ipm_network_open_policy_t opening = {
 		.root = {20, 1}, .authorize = allow_endpoint, .context = &datagram};
+	/* 通常の受付、停止記録、本文の退避先はどれも入力に転用できない。 */
+	const void *aliases[] = {datagram.records, datagram.envelopes, &datagram.control, net->snapshot};
+	for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); ++i) {
+		net->input.data = aliases[i];
+		if (ipm_network_reserve(&datagram.scope, &config, &opening)) finish(176);
+	}
+	net->input.data = input;
 	if (!ipm_network_reserve(&datagram.scope, &config, &opening)) finish(176);
 }
 
@@ -162,7 +171,19 @@ static void exercise_network(uint64_t epoch) {
 
 	/* 送信、閉鎖とも別の操作に与えた権限では発行できない。 */
 	network_request(&datagram.scope);
+	const uint8_t empty[3] = {0};
+	if (memcmp(net->snapshot, empty, sizeof(empty))) finish(177);
+
+	/* 認可中に入力の場所または長さだけが変わる。拒否後も元の登録で送信できる。 */
+	network_request(&datagram.scope);
+	if (net->input.data == input || memcmp(net->snapshot, empty, sizeof(empty))) finish(177);
+	net->input.data = input;
+	network_request(&datagram.scope);
+	if (net->input.len != 4 || memcmp(net->snapshot, empty, sizeof(empty))) finish(177);
+	net->input.len = sizeof(input) - 1;
 	if (datagram.handoffs || net->packets != 2 || net->bytes != 6) finish(177);
+	static const char pinned[] = "IPM: UDP input aliases and changed bindings refused without charge\n";
+	call(Console, (uintptr_t)pinned, sizeof(pinned) - 1);
 	network_request(&datagram.scope);
 	memcpy(input, "_xyz_", 5);
 	network_request(&datagram.scope);
@@ -176,6 +197,7 @@ static void exercise_network(uint64_t epoch) {
 	datagram.scope.config.recipient.generation = 1;
 	network_request(&datagram.scope);
 	settle_datagram(net);
+	if (memcmp(net->snapshot, empty, sizeof(empty))) finish(179);
 
 	network_request(&datagram.scope);
 	network_request(&datagram.scope);

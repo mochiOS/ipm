@@ -105,6 +105,8 @@ static void test_network(void) {
 	report("EA network: fixed address and port, endpoint disclosed once\n");
 
 	network_submit(4, 5, SendDatagram, 9, IpmEa01NotIssued, false);
+	network_submit(10, 28, SendDatagram, 8, IpmEa01NotIssued, false);
+	network_submit(11, 29, SendDatagram, 8, IpmEa01NotIssued, false);
 	network_submit(5, 6, SendDatagram, 8, IpmEa01IssuedUnknown, false);
 	network_submit(5, 7, SendDatagram, 8, IpmEa01IssuedUnknown, false);
 	network_submit(6, 8, CloseEndpoint, 8, IpmEa01NotIssued, false);

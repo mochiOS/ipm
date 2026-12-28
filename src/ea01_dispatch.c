@@ -187,8 +187,13 @@ static bool valid_controls(const ipm_ea01_controls_t *controls) {
 }
 
 bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config) {
+	return ipm_ea01_bind_separate(scope, config, NULL, 0);
+}
+
+bool ipm_ea01_bind_separate(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *config,
+			    const ipm_region_t *regions, size_t count) {
 	struct reservations storage;
-	if (scope == NULL || config == NULL || !valid_ref(config->scope) ||
+	if ((count && !regions) || scope == NULL || config == NULL || !valid_ref(config->scope) ||
 	    !valid_ref(config->owner) || !valid_ref(config->recipient) ||
 	    ((config->disclosure || config->transport) && !config->query) ||
 	    !reserved_storage(scope, config, &storage) ||
@@ -199,6 +204,11 @@ bool ipm_ea01_bind(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *confi
 
 	const ipm_region_t source = {config, sizeof(*config)};
 	if (config != &scope->config && !ipm_disjoint(source, storage.regions, storage.count)) return false;
+
+	for (size_t i = 0; i < count; ++i) {
+		if (!ipm_disjoint(regions[i], storage.regions, storage.count) ||
+		    !ipm_disjoint(regions[i], regions, i)) return false;
+	}
 
 	*scope = (ipm_ea01_scope_t){
 		.config = *config,

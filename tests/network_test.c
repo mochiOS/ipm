@@ -70,14 +70,41 @@ static void initialize(struct fixture *test) {
 			.handoff = handoff, .context = test}};
 }
 
-static void bind_sender(struct fixture *test) {
+static bool try_bind_sender(struct fixture *test) {
 	const ipm_ea01_scope_config_t config = {
 		.scope = {11, 1}, .owner = {1, 1}, .recipient = {17, 1},
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
 		.envelope_capacity = sizeof(test->envelopes), .issue = ipm_network_issue,
 		.context = &test->network,
 		.controls = {&test->control, 1, ipm_network_close, ipm_network_stop_status, &test->network}};
-	Assert(ipm_network_bind(&test->scope, &config));
+	return ipm_network_bind(&test->scope, &config);
+}
+
+static void bind_sender(struct fixture *test) {
+	Assert(try_bind_sender(test));
+}
+
+static void sender_reserves_private_input(void) {
+	struct fixture test;
+	initialize(&test);
+	ipm_clock_page_t page = {0};
+	ipm_time_limit_t limit = {.clock = {.page = &page}};
+	test.network.limit = &limit;
+	test.network.close_limit = &limit;
+	test.records[0].serial = 17;
+
+	const void *aliases[] = {
+		&test.scope, test.records, &test.control, test.envelopes + sizeof(test.envelopes) - 1,
+		test.network.snapshot, &limit, &page,
+	};
+	for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); ++i) {
+		test.network.input.data = aliases[i];
+		Assert(!try_bind_sender(&test));
+		Assert(test.records[0].serial == 17 && !test.network.registration.active);
+	}
+	test.network.input.data = test.input;
+	bind_sender(&test);
+	Assert(!test.records[0].serial && test.network.registration.active);
 }
 
 static void setup(struct fixture *test) {
@@ -333,12 +360,14 @@ static bool replace_input(void *context, const ipm_ea01_submit_t *submit, const 
 	if (submit->serial == 1) test->network.buffer.generation++;
 	if (submit->serial == 2) test->network.version++;
 	if (submit->serial == 3) test->network.limit = NULL;
+	if (submit->serial == 4) test->network.input.data = (const uint8_t *)"_abc_";
+	if (submit->serial == 5) test->network.input.len--;
 	return true;
 }
 
 static void input_identity_at_handoff(void) {
 	uint8_t reply[IpmEa01ReplyCapacity];
-	for (uint8_t serial = 1; serial <= 3; serial++) {
+	for (uint8_t serial = 1; serial <= 5; serial++) {
 		struct fixture test;
 		setup(&test);
 		ipm_network_t *net = &test.network;
@@ -346,6 +375,7 @@ static void input_identity_at_handoff(void) {
 		if (serial == 3) net->limit = &expired;
 		net->authorize = replace_input;
 		Assert(submit(&test, serial, 1, 3, reply) == 36 && reply[32] == IpmEa01NotIssued);
+		Assert(!memcmp(net->snapshot, "\0\0\0", 3));
 		Assert(!test.packets && !net->uncertain && net->packets == 2 && net->bytes == 6);
 	}
 
@@ -531,6 +561,7 @@ int main(void) {
 	RunTest(registration_fixes_the_route);
 	RunTest(consumed_limits_cannot_be_reissued);
 	RunTest(replaced_adapter_cannot_confirm_old_packet);
+	RunTest(sender_reserves_private_input);
 	RunTest(input_identity_at_handoff);
 	RunTest(applies_both_limits_and_revocation);
 	return ipm_test_end();
