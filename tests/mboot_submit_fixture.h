@@ -2055,6 +2055,20 @@ static void test_submit(void) {
 #endif
 	request(IpmEa01Status, 11, status, sizeof(status), denied, sizeof(denied));
 	request(IpmEa01ControlStatus, 12, control, sizeof(control), stopped, sizeof(stopped));
+#if !defined(IPM_MBOOT_SERVICE) && !defined(IPM_MEASURE_STATUS) && !defined(IPM_TEST_SHORTEN)
+	/* 使用済みの通番と、未使用のまま回収した通番はどちらも再発行できない。 */
+	submit[4] = 7;
+	submit[sizeof(submit) - 1] = IpmMemoryRead;
+	request(IpmEa01Submit, 13, submit, sizeof(submit), denied, sizeof(denied));
+	const uint8_t through_unused[] = {0x82, 0x82, 11, 1, 8};
+	request(IpmEa01Ack, 14, through_unused, sizeof(through_unused), retired, sizeof(retired));
+	submit[4] = 8;
+	request(IpmEa01Submit, 15, submit, sizeof(submit), denied, sizeof(denied));
+	request(IpmEa01Ack, 16, ack, sizeof(ack), retired, sizeof(retired));
+	request(IpmEa01ControlStatus, 17, control, sizeof(control), stopped, sizeof(stopped));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(6);
+	report("EA01 ACK: retired and unused serials denied; stop retained\n");
+#endif
 #ifdef IPM_MEASURE_STATUS
 	measure_status(control, sizeof(control), stopped, sizeof(stopped));
 	measure_local(control, stopped, false);

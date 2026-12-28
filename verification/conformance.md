@@ -137,7 +137,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T32 | 命令と制御フロー | 部分（boot_policy_test）。未知命令、分岐先、型の不一致、未初期化の読み取りを拒否 |
 | T33 | 実行上限 | boot_policy_test で無限ループの燃料切れ、相互再帰・未使用関数の循環の拒否、深さ32と33の境界を確認。boot_registry_test で初期規則の燃料切れと集合走査中の停止・隔離、modules-initial-limit で起動停止、modules-budget-limit で上限到達後の停止、modules-budget-stop で評価中に待機していた停止要求の処理を確認 |
 | T34–T35 | 参照、権限、HOST の失敗 | 部分（boot_policy_test、modules-state、modules-state-range、modules-budget-fault）。異なる型の参照、整数からの参照偽造、未登録型、変更命令、範囲外取得を拒否 |
-| T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
+| T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。回収した使用済み・未使用の通番を拒否し、古い ACK の再送後も停止記録を保持（ea01-submit）。照会の回収時に台帳の要求バイトを消去（modules-query-busy）。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
 | T38 | 公開と遮断の競合 | 部分（publish-close）。公開直後に遮断し、応答を失った IPM が登録・発行せず、再送後も私有ページを維持することを確認 |
 | T39–T40 | 変換の無効化、他主体からのアクセス | 部分（range、revoke、service）。Intel EPT は未確認 |
 | T41 | DMA の停止 | 部分（frame_access_test、仮想 NVMe）。通知不足時の予約保持と仮想機器の隔離を確認。isolated-nvme-route-test で割り込み経路の無効化応答が欠けた場合の停止を確認。isolated-nvme-stop-test で機器の停止確認に失敗した場合の変換取り消しと終了を検査。isolated-nvme-pending-test で PCIe の未完了要求を模擬し、リセットを見送って隔離。system-data-slot-test と system-window-event-test で稼働中の表示・入力・Data の一括停止を確認。system-pci-start-test で DMA 開始直前の異常を確認。保護起動の BAR 測定前と割り込み設定の前後にバスマスターの停止と PCIe の未完了要求の有無を検査する（probe_checks_quarantine_before_measuring_bars）。従来の PCI にはこの状態ビットがなく、PCIe でもこれだけでは遅延書き込みの停止を証明できない。実機での遅延 DMA は未確認 |

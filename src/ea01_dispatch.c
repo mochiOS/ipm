@@ -324,7 +324,8 @@ static size_t receive_control(ipm_ea01_scope_t *scope,
 	return no_result(reply, header->sequence);
 }
 
-static bool terminal(ipm_ea01_phase_t phase) {
+static bool terminal(const ipm_ea01_result_t result) {
+	const ipm_ea01_phase_t phase = ipm_normalize_result(result).phase;
 	return phase == IpmEa01NotIssued || phase == IpmEa01Completed;
 }
 
@@ -333,7 +334,9 @@ static bool acknowledge(ipm_ea01_scope_t *scope, const uint64_t through) {
 	for (size_t i = 0; i < scope->config.count; i++) {
 		const ipm_ea01_record_t *record = &scope->config.records[i];
 		if (!record->serial || record->serial > through) continue;
-		if (!terminal(record->result.phase)) return false;
+		/* 一部だけを回収しないよう、対象全件の確定結果と保存範囲を先に検査する。 */
+		if (!terminal(record->result) || record->size > scope->envelope_stride ||
+		    record->input_size > scope->envelope_stride - record->size) return false;
 
 		/* 送出結果が不明な範囲は、完了または停止の証拠が得られるまで回収しない。 */
 		if (scope->config.query && scope->config.query->grants[i].uncertain &&
@@ -345,7 +348,9 @@ static bool acknowledge(ipm_ea01_scope_t *scope, const uint64_t through) {
 		ipm_ea01_record_t *record = &scope->config.records[i];
 		if (!record->serial || record->serial > through) continue;
 		if (scope->config.query) scope->config.query->grants[i] = (ipm_query_grant_t){0};
-		record->serial = 0;
+		uint8_t *stored = scope->config.envelopes + i * scope->envelope_stride;
+		memset(stored, 0, record->size + record->input_size);
+		*record = (ipm_ea01_record_t){0};
 	}
 	return true;
 }

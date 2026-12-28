@@ -173,7 +173,7 @@ static void test_bound_input_retransmission(void) {
 
 	/* 1 バイト超過、上限ちょうど、末尾だけ異なる入力、入力なし、元の入力の順に送る。 */
 	enum { Room = sizeof(test.envelopes) - sizeof(submitted) };
-	uint8_t bytes[Room + 1] = {0};
+	uint8_t bytes[Room + 1] = {1};
 	const size_t sizes[] = {Room + 1, Room, Room, 0, Room};
 	for (size_t i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
 		bytes[Room - 1] = i == 2;
@@ -191,6 +191,15 @@ static void test_bound_input_retransmission(void) {
 			Assert(length == 28 && reply[25] == 1 && !reply[26] && reply[27] == 0xf6);
 		}
 	}
+
+	const uint8_t ack[] = {0x82, 0x82, 11, 2, 7};
+	Assert(test.envelopes[sizeof(submitted)] == 1);
+	send(&test, owner, IpmEa01Ack, 6, ack, sizeof(ack), reply);
+	Assert(!reply[27] && test.scope.retired_through == 7);
+	Assert(!test.records[0].serial && !test.records[0].size && !test.records[0].input_size);
+	for (size_t i = 0; i < sizeof(test.envelopes); i++) Assert(!test.envelopes[i]);
+	send(&test, owner, IpmEa01Submit, 7, submitted, sizeof(submitted), reply);
+	Assert(reply[25] == 1 && test.issues == 1);
 }
 
 static void test_unknown_and_storage_exhaustion(void) {
@@ -267,9 +276,22 @@ static void check_ack_range(ipm_ea01_phase_t pending) {
 	send(&test, owner, IpmEa01Submit, 3, unused, sizeof(unused), reply);
 	Assert(reply[25] == 1 && !test.issues);
 
-	records[2].result = complete;
-	ack[4] = 8;
+	ack[4] = 9;
+	records[2].result.phase = IpmEa01Completed;
 	send(&test, owner, IpmEa01Ack, 4, ack, sizeof(ack), reply);
+	Assert(reply[27] == 1 && test.scope.retired_through == 6);
+	Assert(records[1].serial == 9 && records[2].serial == 7);
+
+	records[2].result = complete;
+	records[2].size = sizeof(test.envelopes);
+	records[2].input_size = 1;
+	send(&test, owner, IpmEa01Ack, 5, ack, sizeof(ack), reply);
+	Assert(reply[27] == 1 && test.scope.retired_through == 6);
+	Assert(records[1].serial == 9 && records[2].serial == 7);
+
+	records[2].input_size = 0;
+	ack[4] = 8;
+	send(&test, owner, IpmEa01Ack, 6, ack, sizeof(ack), reply);
 	Assert(!reply[27] && test.scope.retired_through == 8);
 	Assert(!records[0].serial && records[1].serial == 9 && !records[2].serial);
 }

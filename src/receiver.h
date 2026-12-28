@@ -1017,7 +1017,7 @@ static ipm_memory_capability_t serve(
 	unsigned recipient = 0;
 	uint64_t last_ticket = 0;
 #ifdef IPM_TEST_QUERY_BUSY
-	bool refused = false;
+	size_t refused_bytes = 0;
 	uint64_t stop_ticks = 0;
 	bool received_with_wait = false;
 #endif
@@ -1216,7 +1216,7 @@ static ipm_memory_capability_t serve(
 				const ipm_query_grant_t *grant = &queries.grant;
 				if (grant->issued.deliveries != 1 || grant->issued.bytes != 1 ||
 				    !grant->cancelled || grant->confirmed || grant->uncertain) finish(81);
-				refused = true;
+				refused_bytes = queries.record.size;
 			}
 #endif
 #if defined(IPM_LOGICAL_REPAIR) && defined(IPM_SYSTEM_QUERY)
@@ -1280,8 +1280,12 @@ static ipm_memory_capability_t serve(
 	call(Console, (uintptr_t)rejected, sizeof(rejected) - 1);
 #endif
 #ifdef IPM_TEST_QUERY_BUSY
-	if (!refused || queries.record.serial || queries.scope.retired_through != 7 ||
+	if (!refused_bytes || refused_bytes > sizeof(queries.request) ||
+	    queries.record.serial || queries.record.size || queries.record.input_size ||
+	    queries.scope.retired_through != 7 ||
 	    query_control(&queries)->phase != IpmEa01ControlStopped) finish(82);
+	for (size_t i = 0; i < refused_bytes; i++)
+		if (queries.request[i]) finish(82);
 	if (!stop_ticks || !received_with_wait) finish(83);
 	char dispatch[] = "EA stop dispatch ticks: 00000000000000000000\n";
 	report_ticks(dispatch, sizeof(dispatch), stop_ticks);
