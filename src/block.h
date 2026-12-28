@@ -348,6 +348,16 @@ static bool record_revocation(const ipm_device_lease_t *lease, uint64_t epoch,
 	const uint64_t other = epoch == 1 ? 2 : 1;
 	if (call3(CheckRevocation, group.id, *ticket, other) != InvalidArgument) finish(104);
 	if (call3(DeviceQuarantined, group.id, *ticket, epoch) != InvalidArgument) finish(105);
+
+	/* 起動が同じでも別の機器・世代・発行番号では回収を記録できない。 */
+	const uint64_t other_group = group.id == 1 ? 2 : 1;
+	const uint64_t other_generation = group.generation == 1 ? 2 : 1;
+	const uint64_t other_sequence = sequence == 1 ? 2 : 1;
+	if (call3(CheckRevocation, other_group, *ticket, epoch) != InvalidArgument) finish(106);
+	if (call3(CheckRevocation, group.id, (other_generation << 32) | sequence, epoch) != InvalidArgument)
+		finish(107);
+	if (call3(CheckRevocation, group.id, (group.generation << 32) | other_sequence, epoch) != InvalidArgument)
+		finish(108);
 #endif
 	if (call3(CheckRevocation, group.id, *ticket, epoch) != 0) return false;
 	return quarantine_device(lease);
@@ -358,6 +368,11 @@ static uint64_t confirm_quarantine(const ipm_device_lease_t *lease, uint64_t epo
 #ifdef IPM_TEST_QUARANTINE_EPOCH
 	const uint64_t other = epoch == 1 ? 2 : 1;
 	if (call3(DeviceQuarantined, group, ticket, other) != InvalidArgument) finish(103);
+	if (lease->contract.profile.id == IpmDataProfile) {
+		/* 誤った確認と重複した照合で、正しい確認の受付を失わない。 */
+		if (call3(DeviceQuarantined, group + 1, ticket, epoch) != InvalidArgument) finish(109);
+		if (call3(CheckRevocation, group, ticket, epoch) != InvalidArgument) finish(110);
+	}
 #endif
 	return call3(DeviceQuarantined, group, ticket, epoch);
 }
