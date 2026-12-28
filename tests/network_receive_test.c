@@ -4,6 +4,7 @@
  */
 
 #include "../src/network_receive.h"
+#include "../src/ea01_gate.h"
 #include "../src/clock_page.h"
 #include "../src/wire_write.h"
 #include "ea01.h"
@@ -26,6 +27,9 @@ struct fixture {
 	uint8_t input[4], output[4];
 	unsigned requests, checks, deliveries, sequence;
 	bool revoke, stop;
+	ipm_receive_grant_t queued;
+	ipm_receive_receipt_t receipt;
+	bool cancelled;
 #ifdef IPM_TEST_CONCURRENCY
 	enum pause_at pause_at;
 	pthread_barrier_t barrier;
@@ -102,7 +106,20 @@ static bool allow_close(void *context, const ipm_ea01_submit_t *request, ipm_ea0
 	       endpoint.id == test->packet.endpoint.id && endpoint.generation == test->packet.endpoint.generation;
 }
 
-static void setup_peer(struct fixture *test, ipm_network_address_t address, uint16_t port) {
+static void track(void *context, const ipm_receive_grant_t *grant, ipm_cbor_span_t bytes) {
+	struct fixture *test = context;
+	Assert(!test->queued.serial && bytes.len == 3 && !memcmp(bytes.data, "abc", 3));
+	test->queued = *grant;
+}
+
+static ipm_receive_receipt_t poll_receipt(void *context, bool cancel, ipm_receive_grant_t *receipt) {
+	struct fixture *test = context;
+	test->cancelled = cancel;
+	*receipt = test->queued;
+	return test->receipt;
+}
+
+static void bind_peer(struct fixture *test, ipm_network_address_t address, uint16_t port, bool tracked) {
 	*test = (struct fixture){
 		.control = {.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}},
 		.input = "abc",
@@ -116,8 +133,50 @@ static void setup_peer(struct fixture *test, ipm_network_address_t address, uint
 		.scope = {11, 1}, .owner = {1, 1}, .recipient = {17, 1}, .reference_epoch = 7,
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
 		.envelope_capacity = sizeof(test->envelopes), .controls = {.records = &test->control, .count = 1}};
+	if (tracked) {
+		policy.track = track;
+		Assert(!ipm_network_bind_receiver(&test->receiver, &policy, &config));
+		policy.deliver = NULL;
+		Assert(!ipm_network_bind_receiver(&test->receiver, &policy, &config));
+		policy.poll = poll_receipt;
+	}
 	Assert(ipm_network_bind_receiver(&test->receiver, &policy, &config));
 	Assert(!ipm_network_bind_receiver(&test->receiver, &policy, &config));
+}
+
+static void setup_peer(struct fixture *test, ipm_network_address_t address, uint16_t port) {
+	bind_peer(test, address, port, false);
+}
+
+static void close_with_receipt(ipm_receive_receipt_t receipt, ipm_ea01_outcome_t outcome) {
+	struct fixture test;
+	bind_peer(&test, (ipm_network_address_t){IpmIPv4, {192, 0, 2, 1}}, 2048, true);
+	ipm_network_receiver_t *receiver = &test.receiver;
+	Assert(ipm_network_arrive(receiver, adapter, &test.packet));
+	Assert(request(&test, 1, 9, 7) == IpmEa01IssuedUnknown);
+	test.packet.version++;
+	Assert(!ipm_network_arrive(receiver, adapter, &test.packet));
+
+	stop(&test);
+	Assert(test.cancelled && test.control.phase == IpmEa01ControlDraining);
+	Assert(test.records[0].result.phase == IpmEa01IssuedUnknown);
+	test.receipt = receipt;
+	test.queued.recipient.generation++;
+	Assert(!ipm_network_poll_receive(receiver));
+	Assert(!ipm_ea01_disconnect(&receiver->scope));
+
+	test.queued.recipient.generation--;
+	Assert(ipm_network_poll_receive(receiver));
+	Assert(!ipm_network_poll_receive(receiver));
+	Assert(ipm_ea01_disconnect(&receiver->scope));
+	Assert(test.control.phase == IpmEa01ControlStopped);
+	Assert(test.records[0].result.phase == IpmEa01Completed && test.records[0].result.outcome == outcome);
+	Assert(receiver->policy.packets == 1 && receiver->policy.bytes == 3);
+}
+
+static void stopping_preserves_delivery_evidence(void) {
+	close_with_receipt(IpmReceiveDelivered, IpmEa01OutcomeSuccess);
+	close_with_receipt(IpmReceiveWithdrawn, IpmEa01OutcomeFailure);
 }
 
 static void setup(struct fixture *test) {
@@ -413,6 +472,7 @@ int main(void) {
 #ifdef IPM_TEST_POSIX
 	RunTest(loopback_filters_before_disclosure);
 #endif
+	RunTest(stopping_preserves_delivery_evidence);
 	RunTest(closing_requires_control);
 	RunTest(receipt_never_discloses_twice);
 	RunTest(registration_survives_first_disclosure);

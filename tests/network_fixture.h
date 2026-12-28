@@ -65,7 +65,7 @@ static ipm_network_result_t take_datagram(void *context, const ipm_send_ticket_t
 	return IpmNetworkUnknown;
 }
 
-static void network_request(ipm_ea01_scope_t *scope) {
+static size_t dispatch_network(ipm_ea01_scope_t *scope, uint8_t *reply, size_t capacity) {
 	const uint64_t bit = UINT64_C(1) << 11;
 	if (call(WaitMailbox, bit, 0) != bit) finish(172);
 	const uint64_t size = call(Receive, 11, 0);
@@ -73,10 +73,14 @@ static void network_request(ipm_ea01_scope_t *scope) {
 	if (!size || size > MailboxLimit || peer.id != 1 || peer.generation != 1) finish(173);
 
 	const ipm_ea01_source_t source = {peer, peer};
-	uint8_t reply[IpmEa01ReferenceReplyCapacity];
-	const size_t length = ipm_ea01_receive(scope, source, mailbox + MailboxPrefix, size,
-					       reply, sizeof(reply));
+	const size_t length = ipm_ea01_receive(scope, source, mailbox + MailboxPrefix, size, reply, capacity);
 	if (!length) finish(174);
+	return length;
+}
+
+static void network_request(ipm_ea01_scope_t *scope) {
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
+	const size_t length = dispatch_network(scope, reply, sizeof(reply));
 	memcpy(mailbox, reply, length);
 	if (call(Send, 11, length)) finish(175);
 }

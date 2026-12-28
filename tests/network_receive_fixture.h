@@ -10,9 +10,12 @@
 static struct {
 	ipm_network_receiver_t receiver;
 	ipm_ea01_control_record_t control;
-	ipm_ea01_record_t records[11];
-	uint8_t envelopes[11 * MailboxLimit];
+	ipm_ea01_record_t records[12];
+	uint8_t envelopes[12 * MailboxLimit];
 	unsigned checks, requests, disclosures, receipts;
+	uint64_t ticket;
+	ipm_receive_grant_t queued;
+	bool stale, revoked;
 } inbound;
 
 static bool allow_inbound(void *context, ipm_network_boundary_t boundary, ipm_ea01_ref_t root,
@@ -38,8 +41,12 @@ static bool allow_receive(void *context, ipm_receive_boundary_t boundary, const 
 		return true;
 	}
 
-	/* 最初の版は受付後に失効する。次の版に限って開示を許可する。 */
+	/* 最初の版は受付後、再起動試験の第3版は未読の送出後に失効する。 */
 	inbound.disclosures++;
+#ifdef IPM_TEST_NETWORK_REPLAY
+	if (grant->version == 3 && grant->serial == 12)
+		return boundary == IpmReceiveDisclosure && !inbound.revoked;
+#endif
 	return boundary == IpmReceiveDisclosure && grant->version == 2 && grant->serial == 7;
 }
 
@@ -50,22 +57,30 @@ static bool allow_receive_close(void *context, const ipm_ea01_submit_t *submit, 
 }
 
 static void deliver_udp(void *context, const ipm_receive_grant_t *grant, ipm_cbor_span_t bytes) {
-	if (context != &inbound || grant->serial != 7 || inbound.receipts || bytes.len != 3 ||
-	    memcmp(bytes.data, "xyz", 3)) finish(185);
+	const bool first = inbound.receipts == 0;
+	if (context != &inbound || grant->serial != (first ? 7 : 12) || bytes.len != 3 ||
+	    memcmp(bytes.data, first ? "xyz" : "end", 3)) finish(185);
 
-	const uint64_t epoch = inbound.receiver.scope.config.reference_epoch;
-	const uint64_t ticket = send_tracked_frame(11, NULL, bytes, epoch);
-	if (ticket != 1) finish(186);
-	for (unsigned i = 0; i < 4096; i++) {
-		const uint64_t receipt = call3(TakeReceipt, 11, ticket, epoch);
-		if (receipt == 1) {
-			inbound.receipts++;
-			return;
-		}
-		if (receipt) finish(187);
-		call(Yield, 0, 0);
+	if (inbound.ticket || grant->epoch != inbound.receiver.scope.config.reference_epoch) finish(186);
+	inbound.queued = *grant;
+	const ipm_eap1_deadline_t *window = grant->deadline.clock_epoch ? &grant->deadline : NULL;
+	inbound.ticket = send_tracked_frame(11, window, bytes, grant->epoch);
+	if (inbound.ticket != inbound.receipts + 1) finish(186);
+}
+
+static ipm_receive_receipt_t poll_udp(void *context, bool cancel, ipm_receive_grant_t *receipt) {
+	if (context != &inbound || !inbound.ticket) finish(187);
+	*receipt = inbound.queued;
+	if (inbound.stale) {
+		receipt->epoch ^= 1;
+		return IpmReceiveDelivered;
 	}
-	finish(188);
+	const uint64_t status = call3(cancel ? CancelDelivery : TakeReceipt, 11, inbound.ticket, receipt->epoch);
+	const bool expired = !cancel && receipt->deadline.clock_epoch && status == ReceiptWithdrawn;
+	if (status != 1 && !expired && !(cancel && status == 0)) return IpmReceiveUnknown;
+	inbound.ticket = 0;
+	inbound.receipts++;
+	return status == 1 ? IpmReceiveDelivered : IpmReceiveWithdrawn;
 }
 
 static void bind_inbound(uint64_t epoch) {
@@ -75,10 +90,10 @@ static void bind_inbound(uint64_t epoch) {
 		.endpoint = {6, 1}, .adapter = {3, 1}, .buffer = {7, 1},
 		.address = {IpmIPv4, {192, 0, 2, 1}}, .port = 2048, .packets = 2, .bytes = 6,
 		.authorize = allow_receive, .authorize_close = allow_receive_close,
-		.deliver = deliver_udp, .context = &inbound};
+		.track = deliver_udp, .poll = poll_udp, .context = &inbound};
 	const ipm_ea01_scope_config_t config = {
 		.scope = {16, 1}, .owner = {1, 1}, .recipient = {1, 1}, .reference_epoch = epoch,
-		.records = inbound.records, .count = 11, .envelopes = inbound.envelopes,
+		.records = inbound.records, .count = 12, .envelopes = inbound.envelopes,
 		.envelope_capacity = sizeof(inbound.envelopes), .controls = {.records = &inbound.control, .count = 1}};
 	const ipm_network_open_policy_t opening = {
 		.root = {21, 1}, .authorize = allow_inbound, .context = &inbound};
@@ -147,8 +162,21 @@ static void exercise_network_receive(uint64_t epoch) {
 	    receiver->registration.charged_packets || receiver->registration.charged_bytes ||
 	    receiver->length != 3 || memcmp(receiver->snapshot, "xyz", 3)) finish(212);
 
+	/* 本文だけを先に送出する。受領票を回収する前の再送と ACK では確定させない。 */
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
+	dispatch_network(&receiver->scope, reply, sizeof(reply));
+	if (!inbound_empty() || !receiver->record || receiver->record->result.phase != IpmEa01IssuedUnknown ||
+	    !one_datagram_charged(&receiver->registration)) finish(195);
 	network_request(&receiver->scope);
-	if (!inbound_empty() || inbound.receipts != 1 || !one_datagram_charged(&receiver->registration)) finish(195);
+	network_request(&receiver->scope);
+	inbound.stale = true;
+	if (receiver->scope.retired_through || ipm_network_poll_receive(receiver) ||
+	    !receiver->record || receiver->record->result.phase != IpmEa01IssuedUnknown) finish(187);
+	inbound.stale = false;
+	if (!ipm_network_poll_receive(receiver) || ipm_network_poll_receive(receiver) ||
+	    receiver->record || inbound.receipts != 1 || !one_datagram_charged(&receiver->registration)) finish(188);
+	static const char settled[] = "IPM: UDP receive retained until matching receipt, early ACK refused\n";
+	call(Console, (uintptr_t)settled, sizeof(settled) - 1);
 
 	/* 前の要求の再送と閉鎖権限のない要求では次の版を消費しない。 */
 	if (!inbound_packet(receiver)) finish(196);
@@ -159,12 +187,34 @@ static void exercise_network_receive(uint64_t epoch) {
 	if (receiver->scope.config.recipient.generation != 2 || inbound.control.closed ||
 	    receiver->closed || receiver->length != 3 || memcmp(receiver->snapshot, "end", 3)) finish(214);
 	receiver->scope.config.recipient.generation = 1;
+#ifdef IPM_TEST_NETWORK_REPLAY
+	dispatch_network(&receiver->scope, reply, sizeof(reply));
+	if (!receiver->record || receiver->record->serial != 12 || !inbound_empty()) finish(215);
+	inbound.revoked = true;
+	inbound.stale = true;
+	if (ipm_network_poll_receive(receiver) || !receiver->cancelling || !inbound.ticket) finish(215);
+	inbound.stale = false;
+	inbound.revoked = false;
+	if (!ipm_network_poll_receive(receiver) || inbound.ticket || receiver->record ||
+	    receiver->registration.charged_packets != 2 || receiver->registration.charged_bytes != 6)
+		finish(215);
+	const uint64_t bit = UINT64_C(1) << 11;
+	if (call(WaitMailbox, bit, 0) != bit || call(Receive, 11, 0) != 1 ||
+	    ipm_read_le64(mailbox) != 1 || ipm_read_le64(mailbox + 8) != 1 || mailbox[MailboxPrefix])
+		finish(215);
+	network_request(&receiver->scope);
+#endif
 	network_request(&receiver->scope);
 	network_request(&receiver->scope);
-	if (!receiver->closed || !inbound_empty() || inbound_packet(receiver) ||
-	    inbound.requests != 2 || inbound.disclosures != 2 || inbound.receipts != 1 ||
+	if (!receiver->closed || !inbound_empty() || inbound_packet(receiver)) finish(198);
+#ifdef IPM_TEST_NETWORK_REPLAY
+	if (inbound.requests != 3 || inbound.disclosures != 6 || inbound.receipts != 2 ||
+	    receiver->policy.packets || receiver->policy.bytes) finish(198);
+#else
+	if (inbound.requests != 2 || inbound.disclosures != 4 || inbound.receipts != 1 ||
 	    !one_datagram_charged(&receiver->registration) ||
 	    receiver->policy.packets != 1 || receiver->policy.bytes != 3) finish(198);
+#endif
 	static const char message[] = "IPM: revoked and unread datagrams discarded\n";
 	call(Console, (uintptr_t)message, sizeof(message) - 1);
 }

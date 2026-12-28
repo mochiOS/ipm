@@ -37,8 +37,8 @@ static size_t network_arguments(uint8_t *out, enum network_action action) {
 	return at;
 }
 
-/* 開示された本文を mBoot から取り出すと、IPM が受領を確認して受付結果を返す。 */
-static const uint8_t *receive_udp(size_t length, uint64_t sequence, size_t expected_size) {
+/* 本文の取り出しと IPM の受領確認は別の操作。 */
+static void receive_udp(size_t length) {
 	const uint64_t mask = UINT64_C(1) << 11;
 	const uint64_t ready = call3(SendWait, 11, length, mask);
 	if ((ready & MailboxPorts) != mask) finish(185);
@@ -46,14 +46,40 @@ static const uint8_t *receive_udp(size_t length, uint64_t sequence, size_t expec
 	const uint64_t size = direct ? direct : call(Receive, 11, 0);
 	if (size != 3 || ipm_read_le64(mailbox) != 4 || ipm_read_le64(mailbox + 8) != 1 ||
 	    memcmp(mailbox + MailboxPrefix, "xyz", 3)) finish(186);
+}
 
-	for (unsigned i = 0; i < 4096; i++) {
-		const uint64_t received = call(Receive, 11, 0);
-		if (received) return checked_reply(received, sequence, expected_size);
+#ifdef IPM_TEST_NETWORK_REPLAY
+static void enqueue_udp_request(size_t size) {
+	for (unsigned i = 0; i < 4096; ++i) {
+		if (!call(Send, 11, size)) return;
 		call(Yield, 0, 0);
 	}
 	finish(187);
 }
+
+/* キューが空くのを待ち、IPM が撤回を確認してから初めて受信する。 */
+static void unread_udp(size_t length) {
+	enqueue_udp_request(length);
+	memcpy(mailbox, client_session, MailboxPrefix);
+	mailbox[MailboxPrefix] = 0;
+	enqueue_udp_request(MailboxPrefix + 1);
+
+	const uint8_t status[] = {0x83, 0x82, 16, 1, 12, 0xf4};
+	enqueue_udp_request(client_frame(IpmEa01Status, 33, status, sizeof(status)));
+	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, 16, 1, 12,
+		IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonNone, 0xf6};
+	uint8_t expected[MailboxLimit];
+	const size_t size = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
+	/* 単独の待機は IPM 専用。System は送信済みの要求を再送せず受信する。 */
+	uint64_t received = 0;
+	for (unsigned i = 0; i < 4096 && !received; ++i) {
+		received = call(Receive, 11, 0);
+		if (!received) call(Yield, 0, 0);
+	}
+	if (memcmp(checked_reply(received, 33, size), expected, size)) finish(187);
+	report("EA network: unread UDP withdrawn before status\n");
+}
+#endif
 
 static const char *network_operation(enum network_action action) {
 	switch (action) {
@@ -92,8 +118,17 @@ static void network_submit(uint8_t serial, uint64_t sequence, enum network_actio
 		size += ipm_write_cbor_uint(expected + size, system_generation(1));
 	}
 	const size_t bytes = client_frame(IpmEa01Submit, sequence, body, at);
-	const uint8_t *result = disclose && action == ReceiveDatagram ?
-		receive_udp(bytes, sequence, size) : exchange_message(bytes, sequence, size);
+	if (disclose && action == ReceiveDatagram) {
+#ifdef IPM_TEST_NETWORK_REPLAY
+		if (serial == 12) {
+			unread_udp(bytes);
+			return;
+		}
+#endif
+		receive_udp(bytes);
+		return;
+	}
+	const uint8_t *result = exchange_message(bytes, sequence, size);
 	if (memcmp(result, expected, size)) finish(181);
 }
 
@@ -131,11 +166,19 @@ static void test_network_receive(void) {
 	network_submit(6, 21, ReceiveDatagram, 7, IpmEa01NotIssued, false);
 	report("EA network: changed receive buffer generation and replay denied\n");
 
-	network_submit(7, 22, ReceiveDatagram, 7, IpmEa01Completed, true);
+	network_submit(7, 22, ReceiveDatagram, 7, IpmEa01IssuedUnknown, true);
+	network_submit(7, 30, ReceiveDatagram, 7, IpmEa01IssuedUnknown, false);
+	const uint8_t ack[] = {0x82, 0x82, 16, 1, 7};
+	const uint8_t refused[] = {0x83, 0, 3, 1};
+	const size_t length = client_frame(IpmEa01Ack, 31, ack, sizeof(ack));
+	if (memcmp(exchange_message(length, 31, sizeof(refused)), refused, sizeof(refused))) finish(187);
 	network_submit(7, 23, ReceiveDatagram, 7, IpmEa01Completed, false);
 	network_submit(8, 24, CloseReceiver, 7, IpmEa01NotIssued, false);
 	network_submit(9, 25, CloseReceiver, 9, IpmEa01NotIssued, false);
 	report("EA network: recipient change denied both close requests\n");
+#ifdef IPM_TEST_NETWORK_REPLAY
+	network_submit(12, 32, ReceiveDatagram, 7, IpmEa01IssuedUnknown, true);
+#endif
 	network_submit(10, 26, CloseReceiver, 9, IpmEa01Completed, false);
 	network_submit(11, 27, ReceiveDatagram, 7, IpmEa01NotIssued, false);
 	report("EA network: original UDP bytes received once\n");

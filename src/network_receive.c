@@ -33,21 +33,6 @@ static void discard(ipm_network_receiver_t *receiver) {
 	receiver->length = 0;
 }
 
-static bool close_receiver(void *context, ipm_ea01_ref_t endpoint) {
-	ipm_network_receiver_t *receiver = context;
-	if (!same_ref(endpoint, receiver->policy.endpoint)) return false;
-	receiver->closed = true;
-	discard(receiver);
-	return true;
-}
-
-static ipm_ea01_control_phase_t stopped(void *context, ipm_ea01_ref_t endpoint) {
-	const ipm_network_receiver_t *receiver = context;
-	if (!same_ref(endpoint, receiver->policy.endpoint) || !receiver->closed || receiver->length)
-		return IpmEa01ControlBlocked;
-	return IpmEa01ControlStopped;
-}
-
 static bool receiver_current(const void *context) {
 	const ipm_network_receiver_t *receiver = context;
 	const ipm_network_route_t *route = &receiver->registration.route;
@@ -60,6 +45,75 @@ static bool receiver_current(const void *context) {
 	       ipm_network_within_budget(&receiver->registration, policy->packets, policy->bytes);
 }
 
+static bool same_window(ipm_eap1_deadline_t a, ipm_eap1_deadline_t b) {
+	return a.clock_epoch == b.clock_epoch && a.not_before == b.not_before && a.expires_at == b.expires_at;
+}
+
+static bool window_current(const ipm_receive_policy_t *policy, const ipm_receive_grant_t *grant) {
+	const ipm_eap1_deadline_t window = policy->limit ? policy->limit->deadline : (ipm_eap1_deadline_t){0};
+	return same_window(window, grant->deadline);
+}
+
+static bool same_disclosure(const ipm_receive_grant_t *a, const ipm_receive_grant_t *b) {
+	return a->serial == b->serial && a->epoch == b->epoch && a->version == b->version &&
+	       a->length == b->length && same_ref(a->scope, b->scope) && same_ref(a->principal, b->principal) &&
+	       same_ref(a->authority, b->authority) && same_ref(a->recipient, b->recipient) &&
+	       same_ref(a->endpoint, b->endpoint) && same_ref(a->buffer, b->buffer) &&
+	       same_window(a->deadline, b->deadline);
+}
+
+/* 受付枠を保持したまま、発行時の記録だけを確定する。取消の申請自体は未配達の証拠にならない。 */
+static bool settle_receive(ipm_network_receiver_t *receiver) {
+	ipm_ea01_record_t *record = receiver->record;
+	const ipm_receive_grant_t *sent = &receiver->pending;
+	const ipm_receive_policy_t *policy = &receiver->policy;
+	if (!record || !policy->poll || record->serial != sent->serial ||
+	    record->result.phase != IpmEa01IssuedUnknown) return false;
+
+	/* 一度撤回を始めたら、再認可や期限の変更で未読の本文を復活させない。 */
+	if (!receiver->cancelling) {
+		receiver->cancelling = !receiver_current(receiver) || !window_current(policy, sent) ||
+			!policy->authorize(policy->context, IpmReceiveDisclosure, sent) ||
+			!receiver_current(receiver) || !window_current(policy, sent) || !ipm_time_permits(policy->limit);
+	}
+
+	ipm_receive_grant_t receipt = {0};
+	const ipm_receive_receipt_t result = policy->poll(policy->context, receiver->cancelling, &receipt);
+	if ((result != IpmReceiveDelivered && result != IpmReceiveWithdrawn) ||
+	    !same_disclosure(sent, &receipt)) return false;
+
+	record->result = result == IpmReceiveDelivered ?
+		(ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone} :
+		(ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
+	receiver->pending = (ipm_receive_grant_t){0};
+	receiver->record = NULL;
+	receiver->cancelling = false;
+	return true;
+}
+
+bool ipm_network_poll_receive(ipm_network_receiver_t *receiver) {
+	if (!receiver || !receiver->bound || !ipm_ea01_begin_observation(&receiver->scope)) return false;
+	const bool settled = settle_receive(receiver);
+	ipm_ea01_finish_receive(&receiver->scope);
+	return settled;
+}
+
+static bool close_receiver(void *context, ipm_ea01_ref_t endpoint) {
+	ipm_network_receiver_t *receiver = context;
+	if (!same_ref(endpoint, receiver->policy.endpoint)) return false;
+	receiver->closed = true;
+	discard(receiver);
+	settle_receive(receiver);
+	return true;
+}
+
+static ipm_ea01_control_phase_t stopped(void *context, ipm_ea01_ref_t endpoint) {
+	const ipm_network_receiver_t *receiver = context;
+	if (!same_ref(endpoint, receiver->policy.endpoint) || !receiver->closed || receiver->length)
+		return IpmEa01ControlBlocked;
+	return receiver->record ? IpmEa01ControlDraining : IpmEa01ControlStopped;
+}
+
 static ipm_ea01_ref_t created(void *context, const ipm_ea01_submit_t *request, ipm_ea01_source_t source) {
 	ipm_network_receiver_t *receiver = context;
 	return ipm_network_created(&receiver->registration, &receiver->scope, request, source);
@@ -67,7 +121,7 @@ static ipm_ea01_ref_t created(void *context, const ipm_ea01_submit_t *request, i
 
 static bool available(const ipm_network_receiver_t *receiver, size_t length) {
 	const ipm_ea01_control_record_t *control = receiver->scope.config.controls.records;
-	return receiver->registration.active && receiver_current(receiver) &&
+	return !receiver->record && receiver->registration.active && receiver_current(receiver) &&
 	       !control->closed && same_ref(control->target, receiver->policy.endpoint) &&
 	       receiver->policy.packets && length && length <= IpmDatagramLimit && length <= receiver->policy.bytes;
 }
@@ -109,7 +163,8 @@ static bool targets_receiver(const ipm_ea01_submit_t *request, ipm_ea01_ref_t en
 
 static bool current(const ipm_network_receiver_t *receiver, const ipm_receive_grant_t *grant) {
 	const ipm_ea01_scope_config_t *config = &receiver->scope.config;
-	return available(receiver, receiver->length) && receiver->length == grant->length &&
+	return available(receiver, receiver->length) && window_current(&receiver->policy, grant) &&
+	       config->reference_epoch == grant->epoch && receiver->length == grant->length &&
 	       receiver->version == grant->version && same_ref(receiver->policy.buffer, grant->buffer) &&
 	       same_ref(receiver->policy.endpoint, grant->endpoint) && same_ref(config->owner, grant->principal) &&
 	       same_ref(config->recipient, grant->recipient) && same_ref(config->scope, grant->scope);
@@ -142,8 +197,9 @@ static ipm_ea01_result_t receive(void *context, const ipm_ea01_submit_t *request
 	ipm_network_receiver_t *receiver = context;
 	ipm_receive_policy_t *policy = &receiver->policy;
 	const ipm_ea01_scope_config_t *config = &receiver->scope.config;
+	ipm_ea01_record_t *record = ipm_ea01_pending(&receiver->scope, request);
 	if (!same_ref(request->principal, config->owner) || !same_ref(request->scope, config->scope) ||
-	    !ipm_ea01_pending(&receiver->scope, request)) return denied;
+	    !record) return denied;
 	if (!receiver->registration.active)
 		return ipm_network_open(&receiver->registration, &receiver->scope, request);
 	if (!targets_receiver(request, policy->endpoint, config->reference_epoch)) return denied;
@@ -156,7 +212,9 @@ static ipm_ea01_result_t receive(void *context, const ipm_ea01_submit_t *request
 	const ipm_receive_grant_t grant = {
 		.scope = request->scope, .principal = request->principal, .authority = request->authority,
 		.recipient = config->recipient, .endpoint = policy->endpoint, .buffer = policy->buffer,
-		.serial = request->serial, .version = receiver->version, .length = receiver->length};
+		.serial = request->serial, .version = receiver->version, .length = receiver->length,
+		.epoch = config->reference_epoch,
+		.deadline = policy->limit ? policy->limit->deadline : (ipm_eap1_deadline_t){0}};
 	ipm_time_limit_t *limit = policy->limit;
 	if (!current(receiver, &grant) || !policy->authorize(policy->context, IpmReceiveRequest, &grant))
 		return denied;
@@ -170,7 +228,15 @@ static ipm_ea01_result_t receive(void *context, const ipm_ea01_submit_t *request
 	}
 
 	ipm_network_charge(&receiver->registration, &policy->packets, &policy->bytes, grant.length);
-	policy->deliver(policy->context, &grant, (ipm_cbor_span_t){receiver->snapshot, receiver->length});
+	const ipm_cbor_span_t bytes = {receiver->snapshot, receiver->length};
+	if (policy->track) {
+		receiver->pending = grant;
+		receiver->record = record;
+		policy->track(policy->context, &grant, bytes);
+		discard(receiver);
+		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
+	}
+	policy->deliver(policy->context, &grant, bytes);
 	discard(receiver);
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
@@ -180,7 +246,10 @@ static bool bind_receiver(ipm_network_receiver_t *receiver, const ipm_receive_po
 	if (!receiver || receiver->bound || receiver->closed || receiver->version || receiver->length ||
 	    !policy || !ipm_network_valid_open(opening, policy->endpoint) || !valid_ref(policy->adapter) || !valid_ref(policy->endpoint) || !valid_ref(policy->buffer) ||
 	    !policy->port || !ipm_network_address_valid(&policy->address) || !policy->bytes || !policy->packets ||
-	    !policy->authorize || !policy->deliver || !registration || registration->query || registration->delegation ||
+	    !policy->authorize || !registration || registration->query || registration->delegation ||
+	    receiver->record || receiver->cancelling || receiver->pending.serial ||
+	    (policy->deliver ? (policy->track || policy->poll) :
+	     (!policy->track || !policy->poll || !registration->reference_epoch)) ||
 	    registration->controls.count != 1 || !registration->controls.records || registration->controls.records->closed ||
 	    !same_ref(registration->controls.records->target, policy->endpoint) ||
 	    !separate((ipm_region_t){receiver, sizeof(*receiver)}, registration, policy->limit) ||
