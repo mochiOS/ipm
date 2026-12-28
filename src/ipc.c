@@ -123,6 +123,7 @@ bool ipm_ipc_retire(ipm_ipc_t *ipc) {
 	if (!ipm_ipc_stop(ipc) || !original_registration(ipc) ||
 	    !ipm_ea01_disconnect(&ipc->source) || !ipm_ea01_disconnect(&ipc->target)) return false;
 	ipc->retired = true;
+	ipc->sender.peer = ipc->receiver.peer = (ipm_ipc_peer_t){0};
 	reclaim(ipc);
 	return true;
 }
@@ -133,6 +134,26 @@ static bool current(ipm_ipc_t *ipc) {
 	if (original_registration(ipc)) return true;
 	close_channel(ipc, ipc->channel);
 	return false;
+}
+
+bool ipm_ipc_attach(ipm_ipc_t *ipc, ipm_ipc_peer_t client, ipm_ipc_peer_t server) {
+	if (!ipc || !ipc->bound || ipc->retired || ipc->connected || ipc->sender.peer.vm.id ||
+	    ipc->receiver.peer.vm.id || __atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE) ||
+	    !valid_ref(client.vm) || !valid_ref(server.vm) || client.port == server.port ||
+	    client.vm.id != ipc->sender.recipient.id || server.vm.id != ipc->receiver.recipient.id ||
+	    !original_registration(ipc)) return false;
+
+	ipc->sender.peer = client;
+	ipc->receiver.peer = server;
+	return true;
+}
+
+/* 閉鎖後も確定結果の照会には元の端点を使う。登録解除後は経路を残さない。 */
+const ipm_ipc_endpoint_t *ipm_ipc_resolve(const ipm_ipc_t *ipc, uint64_t epoch, ipm_ipc_peer_t peer) {
+	if (!ipc || !ipc->bound || ipc->retired || !valid_ref(peer.vm)) return NULL;
+	const ipm_ipc_endpoint_t *side = peer.port == ipc->sender.peer.port ? &ipc->sender : &ipc->receiver;
+	if (side->epoch != epoch || side->peer.port != peer.port || !same_ref(side->peer.vm, peer.vm)) return NULL;
+	return side;
 }
 
 /* 再送、結果照会、ACK も登録時の端点に限定する。 */

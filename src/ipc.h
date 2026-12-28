@@ -66,8 +66,15 @@ typedef struct ipm_ipc_policy {
 	void *context;
 } ipm_ipc_policy_t;
 
+/* 送信元は mBoot が付けた VM 参照と、IPM が受信したポートで識別する。 */
+typedef struct ipm_ipc_peer {
+	ipm_ea01_ref_t vm;
+	unsigned port;
+} ipm_ipc_peer_t;
+
 /* 通信路の登録時に固定する端点と、同じ世代に属する受付台帳。 */
 typedef struct ipm_ipc_endpoint {
+	ipm_ipc_peer_t peer;
 	ipm_ea01_ref_t scope, owner, recipient;
 	uint64_t epoch;
 	ipm_ea01_record_t *records;
@@ -79,7 +86,7 @@ typedef struct ipm_ipc_endpoint {
 
 typedef struct ipm_ipc {
 	ipm_ipc_endpoint_t sender, receiver;
-	/* サービス専用の追加制限。各操作の権限検査も毎回行う。 */
+	/* 通信路に固定した権限。各操作の権限検査も毎回行う。 */
 	ipm_ea01_ref_t send_authority, receive_authority;
 	const struct ipm_ipc *previous;
 	uint8_t *storage;
@@ -101,6 +108,10 @@ typedef struct ipm_ipc {
 	size_t delivery_size;
 	uint8_t snapshot[IpmIpcMaxBytes];
 } ipm_ipc_t;
+
+/* 両端の VM とポートは接続前に一度だけ登録する。 */
+bool ipm_ipc_attach(ipm_ipc_t *ipc, ipm_ipc_peer_t client, ipm_ipc_peer_t server);
+const ipm_ipc_endpoint_t *ipm_ipc_resolve(const ipm_ipc_t *ipc, uint64_t epoch, ipm_ipc_peer_t peer);
 
 /* source は保護された受信経路から取得する。更新対象は登録済みの一領域に限る。 */
 bool ipm_ipc_replace(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t update);

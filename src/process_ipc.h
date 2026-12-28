@@ -62,7 +62,13 @@ static bool bind_process_ipc(const struct process_root *root, uint64_t messages,
 		.messages = messages, .bytes = bytes, .storage = buffer, .capacity = sizeof(buffer),
 		.check = process_right, .handoff = ipc_mailbox_handoff,
 		.poll = ipc_mailbox_poll, .context = &process_transport};
-	return ipm_ipc_bind(&process_ipc, &policy, &from, &to);
+	if (!ipm_ipc_bind(&process_ipc, &policy, &from, &to)) return false;
+
+	process_ipc.send_authority = (ipm_ea01_ref_t){ChildSend, 1};
+	process_ipc.receive_authority = (ipm_ea01_ref_t){ParentReceive, 1};
+	const ipm_ipc_peer_t client = {from.recipient, ChildPort};
+	const ipm_ipc_peer_t server = {to.recipient, ParentPort};
+	return ipm_ipc_attach(&process_ipc, client, server);
 }
 
 static void report_cancelled(const ipm_ipc_t *ipc) {
@@ -86,10 +92,13 @@ static bool stop_process_ipc(void) {
 static void serve_process_ipc(const struct process_root *root, unsigned port, ipm_ea01_ref_t peer,
 			      const uint8_t *frame, size_t size) {
 	ipm_ipc_t *ipc = &process_ipc;
-	const bool child = port == ChildPort;
+	const ipm_ipc_peer_t origin = {peer, port};
+	const ipm_ipc_endpoint_t *side = ipm_ipc_resolve(ipc, root->epoch, origin);
+	if (!side) return;
+
+	const bool child = side == &ipc->sender;
 	ipm_ea01_scope_t *scope = child ? &ipc->source : &ipc->target;
-	if (!ipc->bound || (!child && port != ParentPort) || !same_ref(peer, scope->config.recipient))
-		return;
+
 	/* 閉鎖後も親は結果照会と ACK を行える。新規送受信は閉鎖済みの通信路で拒否する。 */
 	const bool settled = !child && ipc->closed && !ipc->awaiting &&
 			     (root->phase == ProcessRequested || root->phase == ProcessDestroyed);
@@ -99,7 +108,7 @@ static void serve_process_ipc(const struct process_root *root, unsigned port, ip
 		return;
 	}
 
-	const ipm_ea01_source_t source = {scope->config.owner, peer};
+	const ipm_ea01_source_t source = {side->owner, side->recipient};
 	if (child && size == 12 + ChildCapacity && !memcmp(frame, "BUF1", 4)) {
 		const ipm_ipc_update_t update = {.buffer = {ChildBuffer, 1}, .authority = {ChildSend, 1},
 			.epoch = root->epoch, .previous = ipm_read_le64(frame + 4),

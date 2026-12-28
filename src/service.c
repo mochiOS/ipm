@@ -34,7 +34,6 @@ bool ipm_service_unregister(ipm_service_t *service, ipm_ea01_ref_t ref) {
 		service->retired = service->channel;
 		service->channel = NULL;
 	}
-	service->client = service->server = (ipm_service_peer_t){0};
 	service->active = false;
 	return true;
 }
@@ -123,41 +122,29 @@ static ipm_ipc_t *live_channel(ipm_service_t *service, ipm_ea01_ref_t ref, uint6
 }
 
 bool ipm_service_attach(ipm_service_t *service, ipm_ea01_ref_t ref, uint64_t epoch,
-			ipm_service_peer_t client, ipm_service_peer_t server) {
+			ipm_ipc_peer_t client, ipm_ipc_peer_t server) {
 	ipm_ipc_t *ipc = live_channel(service, ref, epoch);
-	if (!ipc || ipc->connected || service->client.vm.id || service->server.vm.id ||
-	    !valid_ref(client.vm) || !valid_ref(server.vm) || client.port == server.port ||
-	    client.vm.id != ipc->sender.recipient.id || server.vm.id != ipc->receiver.recipient.id)
-		return false;
-
-	service->client = client;
-	service->server = server;
-	return true;
-}
-
-static bool same_peer(ipm_service_peer_t saved, ipm_service_peer_t peer) {
-	return valid_ref(saved.vm) && saved.port == peer.port && same_ref(saved.vm, peer.vm);
+	return ipm_ipc_attach(ipc, client, server);
 }
 
 /* 主体と返信先は登録時の値に限る。要求の内容と権限は通常の IPC 受付で検査する。 */
 size_t ipm_service_receive(ipm_service_t *service, ipm_ea01_ref_t ref, uint64_t epoch,
-			   ipm_service_peer_t peer, const uint8_t *frame, size_t size,
+			   ipm_ipc_peer_t peer, const uint8_t *frame, size_t size,
 			   uint8_t *reply, size_t capacity) {
 	ipm_ipc_t *ipc = live_channel(service, ref, epoch);
-	if (!ipc) return 0;
-	const bool sender = same_peer(service->client, peer);
-	if (!sender && !same_peer(service->server, peer)) return 0;
+	const ipm_ipc_endpoint_t *side = ipm_ipc_resolve(ipc, epoch, peer);
+	if (!side) return 0;
 
-	const ipm_ipc_endpoint_t *side = sender ? &ipc->sender : &ipc->receiver;
+	const bool sender = side == &ipc->sender;
 	const ipm_ea01_source_t source = {side->owner, side->recipient};
 	if (!sender && ipc->awaiting) ipm_ipc_poll(ipc);
 	return ipm_ipc_receive(ipc, sender ? &ipc->source : &ipc->target, source, frame, size, reply, capacity);
 }
 
-bool ipm_service_replace(ipm_service_t *service, ipm_ea01_ref_t ref, ipm_service_peer_t peer,
+bool ipm_service_replace(ipm_service_t *service, ipm_ea01_ref_t ref, ipm_ipc_peer_t peer,
 			 ipm_ipc_update_t update) {
 	ipm_ipc_t *ipc = live_channel(service, ref, update.epoch);
-	if (!ipc || !same_peer(service->client, peer)) return false;
+	if (!ipc || ipm_ipc_resolve(ipc, update.epoch, peer) != &ipc->sender) return false;
 
 	const ipm_ea01_source_t source = {ipc->sender.owner, ipc->sender.recipient};
 	return ipm_ipc_replace(ipc, source, update);
