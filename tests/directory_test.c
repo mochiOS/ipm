@@ -19,7 +19,7 @@ struct fixture {
 	ipm_directory_slot_t slots[2];
 	ipm_directory_catalog_t catalog;
 	ipm_directory_catalog_t *table;
-	uint8_t parent, scope;
+	uint8_t parent, scope, scope_generation, authority_generation;
 	ipm_time_limit_t *limit;
 	ipm_directory_t directory;
 	ipm_directory_entry_t entries[8];
@@ -95,7 +95,8 @@ static bool bind_directory(struct fixture *test, uint64_t first, size_t count) {
 
 static void prepare(struct fixture *test) {
 	*test = (struct fixture){.control = {
-		.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}}, .generation = 1, .scope = 11, .parent = 3};
+		.target = {3, 1}, .id = {12, 1}, .stopper = {1, 1}, .observer = {1, 1}}, .generation = 1, .scope = 11, .parent = 3,
+		.scope_generation = 1, .authority_generation = 1};
 	test->catalog = (ipm_directory_catalog_t){.slots = test->slots, .capacity = 2};
 	test->table = &test->catalog;
 }
@@ -116,8 +117,8 @@ static unsigned submit(struct fixture *test, uint8_t serial, uint8_t authority, 
 	const char *operation = owner ? "::ea::core::file_create" : "::ea::core::file_unlink";
 	uint8_t frame[IpmFrameHeaderSize + 320], reply[IpmEa01ReplyCapacity];
 	uint8_t *body = frame + IpmFrameHeaderSize;
-	const uint8_t head[] = {0x8a, 0x82, test->scope, 1, serial, 0, (uint8_t)(0x60 + strlen(operation))};
-	const uint8_t args[] = {1, 0x82, 1, 1, 0x82, authority, 1, 0xf6, 0x82, 17, 1,
+	const uint8_t head[] = {0x8a, 0x82, test->scope, test->scope_generation, serial, 0, (uint8_t)(0x60 + strlen(operation))};
+	const uint8_t args[] = {1, 0x82, 1, 1, 0x82, authority, test->authority_generation, 0xf6, 0x82, 17, 1,
 				owner ? 0x83 : 0x82, 0x82, test->parent, parent_generation};
 	Assert(serial < 24 && length <= 256 && strlen(operation) < 24);
 	memcpy(body, head, sizeof(head));
@@ -296,6 +297,33 @@ static unsigned control_request(struct fixture *test, uint16_t kind, uint8_t id,
 	return reply[IpmFrameHeaderSize + 5];
 }
 
+static void boot_generation_binds_directory_requests(void) {
+	struct fixture test;
+	prepare(&test);
+	ipm_ea01_scope_config_t receiver = receiver_for(&test);
+	receiver.reference_epoch = 7;
+	Assert(bind_with(&test, 20, 2, test.entries, receiver));
+
+	/* 受付・権限・親のどれも過去の起動から引き継がない。 */
+	Assert(submit(&test, 1, 8, 7, "x", 1, 1) == InvalidFrame);
+	test.scope_generation = 7;
+	Assert(submit(&test, 1, 8, 7, "x", 1, 1) == NoRecord);
+	test.authority_generation = 7;
+	Assert(submit(&test, 1, 8, 1, "x", 1, 1) == IpmEa01ReasonDenied);
+	Assert(!test.calls && !test.directory.count);
+	Assert(!submit(&test, 2, 8, 7, "x", 1, 1));
+	Assert(test.entries[0].owner.generation == 1);
+	Assert(submit(&test, 3, 9, 1, "x", 1, 0) == IpmEa01ReasonDenied);
+	Assert(test.entries[0].linked && !submit(&test, 4, 9, 7, "x", 1, 0));
+
+	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
+	Assert(control_request(&test, IpmEa01ControlStop, 3, 1, source) == InvalidFrame);
+	Assert(!test.control.closed);
+	Assert(control_request(&test, IpmEa01ControlStop, 3, 7, source) == 12);
+	Assert(control_request(&test, IpmEa01ControlStatus, 12, 1, source) == InvalidFrame);
+	Assert(control_request(&test, IpmEa01ControlStatus, 12, 7, source) == 12);
+}
+
 static void control_routes_by_kind_and_generation(void) {
 	struct fixture a, b;
 	prepare(&a);
@@ -431,6 +459,7 @@ int main(void) {
 #endif
 	RunTest(parents_have_separate_names_and_receipts);
 	RunTest(control_routes_by_kind_and_generation);
+	RunTest(boot_generation_binds_directory_requests);
 	RunTest(reserved_numbers_survive_stop);
 	RunTest(routing_ids_must_be_distinct);
 	RunTest(overlapping_tables_preserve_receipts);

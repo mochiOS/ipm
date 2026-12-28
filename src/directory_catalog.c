@@ -31,7 +31,8 @@ bool ipm_directory_registered(const ipm_directory_t *directory) {
 	if (__atomic_load_n(&directory->count, __ATOMIC_RELAXED) > slot->capacity) return false;
 	if (receiver->query || receiver->delegation || receiver->disclosure) return false;
 
-	return same_ref(slot->scope, receiver->scope) && same_ref(slot->owner, receiver->owner) &&
+	return slot->reference_epoch == receiver->reference_epoch &&
+	       same_ref(slot->scope, receiver->scope) && same_ref(slot->owner, receiver->owner) &&
 	       same_ref(slot->recipient, receiver->recipient) && receiver->context == directory &&
 	       receiver->issue == ipm_directory_issue && receiver->controls.context == directory &&
 	       receiver->controls.close == close_directory && receiver->controls.observe == stop_status &&
@@ -106,6 +107,7 @@ bool ipm_directory_bind(ipm_directory_catalog_t *catalog, ipm_directory_t *direc
 	const ipm_directory_slot_t slot = {
 		.directory = directory, .policy = *policy, .scope = receiver->scope,
 		.owner = receiver->owner, .recipient = receiver->recipient,
+		.reference_epoch = receiver->reference_epoch,
 		.stopper = receiver->controls.records->stopper, .observer = receiver->controls.records->observer,
 		.control = receiver->controls.records->id, .stop = receiver->controls.records,
 		.capacity = capacity, .entries = entries,
@@ -141,7 +143,7 @@ size_t ipm_directory_receive(const ipm_directory_catalog_t *catalog, ipm_ea01_so
 		ipm_ea01_ref_t target = slot->scope;
 		if (header.kind == IpmEa01ControlStop) target = slot->policy.directory;
 		if (header.kind == IpmEa01ControlStatus) target = slot->control;
-		if (!same_ref(target, ref)) continue;
+		if (!same_ref(wire_ref(target, slot->reference_epoch), ref)) continue;
 		if (slot->directory->slot != slot || !ipm_directory_registered(slot->directory)) return 0;
 		return ipm_ea01_receive(&slot->directory->scope, source, frame, size, reply, capacity);
 	}

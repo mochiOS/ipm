@@ -168,8 +168,11 @@ ipm_ea01_result_t ipm_directory_issue(void *context, const ipm_ea01_submit_t *su
 	ipm_cbor_span_t name;
 	uint64_t count;
 	if (ipm_cbor_read_array(&reader, &count) != IpmCborOk || !read_ref(&reader, &parent) ||
-	    !current(directory, parent, directory->version) || !read_name(&reader, &name))
-		return denied;
+	    !read_name(&reader, &name)) return denied;
+
+	/* 親は起動世代付きの資源参照。所有者は送信主体と同じ主体番号で照合する。 */
+	parent = local_ref(parent, scope->config.reference_epoch);
+	if (!current(directory, parent, directory->version)) return denied;
 
 	static const char add[] = "::ea::core::file_create", remove[] = "::ea::core::file_unlink";
 	const ipm_cbor_span_t op = submit->operation;

@@ -197,7 +197,11 @@ bool ipm_storage_boot_scope(const ipm_storage_t *storage, uint64_t epoch) {
 		return false;
 
 	const ipm_directory_t *parent = storage->directory;
-	return !parent || (ipm_directory_registered(parent) && parent->scope.config.scope.generation == epoch);
+	if (!parent) return true;
+	if (!ipm_directory_registered(parent)) return false;
+	const ipm_ea01_scope_config_t *receiver = &parent->scope.config;
+	return wire_ref(receiver->scope, receiver->reference_epoch).generation == epoch &&
+	       (!receiver->reference_epoch || receiver->reference_epoch == epoch);
 }
 
 bool ipm_storage_open(const ipm_storage_t *storage) {

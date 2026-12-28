@@ -92,7 +92,7 @@ static bool register_parent(uint64_t epoch) {
 	const ipm_directory_policy_t policy = {
 		.directory = {5, 1}, .first_file = 3, .authorize = fixed_name, .can_unlink = keep_name};
 	const ipm_ea01_scope_config_t config = {
-		.scope = {13, epoch}, .owner = {1, 1}, .recipient = {17, 1},
+		.scope = {13, 1}, .reference_epoch = epoch, .owner = {1, 1}, .recipient = {17, 1},
 		.records = &sample.parent_record, .count = 1, .envelopes = sample.parent_envelope,
 		.envelope_capacity = sizeof(sample.parent_envelope),
 		.controls = {.records = &sample.parent_stop, .count = 1}};

@@ -50,6 +50,7 @@ typedef struct ipm_directory_slot {
 	ipm_directory_t *directory;
 	ipm_directory_policy_t policy;
 	ipm_ea01_ref_t scope, owner, recipient;
+	uint64_t reference_epoch;
 	ipm_ea01_ref_t control, stopper, observer;
 	size_t capacity;
 	ipm_directory_entry_t *entries;
