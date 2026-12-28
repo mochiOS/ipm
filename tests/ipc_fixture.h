@@ -150,6 +150,31 @@ static void queue_unread_reply(ipm_ea01_ref_t sender, uint8_t marker) {
 }
 #endif
 
+#ifdef IPM_TEST_IPC_GENERATION
+static void retire_recipient(bool delivered) {
+	/* 次世代にも同じ番号の要求がある。受領結果を旧台帳の一件だけに反映する。 */
+	static struct ipc_side successor;
+	const ipm_ea01_scope_config_t original = channel.target.config;
+	successor.records[0] = system_side.records[0];
+	channel.target.config.recipient.generation++;
+	channel.target.config.records = successor.records;
+	channel.target.config.envelopes = successor.envelopes;
+	if (!ipm_ipc_poll(&channel) || !channel.closed || channel.pending.serial || transport.ticket ||
+	    channel.awaiting || !ipm_ipc_stop(&channel) || ipm_ipc_poll(&channel)) finish(150);
+
+	const ipm_ea01_result_t result = system_side.records[0].result;
+	if (result.phase != IpmEa01Completed || result.outcome != (delivered ? IpmEa01OutcomeSuccess : IpmEa01OutcomeFailure) ||
+	    result.reason != (delivered ? IpmEa01ReasonNone : IpmEa01ReasonDenied) ||
+	    successor.records[0].result.phase != IpmEa01IssuedUnknown)
+		finish(157);
+	for (size_t i = 0; i < sizeof(channel.snapshot); ++i)
+		if (channel.snapshot[i]) finish(151);
+
+	/* 旧 System の再照会にだけ元の受付を使用する。 */
+	channel.target.config = original;
+}
+#endif
+
 static void exercise_ipc(uint64_t epoch) {
 	const ipm_ea01_scope_config_t app = endpoint(&app_side, 3, epoch);
 	const ipm_ea01_scope_config_t system = endpoint(&system_side, 1, epoch);
@@ -193,21 +218,15 @@ static void exercise_ipc(uint64_t epoch) {
 	ipc_request(AppPort);
 	if (!channel.awaiting || !transport.ticket || channel.pending.serial != 3) finish(139);
 #ifdef IPM_TEST_IPC_GENERATION
-	/* 未読の転送と次の一件を残したまま、受信先だけを次世代に替える。 */
-	channel.target.config.recipient.generation++;
-	if (ipm_ipc_poll(&channel) || !channel.closed || channel.pending.serial || transport.ticket ||
-	    channel.receipt != IpmIpcWithdrawn || !channel.awaiting) finish(150);
-	for (size_t i = 0; i < sizeof(channel.snapshot); ++i)
-		if (channel.snapshot[i]) finish(151);
-
-	/* 元の台帳で取消を確定する。アプリの後続の切断要求は拒否される。 */
-	channel.target.config.recipient.generation--;
+	retire_recipient(false);
 	static const char retired[] = "IPM: recipient generation retired both unread messages\n";
 	call(Console, (uintptr_t)retired, sizeof(retired) - 1);
-#endif
+	ipc_request(AppPort);
+#else
 	ipc_request(AppPort);
 	if (!channel.closed || transport.ticket || channel.receipt != IpmIpcWithdrawn ||
 	    !ipm_ipc_poll(&channel) || channel.awaiting || ipm_ipc_poll(&channel)) finish(140);
+#endif
 
 	/* 取消を確定してから同期用の一件を取り出し、System の受信を解禁する。 */
 	if (ipc_input(SystemPort) != 1 || mailbox[MailboxPrefix]) finish(141);
@@ -225,10 +244,16 @@ static void exercise_ipc(uint64_t epoch) {
 	if (call(WaitMailbox, bit, 0) != bit || !channel.awaiting || !transport.ticket ||
 	    channel.pending.serial != 3 || channel.received) finish(146);
 
+#ifdef IPM_TEST_IPC_GENERATION
+	retire_recipient(true);
+	ipc_request(AppPort);
+	static const char confirmed[] = "IPM: recipient retirement retained the original delivery\n";
+#else
 	ipc_request(AppPort);
 	if (!channel.closed || transport.ticket || channel.receipt != IpmIpcDelivered ||
 	    !ipm_ipc_poll(&channel) || channel.awaiting || ipm_ipc_poll(&channel)) finish(147);
 	static const char confirmed[] = "IPM: disconnect retained delivery before receipt settlement\n";
+#endif
 	call(Console, (uintptr_t)confirmed, sizeof(confirmed) - 1);
 	ipc_request(SystemPort);
 #elif defined(IPM_TEST_IPC_ASYNC)

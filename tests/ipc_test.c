@@ -455,6 +455,35 @@ static void process_stop_waits_for_receipt(void) {
 	Assert(!test.ipc.awaiting && !receive(&test, 1));
 }
 
+static void retired_delivery(void) {
+	for (unsigned delivered = 0; delivered < 2; ++delivered) {
+		struct fixture test;
+		struct side successor = {0};
+		outstanding(&test);
+		Assert(enqueue(&test, 3));
+
+		ipm_ea01_record_t *original = test.sides[1].records;
+		successor.records[0] = *original;
+		test.ipc.target.config.recipient.generation++;
+		test.ipc.target.config.records = successor.records;
+		test.ipc.target.config.envelopes = successor.envelopes;
+
+		Assert(!ipm_ipc_poll(&test.ipc) && test.cancelled && test.ipc.closed);
+		Assert(!ipm_ipc_stop(&test.ipc) && test.ipc.awaiting);
+		test.result = delivered ? IpmIpcDelivered : IpmIpcWithdrawn;
+		test.receipt.receive_serial++;
+		Assert(!ipm_ipc_poll(&test.ipc) && original->result.phase == IpmEa01IssuedUnknown);
+		test.receipt.receive_serial--;
+
+		Assert(ipm_ipc_stop(&test.ipc) && !ipm_ipc_poll(&test.ipc));
+		Assert(original->result.phase == IpmEa01Completed && test.ipc.received == delivered);
+		Assert(original->result.outcome == (delivered ? IpmEa01OutcomeSuccess : IpmEa01OutcomeFailure));
+		Assert(successor.records[0].result.phase == IpmEa01IssuedUnknown);
+		Assert(!test.ipc.delivery_record && !test.ipc.pending.serial && test.copies == 1);
+		Assert(test.ipc.sent == 2 && test.ipc.bytes == 6);
+	}
+}
+
 static void stop_awaits_evidence(void) {
 	for (unsigned i = 0; i < 2; i++) {
 		struct fixture test;
@@ -492,6 +521,7 @@ int main(void) {
 	RunTest(update_version_exhaustion);
 	RunTest(delayed_receipts);
 	RunTest(timed_receipts);
+	RunTest(retired_delivery);
 	RunTest(stop_awaits_evidence);
 	RunTest(process_stop_waits_for_receipt);
 	RunTest(withdrawal_survives_reauthorization);

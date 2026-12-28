@@ -224,10 +224,15 @@ static void collect(ipm_ipc_t *ipc, bool cancel) {
 		ipc->receipt = result;
 }
 
+static bool pending_delivery(const ipm_ipc_t *ipc, const ipm_ea01_record_t *record) {
+	return record && record == ipc->delivery_record && record->serial == ipc->transfer.receive_serial &&
+	       record->size == ipc->delivery_size && record->result.phase == IpmEa01IssuedUnknown;
+}
+
 static bool settle(ipm_ipc_t *ipc) {
 	if (!ipc->awaiting) return false;
-	ipm_ea01_record_t *record = ipm_ea01_pending(&ipc->target, &ipc->request);
-	if (!record || record->result.phase != IpmEa01IssuedUnknown) return false;
+	ipm_ea01_record_t *record = ipc->delivery_record;
+	if (!pending_delivery(ipc, record)) return false;
 
 	/* 受領済みなら期限後も事実を保存する。未受領なら保証を失った時点で取り消す。 */
 	ipm_time_limit_t *limit = ipc->policy.limit;
@@ -237,7 +242,7 @@ static bool settle(ipm_ipc_t *ipc) {
 	} else {
 		collect(ipc, ipc->closed || ipc->cancelling || !authorized(ipc, &ipc->transfer));
 	}
-	if (ipc->receipt == IpmIpcUnknown || !registered(&ipc->receiver, &ipc->target.config)) return false;
+	if (ipc->receipt == IpmIpcUnknown || !pending_delivery(ipc, record)) return false;
 
 	if (ipc->receipt == IpmIpcDelivered) {
 		ipc->received++;
@@ -246,7 +251,8 @@ static bool settle(ipm_ipc_t *ipc) {
 	} else {
 		record->result = (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
 	}
-	ipc->request = (ipm_ea01_submit_t){0};
+	ipc->delivery_record = NULL;
+	ipc->delivery_size = 0;
 	ipc->transfer = (ipm_ipc_transfer_t){0};
 	ipc->cancelling = false;
 	ipc->receipt = IpmIpcUnknown;
@@ -259,15 +265,14 @@ bool ipm_ipc_poll(ipm_ipc_t *ipc) {
 	bool confirmed = false;
 	if (ipm_ea01_begin_observation(&ipc->target)) {
 		current(ipc);
-		if (registered(&ipc->receiver, &ipc->target.config)) confirmed = settle(ipc);
-		else collect(ipc, true);
+		confirmed = settle(ipc);
 		ipm_ea01_finish_receive(&ipc->target);
 	}
 	ipm_ea01_finish_receive(&ipc->source);
 	return confirmed;
 }
 
-static bool disclose(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request) {
+static bool disclose(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, ipm_ea01_record_t *record) {
 	const ipm_ea01_ref_t authority = request->authority;
 	const ipm_ipc_message_t *unit = &ipc->pending;
 	if (ipc->awaiting || !unit->serial || !allows(ipc, authority, IpmIpcReceive, unit->channel)) return false;
@@ -285,7 +290,8 @@ static bool disclose(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request) {
 		ipc->transfer = (ipm_ipc_transfer_t){
 			.message = *unit, .recipient_authority = authority, .deadline = deadline,
 			.epoch = ipc->target.config.reference_epoch, .receive_serial = request->serial};
-		ipc->request = *request;
+		ipc->delivery_record = record;
+		ipc->delivery_size = record->size;
 		ipc->awaiting = true;
 		ipc->pending = (ipm_ipc_message_t){0};
 		if (limit) ipc->policy.timed_handoff(ipc->policy.context, &ipc->transfer, ipc->snapshot);
@@ -304,7 +310,8 @@ static bool named(ipm_cbor_span_t name, const char *expected, size_t length) {
 	return name.len == length && !memcmp(name.data, expected, length);
 }
 
-static bool operate(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, bool sender) {
+static bool operate(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, bool sender,
+		    ipm_ea01_record_t *record) {
 	static const char send[] = "::ea::core::ipc_send";
 	static const char receive[] = "::ea::core::ipc_receive", disconnect[] = "::ea::core::ipc_disconnect";
 	ipm_cbor_reader_t reader = {request->arguments.data, request->arguments.len, 0};
@@ -321,7 +328,7 @@ static bool operate(ipm_ipc_t *ipc, const ipm_ea01_submit_t *request, bool sende
 		return enqueue(ipc, request, &reader);
 	if (count != 1 || ipm_cbor_finish(&reader) != IpmCborOk) return false;
 	if (!sender && named(name, receive, sizeof(receive) - 1))
-		return disclose(ipc, request);
+		return disclose(ipc, request, record);
 	if (!sender || !named(name, disconnect, sizeof(disconnect) - 1)) return false;
 
 	return (allows(ipc, request->authority, IpmIpcControl, channel) ||
@@ -336,9 +343,11 @@ static ipm_ea01_result_t issue(void *context, const ipm_ea01_submit_t *request) 
 	ipm_ea01_scope_t *own = sender ? &ipc->source : &ipc->target;
 	ipm_ea01_scope_t *peer = sender ? &ipc->target : &ipc->source;
 	if (!same_ref(request->scope, own->config.scope) || !same_ref(request->principal, own->config.owner) ||
-	    !ipm_ea01_pending(own, request) || !ipm_ea01_begin_observation(peer)) return denied;
+	    !registered(sender ? &ipc->sender : &ipc->receiver, &own->config)) return denied;
 
-	const bool success = operate(ipc, request, sender);
+	ipm_ea01_record_t *record = ipm_ea01_pending(own, request);
+	if (!record || !ipm_ea01_begin_observation(peer)) return denied;
+	const bool success = operate(ipc, request, sender, record);
 	ipm_ea01_finish_receive(peer);
 	if (!success) return denied;
 	if (!sender && ipc->awaiting)

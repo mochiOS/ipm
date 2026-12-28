@@ -88,7 +88,9 @@ typedef struct ipm_ipc {
 	bool awaiting, cancelling;
 	ipm_ipc_receipt_t receipt;
 	ipm_ipc_transfer_t transfer;
-	ipm_ea01_submit_t request;
+	/* 確定まで ACK で回収できない元の受付行。世代交代後も台帳を保持する。 */
+	ipm_ea01_record_t *delivery_record;
+	size_t delivery_size;
 	uint8_t snapshot[IpmIpcMaxBytes];
 } ipm_ipc_t;
 
