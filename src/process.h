@@ -59,12 +59,15 @@ static ipm_ea01_control_phase_t observe_process_grant(void *context, ipm_ea01_re
 
 static bool process_arguments(const struct process_root *root, ipm_cbor_span_t arguments) {
 	ipm_cbor_reader_t reader = {.buf = arguments.data, .len = arguments.len};
-	ipm_ea01_ref_t parent, domain, code;
+	static const char image[] = "bootstrap";
+	ipm_cbor_span_t name;
+	ipm_ea01_ref_t parent, code;
 	uint64_t count;
 	return arguments.data && ipm_cbor_read_array(&reader, &count) == IpmCborOk && count == 3 &&
 	       read_ref(&reader, &parent) && same_ref(parent, root->holder) &&
-	       read_ref(&reader, &domain) && same_ref(domain, root->template) &&
-	       read_ref(&reader, &code) && same_ref(code, root->code) &&
+	       ipm_cbor_read_text(&reader, &name) == IpmCborOk && name.len == sizeof(image) - 1 &&
+	       !memcmp(name.data, image, sizeof(image) - 1) &&
+	       read_ref(&reader, &code) && same_ref(code, wire_ref(root->code, root->epoch)) &&
 	       ipm_cbor_finish(&reader) == IpmCborOk;
 }
 
@@ -90,6 +93,7 @@ static ipm_ea01_result_t create_process(void *context, const ipm_ea01_submit_t *
 	    ipm_boot_check_request(root->rules, &root->state, &next, &view) != IpmPolicyPass)
 		return denied;
 
+	if (!ipm_ea01_begin_handoff(&root->scope)) return denied;
 	root->phase = ProcessUnknown;
 	root->rights = 0;
 	if (call3(CreateProcess, root->epoch, root->template.id, root->template.generation) != 0)
@@ -123,9 +127,9 @@ static ipm_ea01_result_t submit_process(void *context, const ipm_ea01_submit_t *
 	ipm_ea01_ref_t principal, stack;
 	uint64_t count, entry;
 	if (!submit->arguments.data || ipm_cbor_read_array(&reader, &count) != IpmCborOk || count != 3 ||
-	    !read_ref(&reader, &principal) || principal.id != ApplicationPrincipal || principal.generation != 1 ||
+	    !read_ref(&reader, &principal) || principal.id != ApplicationPrincipal || principal.generation != root->epoch ||
 	    ipm_cbor_read_uint(&reader, &entry) != IpmCborOk || entry != root->entry ||
-	    !read_ref(&reader, &stack) || !same_ref(stack, root->stack_region) ||
+	    !read_ref(&reader, &stack) || !same_ref(stack, wire_ref(root->stack_region, root->epoch)) ||
 	    ipm_cbor_finish(&reader) != IpmCborOk) return denied;
 
 	/* 入口を検査した初期コードと専用スタックを、起動世代の実行記録に固定する。 */
@@ -134,13 +138,14 @@ static ipm_ea01_result_t submit_process(void *context, const ipm_ea01_submit_t *
 	memcpy(facts, root->state.facts, root->state.count * sizeof(*facts));
 	facts[root->state.count] = (ipm_fact_t){
 		.ref = {InitialThread, root->epoch}, .kind = IpmExecutionContext,
-		.state = ThreadRunning, .links = {principal, root->code, stack}};
+		.state = ThreadRunning, .links = {local_ref(principal, root->epoch), root->code, root->stack_region}};
 	ipm_certificates_t next = {0};
 	const ipm_observation_t view = {.request = submit};
 	if (!ipm_certify(&next, facts, root->state.count + 1, root->state.rule) ||
 	    ipm_boot_check_request(root->rules, &root->state, &next, &view) != IpmPolicyPass)
 		return denied;
 
+	if (!ipm_ea01_begin_handoff(&root->scope)) return denied;
 	root->phase = ProcessUnknown;
 	root->thread_rights = 0;
 	if (call3(StartThread, root->epoch, root->template.id, root->template.generation) != 0)
@@ -148,6 +153,31 @@ static ipm_ea01_result_t submit_process(void *context, const ipm_ea01_submit_t *
 	root->state = next;
 	root->phase = ProcessRunning;
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
+}
+
+/* 確定済みの末尾だけを返す。生成権限を消費した後も、停止が先なら開示しない。 */
+static ipm_ea01_ref_t created_process_object(void *context, const ipm_ea01_submit_t *submit,
+					     ipm_ea01_source_t source) {
+	struct process_root *root = context;
+	const ipm_ea01_ref_t hidden = {0};
+	if (!same_ref(source.principal, root->holder) || !same_ref(source.reply_endpoint, root->holder) ||
+	    root->control.closed || !root->state.count || root->state.count > IpmInvariantCapacity) return hidden;
+
+	const ipm_fact_t *fact = &root->state.facts[root->state.count - 1];
+	ipm_ea01_ref_t result;
+	if (root->phase == ProcessCreated && same_ref(submit->authority, root->authority) &&
+	    fact->kind == IpmPrincipal && fact->state == IpmActive &&
+	    same_ref(fact->ref, (ipm_ea01_ref_t){ApplicationPrincipal, 1})) {
+		result = fact->ref;
+	} else if (root->phase == ProcessRunning && same_ref(submit->authority, root->thread_authority) &&
+		   process_pair(root, ThreadRunning)) {
+		result = local_ref(fact->ref, root->epoch);
+	} else {
+		return hidden;
+	}
+
+	ipm_ea01_end_handoff(&root->scope);
+	return ipm_ea01_begin_handoff(&root->scope) ? result : hidden;
 }
 
 static bool bind_process(struct process_root *root, const ipm_memory_policy_t *policy, uint64_t epoch) {
@@ -200,6 +230,8 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 		.issue = submit_process, .context = root,
 		.controls = {&root->control, 1, close_process_grant, observe_process_grant, root}};
 	if (!ipm_ea01_bind(&root->scope, &config)) return false;
+	root->scope.ordered_stop = true;
+	root->scope.created = created_process_object;
 #ifdef IPM_APPLICATION_SHARE
 	return bind_process_offer(root);
 #else

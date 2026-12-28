@@ -74,7 +74,7 @@ enum {
 };
 
 /* 初期スレッドは公開型のビット集合に含めず、起動世代ごとに一つだけ保持する。 */
-enum { IpmExecutionContext = 33, InitialThread = 21 };
+enum { IpmExecutionContext = 33, InitialThread = 30 };
 enum { ThreadRunning = 1, ThreadSuspended, ThreadStopped };
 
 /* 参照属性付きの型には自身と参照型のほかに Logical と LogicalRef が必要。 */

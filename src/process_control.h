@@ -28,7 +28,7 @@ static bool process_target(const struct process_root *root, ipm_cbor_span_t argu
 	if (!process_pair(root, root->phase == ProcessRunning ? ThreadRunning : ThreadSuspended)) return false;
 
 	const ipm_fact_t *thread = &root->state.facts[root->state.count - 1];
-	return same_ref(target, thread->links[0]) || (!ending && same_ref(target, thread->ref));
+	return same_ref(target, wire_ref(thread->links[0], root->epoch)) || (!ending && same_ref(target, thread->ref));
 }
 
 static bool process_operation(ipm_cbor_span_t name, const char *expected, size_t size) {
