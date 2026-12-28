@@ -26,6 +26,9 @@ static ipm_ea01_result_t request_share(void *context, const ipm_ea01_submit_t *s
 	if (ipm_boot_check_request(root->rules, &root->state, &root->state, &view) != IpmPolicyPass ||
 	    !ipm_ea01_begin_handoff(&root->offer)) return denied;
 
+	/* 応答待ちの実行主体と予約時の物理ページを mBoot が確認してから確定する。 */
+	if (call3(ReserveProcessShare, root->epoch, root->template.id, submit->serial) != 0) return denied;
+
 	slot->claim = (ipm_share_candidate_t){
 		.transfer = slot->grant, .lineage = {{submit->authority, 1}}, .count = 1};
 	slot->serial = submit->serial;
@@ -35,19 +38,23 @@ static ipm_ea01_result_t request_share(void *context, const ipm_ea01_submit_t *s
 static bool cancel_offer(void *context, ipm_ea01_ref_t target) {
 	struct process_root *root = context;
 	if (!same_ref(target, root->share.grant.region)) return false;
-	if (root->share.closed) return true;
 	root->share.closed = true;
-	if (root->share.serial && root->offer.retired_through >= root->share.serial) {
-		static const char cancelled[] = "IPM application offer cancelled\n";
-		call(Console, (uintptr_t)cancelled, sizeof(cancelled) - 1);
-	}
 	return true;
 }
 
 static ipm_ea01_control_phase_t observe_offer(void *context, ipm_ea01_ref_t target) {
 	const struct process_root *root = context;
-	return root->share.closed && same_ref(target, root->share.grant.region)
-		? IpmEa01ControlStopped : IpmEa01ControlBlocked;
+	if (!root->share.closed || !same_ref(target, root->share.grant.region))
+		return IpmEa01ControlBlocked;
+	if (!root->share.serial) return IpmEa01ControlStopped;
+
+	if (call3(CloseProcessShare, root->epoch, root->template.id, root->share.serial) != 0)
+		return IpmEa01ControlDraining;
+	if (root->offer.retired_through >= root->share.serial) {
+		static const char cancelled[] = "IPM application offer cancelled\n";
+		call(Console, (uintptr_t)cancelled, sizeof(cancelled) - 1);
+	}
+	return IpmEa01ControlStopped;
 }
 
 static bool bind_process_offer(struct process_root *root) {
