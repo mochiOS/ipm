@@ -949,6 +949,7 @@ if (IPM_BUILD_MBOOT_STATUS_GUESTS)
                         endif()
                         if (IPM_TEST_IPC_ASYNC)
                             target_compile_definitions(${target} PRIVATE IPM_TEST_IPC_ASYNC
+                                $<$<BOOL:${IPM_TEST_IPC_READ}>:IPM_TEST_IPC_READ>
                                 $<$<BOOL:${IPM_TEST_IPC_GENERATION}>:IPM_TEST_IPC_GENERATION>)
                         endif ()
                     endif ()

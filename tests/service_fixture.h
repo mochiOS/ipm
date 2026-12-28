@@ -14,37 +14,54 @@ static ipm_ea01_scope_config_t next_endpoint(struct ipc_side *side, uint64_t dom
 	return config;
 }
 
-/* 試験の第2世代には接続と送信元 Buffer の更新だけを認める。 */
+/* 第2世代の配送試験に限り、新しい送信・読出し・受信権限を指定する。 */
 static bool next_right(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority, uint32_t right,
 		       ipm_ea01_ref_t object, uint64_t offset, uint64_t length) {
 	(void)context;
-	if (!same_ref(holder, (ipm_ea01_ref_t){3, 2}) || !same_ref(authority, (ipm_ea01_ref_t){8, 2}) ||
-	    object.generation != 2 || offset) return false;
+	if (object.generation != 2) return false;
+#ifdef IPM_TEST_IPC_READ
+	if (right == IpmIpcReceive)
+		return same_ref(holder, (ipm_ea01_ref_t){1, 2}) && same_ref(authority, (ipm_ea01_ref_t){9, 2}) &&
+		       object.id == 5 && !offset && length == 1;
+#endif
+	if (!same_ref(holder, (ipm_ea01_ref_t){3, 2}) || !same_ref(authority, (ipm_ea01_ref_t){8, 2})) return false;
+#ifdef IPM_TEST_IPC_READ
+	if (right == IpmIpcRead) return object.id == 6 && offset == 1 && length == 3;
+	if (right == IpmIpcSend) return object.id == 5 && !offset && length == 1;
+#endif
+	if (offset) return false;
 	if (right == IpmIpcLink) return (object.id == 3 || object.id == 1) && length == 1;
 	return right == IpmIpcWrite && object.id == 6 && length == sizeof(buffer);
 }
 
-/* 試験設定で第2世代のクライアントに指定した VM のみ。VM 自体は再起動していない。 */
-static size_t successor_input(const ipm_ipc_t *next, ipm_ea01_source_t *source) {
-	const size_t size = ipc_input(AppPort);
+/* 両 VM 自体は再起動しない。試験設定で指定した端点と送信元 VM を照合する。 */
+static size_t successor_input(const ipm_ipc_t *next, unsigned port, ipm_ea01_source_t *source) {
+	const size_t size = ipc_input(port);
+	const ipm_ipc_endpoint_t *side = port == AppPort ? &next->sender : &next->receiver;
 	const ipm_ea01_ref_t vm = {ipm_read_le64(mailbox), ipm_read_le64(mailbox + 8)};
-	if (!same_ref(vm, (ipm_ea01_ref_t){3, 1}) || !service.active || !same_ref(service.ref, next_service) ||
-	    service.channel != next || next->closed || !same_ref(next->sender.owner, (ipm_ea01_ref_t){3, 2}))
-		finish(164);
-	*source = (ipm_ea01_source_t){next->sender.owner, next->sender.recipient};
+	if (!service.active || !same_ref(service.ref, next_service) || service.channel != next || next->closed ||
+	    vm.generation != 1 || !same_ref(side->owner, (ipm_ea01_ref_t){vm.id, 2})) finish(164);
+	*source = (ipm_ea01_source_t){side->owner, side->recipient};
 	return size;
 }
 
-static void connect_successor(ipm_ipc_t *next, uint8_t serial) {
+static void successor_request(ipm_ipc_t *next, unsigned port) {
 	ipm_ea01_source_t peer;
-	const size_t size = successor_input(next, &peer);
+	const size_t size = successor_input(next, port, &peer);
+	ipm_ea01_scope_t *scope = port == AppPort ? &next->source : &next->target;
+	if (port == SystemPort && next->awaiting && !ipm_ipc_poll(next)) finish(181);
+
 	uint8_t reply[IpmEa01ReferenceReplyCapacity];
-	const size_t length = ipm_ipc_receive(next, &next->source, peer, mailbox + MailboxPrefix, size,
+	const size_t length = ipm_ipc_receive(next, scope, peer, mailbox + MailboxPrefix, size,
 					      reply, sizeof(reply));
 	if (!length) finish(164);
+	if (port == SystemPort && next->awaiting) return;
 	memcpy(mailbox, reply, length);
-	if (call(Send, AppPort, length)) finish(130);
+	if (call(Send, port, length)) finish(130);
+}
 
+static void connect_successor(ipm_ipc_t *next, uint8_t serial) {
+	successor_request(next, AppPort);
 	if (!serial) {
 		if (next->connected || next->source.config.records[0].serial) finish(165);
 		return;
@@ -60,7 +77,7 @@ static void connect_successor(ipm_ipc_t *next, uint8_t serial) {
 /* 初代の短い更新要求では、新しい Buffer も権限も指定できない。 */
 static void replace_successor(ipm_ipc_t *next, uint64_t epoch, bool expected) {
 	ipm_ea01_source_t peer;
-	const size_t size = successor_input(next, &peer);
+	const size_t size = successor_input(next, AppPort, &peer);
 	const uint8_t *body = mailbox + MailboxPrefix;
 	bool changed = false;
 	if (size == 17 + sizeof(buffer)) {
@@ -75,12 +92,32 @@ static void replace_successor(ipm_ipc_t *next, uint64_t epoch, bool expected) {
 	if (call(Send, AppPort, 1)) finish(128);
 }
 
+static void deliver_successor(ipm_ipc_t *next) {
+	successor_request(next, AppPort);
+	successor_request(next, AppPort);
+#ifdef IPM_TEST_IPC_READ
+	if (next->sent != 1 || next->bytes != 3 || next->pending.serial != 4) finish(182);
+
+	/* 旧受信権限で拒否されても、新しい本文は未配信のまま保持する。 */
+	successor_request(next, SystemPort);
+	if (next->awaiting || next->received || next->pending.serial != 4) finish(183);
+	successor_request(next, SystemPort);
+	if (!next->awaiting || next->received || next->transfer.receive_serial != 2) finish(184);
+	successor_request(next, SystemPort);
+	if (next->awaiting || next->pending.serial || next->received != 1 || next->last_delivery.serial != 4 ||
+	    !same_ref(next->last_delivery.target, (ipm_ea01_ref_t){1, 2}) || ipm_ipc_poll(next)) finish(185);
+#else
+	if (next->sent || next->bytes || next->pending.serial || next->awaiting || next->received) finish(182);
+#endif
+}
+
 static void exercise_successor(ipm_ipc_t *next, uint64_t epoch) {
 	/* 旧台帳、旧送信権限、旧受信先、現世代の順にアプリから受ける。 */
 	for (uint8_t serial = 0; serial <= 3; ++serial) connect_successor(next, serial);
 	replace_successor(next, epoch, false);
 	replace_successor(next, epoch, false);
 	replace_successor(next, epoch, true);
+	deliver_successor(next);
 	if (memcmp(next->policy.storage, "_new_", 5) || memcmp(buffer, "_xyz_", 5)) finish(167);
 }
 
@@ -180,7 +217,7 @@ static void register_successor(uint64_t epoch) {
 	const ipm_ea01_scope_config_t from = next_endpoint(&client, 3, epoch, 2);
 	ipm_ea01_scope_config_t to = next_endpoint(&server, 1, epoch, 2);
 	const ipm_ipc_policy_t policy = {
-		.channel = {5, 2}, .buffer = {6, 2}, .max_length = 3, .messages = 2, .bytes = 6,
+		.channel = {5, 2}, .buffer = {6, 2}, .max_length = 3, .messages = 1, .bytes = 3,
 		.storage = storage, .capacity = sizeof(storage), .check = next_right,
 		.handoff = ipc_mailbox_handoff, .poll = ipc_mailbox_poll, .context = &mailbox_next};
 

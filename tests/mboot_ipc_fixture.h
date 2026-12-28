@@ -15,10 +15,6 @@ static size_t ipc_generation(uint8_t *out, uint8_t id, uint64_t generation) {
 	return 2 + ipm_write_cbor_uint(out + 2, generation);
 }
 
-static size_t ipc_ref(uint8_t *out, uint8_t id) {
-	return ipc_generation(out, id, system_generation(1));
-}
-
 static uint64_t ipc_exchange(size_t length) {
 	const uint64_t mask = UINT64_C(1) << IpcPort;
 	const uint64_t ready = call3(SendWait, IpcPort, length, mask);
@@ -60,15 +56,15 @@ static void ipc_summary(uint64_t received, uint64_t sequence, uint8_t serial, ui
 		denied || withdrawn ? IpmEa01ReasonDenied : IpmEa01ReasonNone, 0xf6};
 	uint8_t expected[MailboxLimit];
 	size_t size = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
-	if (created) size += ipc_ref(expected + size - 1, 5) - 1;
+	if (created) size += ipc_generation(expected + size - 1, 5, system_generation(local)) - 1;
 	if (memcmp(checked_reply(received, sequence, size), expected, size)) finish(135);
 }
 
-static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size_t length,
-		       uint8_t fields, bool payload, bool denied) {
+static size_t ipc_operation(uint8_t serial, uint64_t sequence, const char *name, size_t length,
+			    uint8_t fields, uint8_t local, uint8_t grant) {
 	const uint8_t domain = IPM_MBOOT_DOMAIN;
 	const uint8_t scope = 10 + domain;
-	uint8_t body[MailboxLimit] = {0x8a, 0x82, scope, 1, serial, 0};
+	uint8_t body[MailboxLimit] = {0x8a, 0x82, scope, local, serial, 0};
 	size_t pos = 6;
 	if (length < 24) body[pos++] = 0x60 + length;
 	else {
@@ -77,18 +73,23 @@ static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size
 	}
 	memcpy(body + pos, name, length);
 	pos += length;
-	const uint8_t refs[] = {1, 0x82, domain, 1, 0x82, IpcAuthority, 1, 0xf6, 0x82, domain, 1};
+	const uint8_t refs[] = {1, 0x82, domain, local, 0x82, IpcAuthority, grant, 0xf6, 0x82, domain, local};
 	memcpy(body + pos, refs, sizeof(refs));
 	pos += sizeof(refs);
 	body[pos++] = 0x80 + fields;
-	pos += ipc_ref(body + pos, 5);
+	pos += ipc_generation(body + pos, 5, system_generation(local));
 	if (fields == 4) {
-		pos += ipc_ref(body + pos, 6);
+		pos += ipc_generation(body + pos, 6, system_generation(local));
 		body[pos++] = 1;
 		body[pos++] = 3;
 	}
 
-	const size_t frame = client_frame(IpmEa01Submit, sequence, body, pos);
+	return client_frame(IpmEa01Submit, sequence, body, pos);
+}
+
+static void ipc_submit(uint8_t serial, uint64_t sequence, const char *name, size_t length,
+		       uint8_t fields, bool payload, bool denied) {
+	const size_t frame = ipc_operation(serial, sequence, name, length, fields, 1, 1);
 #if defined(IPM_TEST_IPC_STOP) && IPM_MBOOT_DOMAIN == 1
 	if (payload) {
 		enqueue_ipc(frame);
@@ -172,8 +173,12 @@ static void ipc_connect_for(enum ipc_stale_ref stale, uint64_t prior, uint8_t lo
 		return;
 	}
 
+	bool disclose = local == 1;
+#if defined(IPM_TEST_IPC_GENERATION) && defined(IPM_TEST_IPC_READ)
+	disclose = true;
+#endif
 	ipc_summary(received, sequence, serial, local, stale >= OldAuthority, false,
-		    local == 1 && stale == CurrentConnection);
+		    disclose && stale == CurrentConnection);
 }
 
 static void ipc_connect(enum ipc_stale_ref stale, uint64_t prior) {
@@ -216,6 +221,34 @@ static void connect_again(uint64_t epoch) {
 #endif
 
 #ifdef IPM_TEST_IPC_GENERATION
+/* 同じ通番を再提示し、確定結果だけが返ることを両端で確認する。 */
+static void successor_delivery(void) {
+#if IPM_MBOOT_DOMAIN == 3
+	static const char send[] = "::ea::core::ipc_send";
+#ifdef IPM_TEST_IPC_READ
+	const bool denied = false;
+#else
+	const bool denied = true;
+#endif
+	for (unsigned sequence = 10; sequence <= 11; ++sequence) {
+		const size_t frame = ipc_operation(4, sequence, send, sizeof(send) - 1, 4, 2, 2);
+		ipc_summary(ipc_exchange(frame), sequence, 4, 2, denied, false, false);
+	}
+	if (denied) report("EA IPC: successor send denied without new send grant\n");
+	else report("EA IPC: successor send confirmed twice\n");
+#elif defined(IPM_TEST_IPC_READ)
+	static const char receive[] = "::ea::core::ipc_receive";
+	size_t frame = ipc_operation(1, 4, receive, sizeof(receive) - 1, 1, 2, 1);
+	ipc_summary(ipc_exchange(frame), 4, 1, 2, true, false, false);
+
+	frame = ipc_operation(2, 5, receive, sizeof(receive) - 1, 1, 2, 2);
+	if (ipc_exchange(frame) != 3 || memcmp(mailbox + MailboxPrefix, "new", 3)) finish(157);
+	frame = ipc_operation(2, 6, receive, sizeof(receive) - 1, 1, 2, 2);
+	ipc_summary(ipc_exchange(frame), 6, 2, 2, false, false, false);
+	report("EA IPC: successor rejected old receive grant and delivered new bytes once\n");
+#endif
+}
+
 static void acknowledge_channel(uint64_t through, uint64_t sequence) {
 	uint8_t body[13] = {0x82, 0x82, 10 + IPM_MBOOT_DOMAIN, 1};
 	const size_t size = 4 + ipm_write_cbor_uint(body + 4, through);
@@ -270,9 +303,10 @@ static void test_ipc(void) {
 #endif
 #endif
 #ifdef IPM_TEST_IPC_GENERATION
+	successor_delivery();
 	/* アプリは再送、System は最後の通番を残してから全件を確認する。 */
-	acknowledge_channel(IPM_MBOOT_DOMAIN == 3 ? UINT64_MAX : UINT64_MAX - 1, 10);
-	acknowledge_channel(UINT64_MAX, 11);
+	acknowledge_channel(IPM_MBOOT_DOMAIN == 3 ? UINT64_MAX : UINT64_MAX - 1, 12);
+	acknowledge_channel(UINT64_MAX, 13);
 	report("EA IPC: final serial acknowledged\n");
 #endif
 }
