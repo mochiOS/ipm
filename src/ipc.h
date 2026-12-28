@@ -89,7 +89,7 @@ typedef struct ipm_ipc {
 	ipm_ea01_scope_t source, target;
 	uint64_t version;
 
-	bool bound, connected, closed;
+	bool bound, connected, closed, retired;
 	uint64_t sent, bytes, received;
 	ipm_ipc_message_t pending, last_delivery;
 	/* 受付記録と同じ寿命。結果不明の間は再送・回収・停止完了を認めない。 */
@@ -105,6 +105,7 @@ typedef struct ipm_ipc {
 /* source は保護された受信経路から取得する。更新対象は登録済みの一領域に限る。 */
 bool ipm_ipc_replace(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t update);
 bool ipm_ipc_stop(ipm_ipc_t *ipc);
+bool ipm_ipc_retire(ipm_ipc_t *ipc);
 size_t ipm_ipc_receive(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_source_t source,
 		       const uint8_t *frame, size_t size, uint8_t *reply, size_t capacity);
 bool ipm_ipc_poll(ipm_ipc_t *ipc);

@@ -315,6 +315,10 @@ static void exercise_ipc(uint64_t epoch) {
 #endif
 #ifdef IPM_TEST_IPC_GENERATION
 	register_successor(epoch);
+	reuse_service_storage(epoch);
+	check_control_generation(epoch, false);
+	static const char reclaimed[] = "IPM: final ACKs released cleared storage and retained stop evidence\n";
+	call(Console, (uintptr_t)reclaimed, sizeof(reclaimed) - 1);
 #endif
 	call(Console, (uintptr_t)message, sizeof(message) - 1);
 }

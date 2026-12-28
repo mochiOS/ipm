@@ -14,7 +14,7 @@ typedef struct ipm_service {
 	uint64_t epoch;
 	bool active;
 	ipm_ipc_t *channel;
-	/* 回収前の通信路と専用領域は、起動中に別世代へ転用しない。 */
+	/* 回収後も旧世代の制御記録と受付の終端を保持する。 */
 	const ipm_ipc_t *retired;
 } ipm_service_t;
 

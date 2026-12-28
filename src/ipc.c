@@ -70,13 +70,67 @@ static bool registered(const ipm_ipc_endpoint_t *saved, const ipm_ea01_scope_con
 	       same_ref(saved->observer, control->observer);
 }
 
+static bool original_registration(const ipm_ipc_t *ipc) {
+	return registered(&ipc->sender, &ipc->source.config, ipc->channel) &&
+	       registered(&ipc->receiver, &ipc->target.config, ipc->channel) &&
+	       ipc->storage == ipc->policy.storage && ipc->capacity == ipc->policy.capacity &&
+	       same_ref(ipc->channel, ipc->policy.channel) && same_ref(ipc->buffer, ipc->policy.buffer);
+}
+
+/* 旧 ControlId の照会には制御記録だけを残す。全通番の ACK 後は新規受理できない。 */
+static bool final_ack(const ipm_ea01_scope_t *scope) {
+	const ipm_ea01_control_record_t *control = scope->config.controls.records;
+	if (scope->retired_through != UINT64_MAX || !control->closed ||
+	    control->phase != IpmEa01ControlStopped) return false;
+	for (size_t i = 0; i < scope->config.count; ++i) {
+		if (scope->config.records[i].serial) return false;
+	}
+	return true;
+}
+
+static void release_endpoint(ipm_ipc_endpoint_t *side, ipm_ea01_scope_t *scope) {
+	memset(side->envelopes, 0, side->capacity);
+	memset(side->records, 0, side->count * sizeof(*side->records));
+	side->records = scope->config.records = NULL;
+	side->envelopes = scope->config.envelopes = NULL;
+	side->capacity = scope->config.envelope_capacity = 0;
+	side->count = scope->config.count = 0;
+	scope->envelope_stride = 0;
+}
+
+/* 停止と ACK は別の証拠。両端を保持し、未確定の転送がないときだけ一括で消去する。 */
+static void reclaim(ipm_ipc_t *ipc) {
+	if (!ipc->storage || !ipm_ea01_begin_observation(&ipc->source)) return;
+	if (!ipm_ea01_begin_observation(&ipc->target)) {
+		ipm_ea01_finish_receive(&ipc->source);
+		return;
+	}
+
+	if (ipc->closed && !ipc->awaiting && !ipc->delivery_record && !ipc->pending.serial &&
+	    original_registration(ipc) && final_ack(&ipc->source) && final_ack(&ipc->target)) {
+		release_endpoint(&ipc->sender, &ipc->source);
+		release_endpoint(&ipc->receiver, &ipc->target);
+		memset(ipc->snapshot, 0, sizeof(ipc->snapshot));
+		memset(ipc->storage, 0, ipc->capacity);
+		ipc->storage = ipc->policy.storage = NULL;
+		ipc->capacity = ipc->policy.capacity = 0;
+	}
+	ipm_ea01_finish_receive(&ipc->target);
+	ipm_ea01_finish_receive(&ipc->source);
+}
+
+bool ipm_ipc_retire(ipm_ipc_t *ipc) {
+	if (!ipm_ipc_stop(ipc) || !original_registration(ipc) ||
+	    !ipm_ea01_disconnect(&ipc->source) || !ipm_ea01_disconnect(&ipc->target)) return false;
+	ipc->retired = true;
+	reclaim(ipc);
+	return true;
+}
+
 /* 両方の受付を保持中に限る。登録を戻しても旧通信路は再開しない。 */
 static bool current(ipm_ipc_t *ipc) {
 	if (__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE)) return false;
-	if (registered(&ipc->sender, &ipc->source.config, ipc->channel) &&
-	    registered(&ipc->receiver, &ipc->target.config, ipc->channel) &&
-	    ipc->storage == ipc->policy.storage && ipc->capacity == ipc->policy.capacity &&
-	    same_ref(ipc->channel, ipc->policy.channel) && same_ref(ipc->buffer, ipc->policy.buffer)) return true;
+	if (original_registration(ipc)) return true;
 	close_channel(ipc, ipc->channel);
 	return false;
 }
@@ -89,7 +143,9 @@ size_t ipm_ipc_receive(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_source_t
 		ipm_ipc_poll(ipc);
 		return 0;
 	}
-	return ipm_ea01_receive(side, source, frame, size, reply, capacity);
+	const size_t length = ipm_ea01_receive(side, source, frame, size, reply, capacity);
+	if (ipc->retired && side->retired_through == UINT64_MAX) reclaim(ipc);
+	return length;
 }
 
 static bool matches(ipm_cbor_reader_t *reader, ipm_ea01_ref_t object, uint64_t epoch) {

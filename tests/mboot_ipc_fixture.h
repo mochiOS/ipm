@@ -185,6 +185,17 @@ static void ipc_buffer(uint64_t epoch, const char *bytes, uint8_t previous, uint
 }
 #endif
 
+#ifdef IPM_TEST_IPC_GENERATION
+static void acknowledge_channel(uint64_t through, uint64_t sequence) {
+	uint8_t body[13] = {0x82, 0x82, 10 + IPM_MBOOT_DOMAIN, 1};
+	const size_t size = 4 + ipm_write_cbor_uint(body + 4, through);
+	const size_t frame = client_frame(IpmEa01Ack, sequence, body, size);
+	const uint64_t received = ipc_exchange(frame);
+	const uint8_t expected[] = {0x83, 0, 3, 0};
+	if (memcmp(checked_reply(received, sequence, sizeof(expected)), expected, sizeof(expected))) finish(175);
+}
+#endif
+
 static void test_ipc(void) {
 #if IPM_MBOOT_DOMAIN == 3
 	static const char send[] = "::ea::core::ipc_send";
@@ -226,5 +237,11 @@ static void test_ipc(void) {
 #else
 	report("EA IPC: original bytes once, no payload after disconnect\n");
 #endif
+#endif
+#ifdef IPM_TEST_IPC_GENERATION
+	/* アプリは再送、System は最後の通番を残してから全件を確認する。 */
+	acknowledge_channel(IPM_MBOOT_DOMAIN == 3 ? UINT64_MAX : UINT64_MAX - 1, 6);
+	acknowledge_channel(UINT64_MAX, 7);
+	report("EA IPC: final serial acknowledged\n");
 #endif
 }

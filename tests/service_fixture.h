@@ -114,6 +114,51 @@ static void check_service_storage(uint64_t epoch, const ipm_ipc_t *second) {
 	call(Console, (uintptr_t)separate, sizeof(separate) - 1);
 }
 
+static bool cleared(const void *region, size_t length) {
+	const uint8_t *bytes = region;
+	for (size_t i = 0; i < length; ++i) {
+		if (bytes[i]) return false;
+	}
+	return true;
+}
+
+/* 旧制御記録を残したまま、初代の通常受付と本文を第4世代に割り当てる。 */
+static void reuse_service_storage(uint64_t epoch) {
+	static ipm_ipc_t fourth;
+	static struct ipc_side client, server;
+	static ipm_ipc_mailbox_t fourth_transport = {.port = SystemPort, .target = {1, 4}};
+	const ipm_ea01_ref_t ref = {20, 4}, send = {8, 4}, receive = {9, 4};
+	ipm_ea01_scope_config_t from = next_endpoint(&client, 3, epoch, 4);
+	ipm_ea01_scope_config_t to = next_endpoint(&server, 1, epoch, 4);
+	const ipm_ipc_policy_t policy = {
+		.channel = {5, 4}, .buffer = {6, 4}, .max_length = 3, .messages = 2, .bytes = 6,
+		.storage = buffer, .capacity = sizeof(buffer), .check = next_right,
+		.handoff = ipc_mailbox_handoff, .poll = ipc_mailbox_poll, .context = &fourth_transport};
+	from.records = app_side.records;
+	from.envelopes = app_side.envelopes;
+	to.records = system_side.records;
+	to.envelopes = system_side.envelopes;
+	if (!ipm_service_register(&service, epoch, ref)) finish(176);
+
+	ipc_request(AppPort);
+	if (channel.source.retired_through != UINT64_MAX || !channel.storage || ipm_service_bind(&service, ref, &fourth, &policy, &from, &to, send, receive))
+		finish(177);
+	ipc_request(SystemPort);
+	if (channel.target.retired_through != UINT64_MAX - 1 || !channel.storage || ipm_service_bind(&service, ref, &fourth, &policy, &from, &to, send, receive))
+		finish(178);
+
+	ipc_request(SystemPort);
+	if (channel.storage || !cleared(buffer, sizeof(buffer)) || !cleared(channel.snapshot, sizeof(channel.snapshot)) ||
+	    !cleared(from.records, sizeof(app_side.records)) || !cleared(to.records, sizeof(system_side.records)) ||
+	    !cleared(from.envelopes, sizeof(app_side.envelopes)) || !cleared(to.envelopes, sizeof(system_side.envelopes)) ||
+	    !ipm_service_bind(&service, ref, &fourth, &policy, &from, &to, send, receive)) finish(179);
+
+	/* 旧世代の ACK を再送しても新しい本文は消えない。 */
+	buffer[0] = 0x71;
+	ipc_request(AppPort);
+	if (buffer[0] != 0x71 || !ipm_service_unregister(&service, ref)) finish(180);
+}
+
 /* 新しい世代の通信先には独立した受付を用意する。実機の端点は再割り当てしない。 */
 static void register_successor(uint64_t epoch) {
 	static ipm_ipc_t next;

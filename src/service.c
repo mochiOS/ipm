@@ -29,7 +29,7 @@ bool ipm_service_unregister(ipm_service_t *service, ipm_ea01_ref_t ref) {
 
 	/* 未確定の受領票は旧世代に残し、停止を確認するまで次の登録を禁止する。 */
 	if (service->channel) {
-		if (!ipm_ipc_stop(service->channel)) return false;
+		if (!ipm_ipc_retire(service->channel)) return false;
 		service->channel->previous = service->retired;
 		service->retired = service->channel;
 		service->channel = NULL;

@@ -402,6 +402,13 @@ static void outstanding(struct fixture *test) {
 	Assert(test->sides[1].records[0].serial == 1);
 }
 
+static bool acknowledge_all(struct fixture *test, bool receiver) {
+	uint8_t ack[13] = {0x82, 0x82, 11 + receiver, 7};
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
+	const size_t size = 4 + ipm_write_cbor_uint(ack + 4, UINT64_MAX);
+	return dispatch(test, receiver, IpmEa01Ack, ack, size, reply) == 28 && reply[26] == 3 && !reply[27];
+}
+
 static void service_retirement(void) {
 	struct fixture test = {0};
 	ipm_service_t service = {0};
@@ -422,9 +429,17 @@ static void service_retirement(void) {
 	Assert(!receive(&test, 1) && test.ipc.awaiting);
 
 	Assert(!ipm_service_unregister(&service, first) && test.cancelled && test.ipc.closed);
+	Assert(!acknowledge_all(&test, true) && !test.ipc.target.retired_through);
+	Assert(acknowledge_all(&test, false) && test.ipc.storage == test.input);
 	Assert(!ipm_service_register(&service, 7, second) && service.channel == &test.ipc);
 	test.result = IpmIpcWithdrawn;
 	Assert(ipm_service_unregister(&service, first) && !test.ipc.awaiting);
+	Assert(test.ipc.storage == test.input && test.ipc.source.retired_through == UINT64_MAX);
+	Assert(acknowledge_all(&test, true) && !test.ipc.storage && !test.input[1]);
+	Assert(!test.ipc.source.config.count && !test.ipc.target.config.count);
+	test.input[1] = 11;
+	Assert(acknowledge_all(&test, true) && test.input[1] == 11);
+	Assert(!receive(&test, 1) && !enqueue(&test, 2) && test.copies == 1);
 	Assert(!ipm_service_register(&service, 8, second));
 	Assert(!ipm_service_register(&service, 7, (ipm_ea01_ref_t){21, 2}));
 	Assert(ipm_service_register(&service, 7, second) && !service.channel);
@@ -462,6 +477,8 @@ static void service_reservations(void) {
 	test.ipc.policy.storage = other;
 	Assert(!ipm_ipc_replace(&test.ipc, publisher, update("_xyz_", 1)));
 	Assert(test.ipc.closed && !other[0] && !memcmp(test.input, "_abc_", 5));
+	Assert(!ipm_service_unregister(&service, ref) && service.active);
+	test.ipc.policy.storage = test.input;
 	Assert(ipm_service_unregister(&service, ref) && service.retired == &test.ipc);
 }
 
