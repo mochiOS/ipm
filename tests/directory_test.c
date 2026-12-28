@@ -5,6 +5,7 @@
 
 #include "../src/directory.h"
 #include "../src/clock_page.h"
+#include "../src/ea01_gate.h"
 #include "../src/wire_write.h"
 #include "ea01.h"
 #include "framework/test.h"
@@ -159,6 +160,8 @@ static unsigned submit(struct fixture *test, uint8_t serial, uint8_t authority, 
 		return NoRecord;
 	}
 	Assert(size == IpmFrameHeaderSize + 12 && result[7] == serial);
+	/* 作成権限だけでは、結果の参照を開示しない。 */
+	Assert(result[11] == 0xf6);
 	if (result[10] == IpmEa01ReasonResultUnavailable) {
 		Assert(result[8] == IpmEa01IssuedUnknown && result[9] == IpmEa01OutcomeNone);
 		return result[10];
@@ -262,6 +265,10 @@ static void storage_confirms_name_changes(void) {
 	Assert(test.directory.closed && test.directory.version == 1 && test.entries[0].linked);
 	Assert(test.issued == 3 && test.last.action == IpmFileUnlink);
 	Assert(submit(&test, 5, 8, 1, "b", 1, 1) != 0 && test.issued == 3);
+	Assert(!ipm_ea01_disconnect(&test.directory.scope));
+	Assert(test.control.phase == IpmEa01ControlQuarantined);
+	Assert(submit(&test, 4, 9, 1, "a", 1, 0) == IpmEa01ReasonResultUnavailable);
+	Assert(test.issued == 3 && test.entries[0].linked);
 }
 
 static void names_are_exact_bytes(void) {
@@ -405,7 +412,26 @@ static unsigned control_request(struct fixture *test, uint16_t kind, uint8_t id,
 	if (!size) return InvalidFrame;
 	if (size == IpmFrameHeaderSize + 4) return NoRecord;
 	Assert(size == IpmFrameHeaderSize + 8 && reply[IpmFrameHeaderSize + 2] == 2);
+	if (reply[IpmFrameHeaderSize + 5] == test->control.id.id)
+		Assert(reply[IpmFrameHeaderSize + 7] == test->control.phase);
 	return reply[IpmFrameHeaderSize + 5];
+}
+
+static void uncertain_creation_stays_quarantined(void) {
+	struct fixture test;
+	prepare(&test);
+	Assert(bind_directory(&test, 20, 2));
+	test.status = IpmDirectoryUnknown;
+	Assert(submit(&test, 1, 8, 1, "a", 1, 1) == IpmEa01ReasonResultUnavailable);
+	Assert(!test.directory.count && !test.directory.version && test.issued == 1);
+
+	const ipm_ea01_source_t source = {{1, 1}, {17, 1}};
+	Assert(control_request(&test, IpmEa01ControlStop, 3, 1, source) == 12);
+	Assert(test.control.phase == IpmEa01ControlQuarantined);
+	Assert(control_request(&test, IpmEa01ControlStatus, 12, 1, source) == 12);
+	Assert(test.control.closed && test.control.phase == IpmEa01ControlQuarantined);
+	Assert(submit(&test, 1, 8, 1, "a", 1, 1) == IpmEa01ReasonResultUnavailable);
+	Assert(test.issued == 1 && !test.directory.count);
 }
 
 static void boot_generation_binds_directory_requests(void) {
@@ -572,6 +598,7 @@ int main(void) {
 	RunTest(reservation_matches_the_entire_rule);
 	RunTest(only_the_named_generation_reaches_storage);
 	RunTest(storage_confirms_name_changes);
+	RunTest(uncertain_creation_stays_quarantined);
 	RunTest(parents_have_separate_names_and_receipts);
 	RunTest(control_routes_by_kind_and_generation);
 	RunTest(boot_generation_binds_directory_requests);

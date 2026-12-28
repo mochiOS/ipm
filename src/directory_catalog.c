@@ -19,6 +19,14 @@ static bool close_directory(void *context, ipm_ea01_ref_t target) {
 static ipm_ea01_control_phase_t stop_status(void *context, ipm_ea01_ref_t target) {
 	const ipm_directory_t *directory = context;
 	if (!directory->closed || !same_ref(directory->slot->policy.directory, target)) return IpmEa01ControlBlocked;
+
+	/* 受付の遮断だけでは、保存先での変更が止まったことを証明できない。 */
+	const ipm_directory_slot_t *slot = directory->slot;
+	for (size_t i = 0; i < slot->count; ++i) {
+		const ipm_ea01_record_t *record = &slot->records[i];
+		if (record->serial && record->result.phase == IpmEa01IssuedUnknown)
+			return IpmEa01ControlQuarantined;
+	}
 	return IpmEa01ControlStopped;
 }
 
