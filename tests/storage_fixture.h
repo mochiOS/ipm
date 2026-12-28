@@ -78,8 +78,12 @@ static bool authorize(void *context, ipm_storage_boundary_t boundary,
 	struct fixture *test = context;
 	if (test->revoked || submit->authority.generation != 1) return false;
 	if (boundary == IpmStorageSeal) {
+		const ipm_storage_t *file = &test->storage;
+		if (!ticket || ticket->version != file->version || ticket->file.id != file->file.id ||
+		    ticket->file.generation != file->file.generation || ticket->extent_blocks != file->blocks ||
+		    ticket->extent_start != file->backing.base + file->first_block) return false;
 		if (test->move_on_seal) test->storage.first_block++;
-		return !ticket && submit->authority.id == 9;
+		return submit->authority.id == 9;
 	}
 	return ticket && submit->authority.id == 8 && ticket->buffer.id == 4;
 }

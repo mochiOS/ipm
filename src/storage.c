@@ -237,7 +237,7 @@ bool ipm_storage_current(const ipm_storage_t *storage, const ipm_storage_ticket_
 static bool permitted(ipm_storage_t *storage, ipm_storage_boundary_t boundary,
 		      const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
 	return ipm_storage_open(storage) && !storage->sealed &&
-	       storage->authorize(storage->context, boundary, submit, boundary == IpmStorageSeal ? NULL : ticket) &&
+	       storage->authorize(storage->context, boundary, submit, ticket) &&
 	       ipm_storage_open(storage) && !storage->sealed &&
 	       same_ref(submit->principal, storage->scope->config.owner) &&
 	       ipm_storage_current(storage, ticket) && ipm_time_permits(storage->limit);

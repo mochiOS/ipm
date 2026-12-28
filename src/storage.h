@@ -50,6 +50,7 @@ typedef enum ipm_storage_boundary {
 	IpmStorageDisclose,
 } ipm_storage_boundary_t;
 
+/* 封印時も対象の内容版と正準範囲を渡す。転送範囲とバッファは使用しない。 */
 typedef bool (*ipm_storage_authorize_fn)(void *, ipm_storage_boundary_t, const ipm_ea01_submit_t *,
 					 const ipm_storage_ticket_t *);
 typedef bool (*ipm_storage_handoff_fn)(void *, const ipm_storage_ticket_t *, const uint8_t *, size_t);

@@ -15,7 +15,7 @@
 enum { DataTestFile = 0x45410136 };
 
 /* コピー上の試験ファイルだけを登録する。セクターはイメージ作成時に固定する。 */
-enum { FileRequests = 11, FileEnvelopeSize = 96 };
+enum { FileRequests = 12, FileEnvelopeSize = 96 };
 
 static struct {
 	ipm_ea01_scope_t scope;
@@ -38,10 +38,15 @@ static struct {
 
 static bool permit_sample(void *context, ipm_storage_boundary_t boundary,
 			  const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
+	if (context != &sample.file || !ticket || submit->authority.generation != 1) return false;
 	if (boundary == IpmStorageSeal)
-		return context == &sample.file && !ticket && submit->authority.id == 9 && submit->authority.generation == 1;
-	if (context != &sample.file || !ticket || ticket->first_block != IPM_TEST_FILE_SECTOR ||
-	    ticket->blocks != 1 || submit->authority.generation != 1) return false;
+		return submit->authority.id == 9 && ticket->version == 2 &&
+		       ticket->file.id == 3 && ticket->file.generation == 1 &&
+		       ticket->medium.id == 6 && ticket->medium.generation == 2 &&
+		       ticket->backing.resource.id == 10 && ticket->backing.resource.generation == 2 &&
+		       ticket->extent_start == IPM_TEST_FILE_SECTOR && ticket->extent_blocks == 1;
+
+	if (ticket->first_block != IPM_TEST_FILE_SECTOR || ticket->blocks != 1) return false;
 	if (boundary == IpmStorageWrite || boundary == IpmStoragePublish) return submit->authority.id == 8;
 	return (boundary == IpmStorageRead || boundary == IpmStorageDisclose) &&
 	       submit->authority.id == 7 && ticket->recipient.id == 17 && ticket->recipient.generation == 1;
@@ -230,6 +235,9 @@ static bool write_data_file(void) {
 	    !read_data_file(1, true) || !ipm_data_extent_synced(file) ||
 	    !ipm_storage_visible(file, file->file, 1)) return false;
 
+	/* 同じ権限でも、同期済みの初期版は封印対象に含めない。 */
+	if (!seal_data_file(12, false)) return false;
+
 	memset(sample.input, 'B', sizeof(sample.input));
 	if (!file_request(2, 8, write, sizeof(write) - 1, args, sizeof(args), IpmEa01InProgress, IpmEa01OutcomeNone) ||
 	    !pending_write(3, IpmStorageWriting) ||
@@ -244,7 +252,7 @@ static bool write_data_file(void) {
 	static const char seal[] = "::ea::core::file_seal";
 	const uint8_t target[] = {0x81, 0x82, 3, 1};
 	const uint64_t issued = file->registry->volume->issued;
-	if (!ipm_data_extent_synced(file) ||
+	if (!ipm_data_extent_synced(file) || !seal_data_file(12, false) ||
 	    !file_request(7, 8, seal, sizeof(seal) - 1, target, sizeof(target),
 			  IpmEa01NotIssued, IpmEa01OutcomeFailure) || file->sealed ||
 	    !seal_data_file(8, true) || !seal_data_file(8, true) ||
