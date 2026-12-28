@@ -4,6 +4,7 @@
  */
 
 #include "device.h"
+#include "../src/pci_group.h"
 #include "framework/test.h"
 #include <string.h>
 
@@ -156,6 +157,20 @@ static void test_mediated_inventory(void) {
 	Assert(ipm_device_quarantine(&table, lease->contract.group, lease->sequence));
 	Assert(lease->phase == IpmDeviceQuarantined);
 	Assert(!ipm_device_retire(&table, lease->contract.group, lease->sequence, true, true, true));
+}
+
+/* 全 16 ビットの識別番号から、機能 0 の 28 台だけが異なる停止単位を得る。 */
+static void test_q35_groups(void) {
+	unsigned accepted = 0;
+	for (uint32_t id = 0; id <= UINT16_MAX; ++id) {
+		const uint16_t group = ipm_q35_group((uint16_t)id);
+		if (!group) continue;
+
+		Assert(id == 0x18 + 8 * accepted);
+		Assert(group == accepted + 1);
+		accepted++;
+	}
+	Assert(accepted == 28);
 }
 
 static void test_isolated_inventory(void) {
@@ -493,6 +508,7 @@ int main(void) {
 	RunTest(test_late_write_during_use);
 	RunTest(test_failed_inventory_preserves_invalidation);
 	RunTest(test_isolated_pair);
+	RunTest(test_q35_groups);
 	RunTest(test_isolated_inventory);
 	RunTest(test_mediated_inventory);
 	RunTest(test_exact_contract);

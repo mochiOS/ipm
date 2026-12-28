@@ -440,7 +440,7 @@ endif ()
 
 option(IPM_TEST_WINDOW_MOVED "Change the input backing before the second device review" OFF)
 if (IPM_TEST_WINDOW_MOVED)
-    target_compile_definitions(ipm_domain PRIVATE IPM_TEST_WINDOW_MOVED)
+    target_compile_definitions(ipm_domain PRIVATE IPM_TEST_WINDOW_MOVED IPM_TEST_QUARANTINE_EPOCH)
 endif ()
 
 option(IPM_TEST_WINDOW_STALL "Stall the IPM during the second device review" OFF)

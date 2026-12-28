@@ -10,6 +10,7 @@
 
 #include "device.h"
 #include "device_review.h"
+#include "pci_group.h"
 #include "exec_review.h"
 #include "data_volume.h"
 #include "directory_media.h"
@@ -91,17 +92,28 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 	return !policy.directory_rule || ipm_directory_open(&data_port, &data_volume);
 }
 
+/* 署名された機器と停止時のグループを対応させる。先頭のグループは Data 専用。 */
+static bool desktop_owner(const uint8_t *policy, uint8_t profile, uint32_t owner) {
+	const uint16_t group = ipm_q35_group(ipm_read_le16(policy + 4));
+	return group > 1 && ipm_read_le16(policy + 6) == group &&
+	       policy[1] == profile && ipm_read_le32(policy + 12) == owner;
+}
+
 /* 起動処理は 1 回限り。どちらかの検査が失敗したら Ready を返さない。 */
 static bool bind_desktop(size_t size, uint64_t boot_epoch, size_t count) {
 	if (size == IpmDeviceWindowBytes) return bind_data(size, boot_epoch, count);
 	const size_t display_size = 3 * IpmDeviceWindowBytes + IpmDisplayPlanBytes;
-	if ((size != display_size && size != 6 * IpmDeviceWindowBytes) ||
-	    !bind_data(IpmDeviceWindowBytes, boot_epoch, count))
-		return false;
+	if (size != display_size && size != 6 * IpmDeviceWindowBytes) return false;
 
 	const uint8_t *policy = page + IpmDeviceWindowBytes;
 	const uint8_t *observed = policy + IpmDeviceWindowBytes;
-	if (policy[1] != IpmDisplayProfile || ipm_read_le32(policy + 12) != 5) return false;
+	if (!desktop_owner(policy, IpmDisplayProfile, 5)) return false;
+	if (size != display_size) {
+		const uint8_t *input = page + 3 * IpmDeviceWindowBytes;
+		if (!desktop_owner(input, IpmInputProfile, 6) ||
+		    ipm_read_le16(input + 6) == ipm_read_le16(policy + 6)) return false;
+	}
+	if (!bind_data(IpmDeviceWindowBytes, boot_epoch, count)) return false;
 
 	display_lease = ipm_device_bind_window(&devices, policy, IpmDeviceWindowBytes,
 					       observed, IpmDeviceWindowBytes);
@@ -112,7 +124,6 @@ static bool bind_desktop(size_t size, uint64_t boot_epoch, size_t count) {
 
 	policy = page + 3 * IpmDeviceWindowBytes;
 	observed = policy + IpmDeviceWindowBytes;
-	if (ipm_read_le32(policy + 12) != 6) return false;
 
 	input_lease = ipm_device_bind_input(&devices, policy, IpmDeviceWindowBytes,
 					    observed, IpmDeviceWindowBytes);
@@ -335,6 +346,15 @@ static uint64_t review_windows(ipm_device_review_t *last) {
 	return call3(WindowDecision, serial, valid ? 1 : 0, last->boot_epoch);
 }
 
+#ifdef IPM_TEST_QUARANTINE_EPOCH
+/* 実在する別機器を優先し、回収待ちの順番を入れ替えられないことも検査する。 */
+static uint64_t quarantine_peer(const ipm_device_lease_t *lease) {
+	if (lease == display_lease && input_lease) return input_lease->contract.group.id;
+	if (display_lease) return display_lease->contract.group.id;
+	return lease->contract.group.id == 1 ? 2 : 1;
+}
+#endif
+
 /* 通知の連番だけでは停止対象を特定できない。記録前に mBoot の回収順と照合する。 */
 static bool record_revocation(const ipm_device_lease_t *lease, uint64_t epoch,
 			      uint64_t sequence, uint64_t *ticket) {
@@ -350,7 +370,7 @@ static bool record_revocation(const ipm_device_lease_t *lease, uint64_t epoch,
 	if (call3(DeviceQuarantined, group.id, *ticket, epoch) != InvalidArgument) finish(105);
 
 	/* 起動が同じでも別の機器・世代・発行番号では回収を記録できない。 */
-	const uint64_t other_group = group.id == 1 ? 2 : 1;
+	const uint64_t other_group = quarantine_peer(lease);
 	const uint64_t other_generation = group.generation == 1 ? 2 : 1;
 	const uint64_t other_sequence = sequence == 1 ? 2 : 1;
 	if (call3(CheckRevocation, other_group, *ticket, epoch) != InvalidArgument) finish(106);
@@ -368,9 +388,10 @@ static uint64_t confirm_quarantine(const ipm_device_lease_t *lease, uint64_t epo
 #ifdef IPM_TEST_QUARANTINE_EPOCH
 	const uint64_t other = epoch == 1 ? 2 : 1;
 	if (call3(DeviceQuarantined, group, ticket, other) != InvalidArgument) finish(103);
-	if (lease->contract.profile.id == IpmDataProfile) {
+	if (lease->contract.profile.id == IpmDataProfile || lease->contract.profile.id == IpmDisplayProfile ||
+	    lease->contract.profile.id == IpmInputProfile) {
 		/* 誤った確認と重複した照合で、正しい確認の受付を失わない。 */
-		if (call3(DeviceQuarantined, group + 1, ticket, epoch) != InvalidArgument) finish(109);
+		if (call3(DeviceQuarantined, quarantine_peer(lease), ticket, epoch) != InvalidArgument) finish(109);
 		if (call3(CheckRevocation, group, ticket, epoch) != InvalidArgument) finish(110);
 	}
 #endif

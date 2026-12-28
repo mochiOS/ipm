@@ -5,6 +5,7 @@
 
 #include "device.h"
 #include "ipm_endian.h"
+#include "pci_group.h"
 
 #include <stddef.h>
 
@@ -284,13 +285,11 @@ static const ipm_device_lease_t *bind_nvme(ipm_device_table_t *table, uint32_t o
 	    ipm_read_le16(frame + 6) != 0x1b36 || ipm_read_le16(frame + 8) != 0x10)
 		return NULL;
 
-	/* mBoot matches the exact requester to the manifest. Q35 slots 3..30
-	 * form distinct groups, with only function zero eligible for this profile. */
-	const uint16_t requester = ipm_read_le16(frame + 4);
-	if (requester < 0x18 || requester > 0xf0 || (requester & 7)) return NULL;
+	const uint16_t group = ipm_q35_group(ipm_read_le16(frame + 4));
+	if (!group) return NULL;
 
 	const ipm_device_contract_t registered = {
-		.group = {(requester >> 3) - 2, 1},
+		.group = {group, 1},
 		.driver = {owner, 1}, .profile = {2, 1}, .expires = 10000,
 		.access = {
 			.dma_bytes = IpmDeviceMaxDmaBytes, .mmio_bytes = 8192,
