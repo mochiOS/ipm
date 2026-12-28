@@ -592,6 +592,28 @@ static unsigned clear_attempts;
 #endif
 #ifdef IPM_MEMORY_TRANSFER
 static bool clear_mapping(void *context, ipm_ea01_ref_t region);
+
+/* 解除用の記録は応答回収後も保持する。参照を返すのは公開が確定した初回だけ。 */
+static ipm_ea01_ref_t created_mapping(void *context, const ipm_ea01_submit_t *submit,
+				     ipm_ea01_source_t source) {
+	const ipm_memory_policy_t *policy = context;
+	const ipm_mapping_release_t *release = policy->release;
+	const ipm_ea01_ref_t hidden = {0};
+	if (!release || !release->receiver || !release->control || release->control->closed ||
+	    release->phase != IpmMappingLive || release->released || policy->batch ||
+	    policy->gate_closed || policy->quarantined || !policy->plan_size || !ipm_current_backings(policy))
+		return hidden;
+
+	ipm_ea01_scope_t *scope = release->receiver;
+	if (!same_ref(source.principal, release->single.principal) ||
+	    !same_ref(source.reply_endpoint, scope->config.recipient) ||
+	    !same_ref(submit->scope, release->scope) || !same_ref(submit->principal, source.principal) ||
+	    release->mapping.generation != scope->config.reference_epoch) return hidden;
+
+	ipm_ea01_end_handoff(scope);
+	if (!ipm_ea01_begin_handoff(scope)) return hidden;
+	return local_ref(release->mapping, scope->config.reference_epoch);
+}
 #endif
 
 #ifdef IPM_PROCESS_CREATE
@@ -866,6 +888,10 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_MEMORY_ALLOCATE
 	scope.ordered_stop = true;
 	scope.created = created_region;
+#elif defined(IPM_MEMORY_TRANSFER)
+	release.receiver = &scope;
+	scope.ordered_stop = true;
+	scope.created = created_mapping;
 #endif
 #ifdef IPM_PROCESS_CREATE
 	struct process_root process = {0};

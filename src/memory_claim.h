@@ -77,6 +77,8 @@ typedef enum ipm_mapping_phase {
 
 /* 受領確認で要求の応答を回収しても、割り当てと停止の対応を残す。 */
 typedef struct ipm_mapping_release {
+	/* 割り当ての参照を返す受付だけ、発行と開示を停止処理と直列化する。 */
+	ipm_ea01_scope_t *receiver;
 	ipm_ea01_ref_t mapping;
 	ipm_ea01_ref_t scope;
 	const ipm_ea01_control_record_t *control;

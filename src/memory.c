@@ -525,6 +525,8 @@ static ipm_ea01_result_t publish_reserved(ipm_memory_policy_t *policy,
 	if (!length || !ipm_memory_publication_fits(mapping, &next, submit->arguments.len))
 		return refuse(IpmEa01ReasonResourceLimit);
 
+	if (policy->release && policy->release->receiver && !ipm_ea01_begin_handoff(policy->release->receiver))
+		return refuse(IpmEa01ReasonDenied);
 	const ipm_ea01_reason_t reason = spend_budget(policy, mapping->count, charges);
 	if (reason != IpmEa01ReasonNone) return refuse(reason);
 

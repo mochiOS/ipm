@@ -3748,6 +3748,10 @@ recovery-next、後者は recovery-batch と同じ IPM を使う。復旧ドメ�
 #### 署名した起動設定
 
 `make system-transfer-test` は System の通常起動でマップ、解除、移転の各確定を確認する。
+この構成の memory_map は公開が確定した割り当ての参照を初回だけ返す。
+System は番号 21 と起動世代を照合し、同じ参照で解除を申請する。
+受付の記録を回収しても、解除に使う参照と権限系統は IPM が保持する。
+移転構成以外の一括割り当てや復旧後の参照の返却は、この試験の対象外。
 専用設定ではカーネルの読み込み開始を 0x35000 以降に限定し、通信ページと3ページの窓を保護する。
 
 バージョン 6 の保護起動では、設定の先頭で `memory_transfer = "system-to-ipm-once"`
@@ -3765,7 +3769,8 @@ mBoot が同じ起動番号で移転を許可した場合だけ要求の処理�
 開発用の一時鍵は `MBOOT_DEVELOPMENT_TRANSFER=1` で明示する。外部署名との併用は拒否する。
 
 - 「modules-transfer-boot」は IPM の移転試験用処理を外し、System 試験クライアントで
-  単一移転と再送を検査する。
+  公開後の割り当て参照、再送・状態照会での参照の非開示、別世代の解除の拒否、
+  元の私有ページへの復帰、単一移転と再送を順に検査する。
 - 「modules-transfer-unsigned」と「modules-transfer-invalid」は署名なしと、
   移転指定を外した起動ファイルへの署名を拒否する。
 - 「modules-transfer-rule-invalid」は起動設定の署名を確認した後、規則の署名で拒否する。

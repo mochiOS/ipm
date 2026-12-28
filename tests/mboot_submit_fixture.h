@@ -1921,7 +1921,19 @@ static void test_submit(void) {
 	submit[generation] = 1;
 	if (!matches_window(PrivateWitness, PrivateWitness)) finish(7);
 
+#ifdef IPM_TEST_TRANSFER
+	/* 初回だけ解除対象を受け取る。同一要求の再送と状態照会では再開示しない。 */
+	uint8_t initial[MailboxLimit];
+	size_t end = system_body(IpmEa01Reply, done, sizeof(done), initial) - 1;
+	initial[end++] = 0x82;
+	initial[end++] = 21;
+	end += ipm_write_cbor_uint(initial + end, system_generation(1));
+	const size_t bytes = client_frame(IpmEa01Submit, 1, submit, sizeof(submit));
+	if (memcmp(exchange_message(bytes, 1, end), initial, end)) finish(156);
+	report("EA transfer: mapping reference verified before release\n");
+#else
 	ChannelRequest(mapping, IpmEa01Submit, 1, submit, done);
+#endif
 #ifdef IPM_MBOOT_SERVICE
 	for (size_t i = 0; i < WordsPerPage; i++) {
 		if (window[FirstPage][i] != 0) finish(5);
