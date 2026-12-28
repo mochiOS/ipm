@@ -7,6 +7,7 @@
 #define IPM_TEST_DIRECTORY_DISK_H
 
 #include "../src/directory_media.h"
+#include "../src/directory_layout.h"
 
 static ipm_device_table_t directory_devices;
 static ipm_data_volume_t disk;
@@ -51,10 +52,15 @@ static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t
 	if (number == DataDecide) {
 		Assert(b == disk.policy.boot_epoch);
 		if (!a) return 1;
-		if (disk.issued == 1) memset(page, 0, sizeof(page));
-		if (disk.issued == 2 || disk.issued == 5 || disk.issued == 6 || disk.issued == 9)
-			memcpy(page, media, sizeof(page));
-		if (disk.issued == 5 && fault == WrongReadback) page[4095] ^= 1;
+		if (disk.metadata_pending) {
+			Assert(disk.issued && disk.issued <= DirectoryFields);
+			memcpy(page, directory_layout[disk.issued - 1].digest, 32);
+			return 0;
+		}
+
+		const size_t step = disk.issued - DirectoryFields;
+		if (step == 1 || step == 4 || step == 5 || step == 8) memcpy(page, media, sizeof(page));
+		if (step == 4 && fault == WrongReadback) page[4095] ^= 1;
 		if (disk.pending.operation != IpmDataFlush) return 0;
 		return fault == MissingFlush ? 1 : report_directory();
 	}
@@ -62,21 +68,21 @@ static uint64_t directory_call(uint64_t number, uint64_t a, uint64_t b, uint64_t
 	Assert(a == disk.pending.serial && a == disk.issued);
 	Assert(b == ((UINT64_C(8) << 32) | (IpmDataSectors - 8)));
 	Assert(!ipm_data_replace_directory(&disk, empty, candidate));
+	const uint64_t step = a - DirectoryFields;
 	if (number == DataFileWrite) {
-		Assert(a == 3 || a == 7);
+		Assert(step == 2 || step == 6);
 		memcpy(media, page, sizeof(page));
 	} else {
-		Assert(number == DataFileRead && (a == 2 || a == 5 || a == 6 || a == 9));
+		Assert(number == DataFileRead && (step == 1 || step == 4 || step == 5 || step == 8));
 	}
 	return report_directory();
 }
 
-static void open_directory_disk_for_epoch(uint64_t epoch) {
+static bool open_with_layout(uint64_t epoch, const ipm_data_metadata_t *ranges, size_t count) {
 	const uint8_t inventory[48] = {
 		4, 3, 7, 1, 24, 0, 0xf4, 0x1a, 0x42, 0x10,
 		[12] = 2, [16] = 1, [34] = 4, [40] = 1, [44] = 1,
 	};
-	static const ipm_data_metadata_t range = {.offset = 1028, .size = 4};
 	const uint8_t bytes[] = {1,0,0,0, 3,0,0,0, 20,0,0,0, 0x83, 'a'};
 	static ipm_directory_rule_t rule;
 	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
@@ -87,8 +93,8 @@ static void open_directory_disk_for_epoch(uint64_t epoch) {
 	fixed.first = 0;
 	fixed.sectors = IpmDataSectors - IpmDirectorySectors;
 	fixed.directory_rule = &rule;
-	fixed.metadata = &range;
-	fixed.metadata_count = 1;
+	fixed.metadata = ranges;
+	fixed.metadata_count = count;
 	fixed.call = directory_call;
 	fixed.page = page;
 	directory_devices = (ipm_device_table_t){0};
@@ -98,7 +104,11 @@ static void open_directory_disk_for_epoch(uint64_t epoch) {
 	if (fault == WrongBase) media[0] = 1;
 
 	const ipm_device_lease_t *lease = ipm_device_bind_data(&directory_devices, inventory, sizeof(inventory));
-	Assert(ipm_data_open(&disk, &fixed, &directory_devices, lease, 0));
+	return ipm_data_open(&disk, &fixed, &directory_devices, lease, 0);
+}
+
+static void open_directory_disk_for_epoch(uint64_t epoch) {
+	Assert(open_with_layout(epoch, directory_layout, DirectoryFields));
 }
 
 static void open_directory_disk(void) {

@@ -165,16 +165,19 @@ static void directory_round_trip(void) {
 		Assert(!ipm_data_replace_directory(&disk, empty, page + 1));
 		Assert(!ipm_data_replace_directory(&disk, empty, (const uint8_t *)&disk));
 		Assert(!ipm_data_replace_directory(&disk, empty, empty));
-		Assert(disk.issued == 1);
+		Assert(disk.issued == DirectoryFields);
 
 		Assert(ipm_data_replace_directory(&disk, empty, candidate) == (fault == NoFault));
 		Assert(disk.stopped == (fault != NoFault));
 		Assert(rejections == (fault == WrongBase || fault == WrongReadback));
 		Assert(!disk.busy && !memcmp(page, empty, sizeof(page)));
-		if (fault == WrongBase) Assert(disk.issued == 2 && !disk.last_write);
+		if (fault == WrongBase) Assert(disk.issued == DirectoryFields + 1 && !disk.last_write);
 		if (fault == MissingFlush) Assert(disk.pending.operation == IpmDataFlush && !disk.flushed_write);
-		if (fault == WrongExtent) Assert(!disk.last_write && disk.pending.serial == 3);
-		if (fault == NoFault) Assert(disk.issued == 5 && disk.flushed_write == 3 && !memcmp(media, candidate, sizeof(media)));
+		if (fault == WrongExtent) Assert(!disk.last_write && disk.pending.serial == DirectoryFields + 2);
+		if (fault == NoFault) {
+			Assert(disk.issued == DirectoryFields + 4 && disk.flushed_write == DirectoryFields + 2);
+			Assert(!memcmp(media, candidate, sizeof(media)));
+		}
 		if (fault != NoFault) Assert(!ipm_data_replace_directory(&disk, empty, candidate));
 	}
 }

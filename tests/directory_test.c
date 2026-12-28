@@ -533,6 +533,27 @@ static void uncertain_creation_stays_quarantined(void) {
 	Assert(test.issued == 1 && !test.directory.count);
 }
 
+static void reserved_layout_binds_every_field(void) {
+	ipm_data_metadata_t rows[DirectoryFields + 1] = {{.offset = 0, .size = 1}};
+	fault = NoFault;
+	memcpy(rows + 1, directory_layout, sizeof(directory_layout));
+	Assert(open_with_layout(7, rows, DirectoryFields + 1));
+
+	for (size_t i = 0; i < DirectoryFields; ++i) {
+		memcpy(rows, directory_layout, sizeof(directory_layout));
+		rows[i].digest[31] ^= 1;
+		Assert(!open_with_layout(7, rows, DirectoryFields));
+		Assert(!disk.issued && !directory_devices.data_owner);
+
+		rows[i] = directory_layout[i];
+		rows[i].size--;
+		Assert(!open_with_layout(7, rows, DirectoryFields));
+
+		memmove(rows + i, rows + i + 1, (DirectoryFields - i - 1) * sizeof(*rows));
+		Assert(!open_with_layout(7, rows, DirectoryFields - 1));
+	}
+}
+
 /* filesystem.service と同じ要求と応答で、起動世代の上位ビットまで照合する。 */
 static void system_port_full_epoch(void) {
 	const uint8_t request[] = {
@@ -562,7 +583,7 @@ static void system_port_full_epoch(void) {
 	memcpy(page + 4, request, sizeof(request));
 	Assert(ipm_directory_submit(&port, page + 4, sizeof(request)) == sizeof(receipt));
 	Assert(!memcmp(page + 4, receipt, sizeof(receipt)));
-	Assert(port.media.entry.linked && disk.issued == 5);
+	Assert(port.media.entry.linked && disk.issued == DirectoryFields + 4);
 }
 
 static void system_port_keeps_the_request_across_io(void) {
@@ -580,11 +601,11 @@ static void system_port_keeps_the_request_across_io(void) {
 	Assert(!ipm_directory_submit(&port, page + 4, IpmDirectoryFrame + 1));
 	Assert(submit(&test, 1, 8, 6, "a", 1, 1) == IpmEa01ReasonDenied);
 	Assert(!submit(&test, 2, 8, 7, "a", 1, 1));
-	Assert(port.media.entry.linked && disk.issued == 5);
+	Assert(port.media.entry.linked && disk.issued == DirectoryFields + 4);
 	Assert(!submit(&test, 2, 8, 7, "a", 1, 1));
-	Assert(disk.issued == 5);
+	Assert(disk.issued == DirectoryFields + 4);
 	Assert(!submit(&test, 3, 9, 7, "a", 1, 0));
-	Assert(!port.media.entry.linked && disk.issued == 9);
+	Assert(!port.media.entry.linked && disk.issued == DirectoryFields + 8);
 }
 
 static void signed_directory_updates_the_reserved_page(void) {
@@ -601,19 +622,19 @@ static void signed_directory_updates_the_reserved_page(void) {
 	Assert(ipm_data_verify_metadata(&disk));
 	Assert(submit(&test, 1, 8, 7, "b", 1, 1) == IpmEa01ReasonDenied);
 	Assert(submit(&test, 2, 9, 7, "a", 1, 1) == IpmEa01ReasonDenied);
-	Assert(disk.issued == 1 && !parent.entry.linked);
+	Assert(disk.issued == DirectoryFields && !parent.entry.linked);
 
 	Assert(!submit(&test, 3, 8, 7, "a", 1, 1));
 	uint8_t expected[4096] = {0x86, 1, 1, 0x82, 3, 1, 0x82, 20, 1, 0x82, 1, 1, 0x61, 'a'};
-	Assert(parent.entry.linked && disk.issued == 5 && !memcmp(media, expected, sizeof(media)));
+	Assert(parent.entry.linked && disk.issued == DirectoryFields + 4 && !memcmp(media, expected, sizeof(media)));
 	Assert(!submit(&test, 3, 8, 7, "a", 1, 1));
-	Assert(disk.issued == 5);
+	Assert(disk.issued == DirectoryFields + 4);
 
 	Assert(!submit(&test, 4, 9, 7, "a", 1, 0));
 	expected[2] = 2;
-	Assert(!parent.entry.linked && disk.issued == 9 && !memcmp(media, expected, sizeof(media)));
+	Assert(!parent.entry.linked && disk.issued == DirectoryFields + 8 && !memcmp(media, expected, sizeof(media)));
 	Assert(submit(&test, 5, 8, 7, "a", 1, 1) != IpmEa01ReasonNone);
-	Assert(parent.directory.version == 2 && disk.issued == 9);
+	Assert(parent.directory.version == 2 && disk.issued == DirectoryFields + 8);
 }
 
 static void missing_sync_does_not_publish_the_name(void) {
@@ -630,9 +651,9 @@ static void missing_sync_does_not_publish_the_name(void) {
 
 	Assert(submit(&test, 1, 8, 7, "a", 1, 1) == IpmEa01ReasonResultUnavailable);
 	Assert(parent.directory.closed && !parent.entry.linked && !parent.directory.version);
-	Assert(disk.stopped && disk.last_write == 3 && !disk.flushed_write);
+	Assert(disk.stopped && disk.last_write == DirectoryFields + 2 && !disk.flushed_write);
 	Assert(submit(&test, 1, 8, 7, "a", 1, 1) == IpmEa01ReasonResultUnavailable);
-	Assert(disk.issued == 4);
+	Assert(disk.issued == DirectoryFields + 3);
 }
 
 static void boot_generation_binds_directory_requests(void) {
@@ -806,6 +827,7 @@ int main(void) {
 	RunTest(control_routes_by_kind_and_generation);
 	RunTest(boot_generation_binds_directory_requests);
 	RunTest(signed_directory_updates_the_reserved_page);
+	RunTest(reserved_layout_binds_every_field);
 	RunTest(system_port_full_epoch);
 	RunTest(system_port_keeps_the_request_across_io);
 	RunTest(missing_sync_does_not_publish_the_name);

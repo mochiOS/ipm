@@ -8,6 +8,7 @@
 #include "ipm_endian.h"
 #include "region.h"
 #include "directory.h"
+#include "directory_layout.h"
 #include "storage_internal.h"
 
 #include <string.h>
@@ -73,6 +74,21 @@ bool ipm_data_decode_metadata(ipm_data_metadata_t *ranges, size_t count, const u
 	return true;
 }
 
+/* 署名の発行元にかかわらず、通常領域の終端を決める全項目を固定する。
+ * 先に範囲表の整列と非重複を検査し、追加の保護対象はそのまま認める。 */
+static bool valid_directory_layout(const ipm_data_policy_t *policy) {
+	for (size_t i = 0; i < DirectoryFields; ++i) {
+		const ipm_data_metadata_t *field = &directory_layout[i];
+		const size_t index = first_metadata(policy, field->offset);
+		if (index == policy->metadata_count) return false;
+
+		const ipm_data_metadata_t *row = &policy->metadata[index];
+		if (row->offset != field->offset || row->size != field->size ||
+		    memcmp(row->digest, field->digest, sizeof(row->digest))) return false;
+	}
+	return true;
+}
+
 static bool valid_metadata(const ipm_data_policy_t *policy) {
 	if (!policy->metadata_count) return !policy->metadata;
 	const uint32_t bytes = IpmDataSectors * IpmStorageBlock;
@@ -91,7 +107,7 @@ static bool valid_metadata(const ipm_data_policy_t *policy) {
 			return false;
 		end = range->offset + size;
 	}
-	return true;
+	return !policy->directory_rule || valid_directory_layout(policy);
 }
 
 /* ファイル側の登録が終わり、どちらの受付も開始していない時点で一度だけ照合する。 */
