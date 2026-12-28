@@ -599,6 +599,31 @@ static bool clear_mapping(void *context, ipm_ea01_ref_t region);
 #endif
 
 #ifdef IPM_MEMORY_ALLOCATE
+/* 全量の消去を確認した予約と、確定した所有記録が一致する場合だけ参照を返す。 */
+static ipm_ea01_ref_t created_region(void *context, const ipm_ea01_submit_t *submit,
+				    ipm_ea01_source_t source) {
+	ipm_memory_policy_t *policy = context;
+	const ipm_creation_t *creation = policy->creation;
+	const ipm_frame_slot_t *slot = policy->allocation;
+	const ipm_ea01_ref_t hidden = {0};
+	if (!creation || !creation->scope || !slot || slot->closing || slot->owner != policy ||
+	    slot->mode != IpmFixedRegion || slot->window != creation->window || !slot->ticket.sequence ||
+	    policy->quarantined || !policy->count || policy->count != creation->capacity ||
+	    policy->registered_count != policy->count || !ipm_current_backings(policy)) return hidden;
+
+	ipm_ea01_scope_t *scope = creation->scope;
+	const ipm_memory_object_t *region = &policy->objects[policy->count - 1];
+	if (scope->config.controls.records->closed || !same_ref(source.principal, submit->principal) ||
+	    !same_ref(source.reply_endpoint, scope->config.recipient) ||
+	    region->type != IpmMemoryRegion || region->state != IpmActive || !region->value.region.initialized ||
+	    !same_ref(region->ref, slot->ticket.domain) || region->version != slot->ticket.epoch ||
+	    !same_ref(region->value.region.reader, source.principal) || !same_ref(slot->reader, source.principal))
+		return hidden;
+
+	ipm_ea01_end_handoff(scope);
+	return ipm_ea01_begin_handoff(scope) ? region->ref : hidden;
+}
+
 static bool initialize_window(void *context, ipm_resource_ref_t resource) {
 	const ipm_eap1_status_session_t *session = context;
 	return call3(AllocateWindow, session->boot_epoch, resource.id, resource.generation) == 0;
@@ -709,6 +734,7 @@ static ipm_memory_capability_t serve(
 	if ((uintptr_t)window != registered[2].value.space.gpa) finish(2);
 #ifdef IPM_MEMORY_ALLOCATE
 	ipm_creation_t creation = {
+		.scope = &scope,
 		.frames = &frames, .root = registered[1].ref, .window = window, .size = window_size,
 		.capacity = policy.count, .initialize = initialize_window};
 	policy.creation = &creation;
@@ -837,6 +863,10 @@ static ipm_memory_capability_t serve(
 	configure_sample(&config, session->boot_epoch);
 #endif
 	if (!ipm_ea01_bind(&scope, &config)) finish(2);
+#ifdef IPM_MEMORY_ALLOCATE
+	scope.ordered_stop = true;
+	scope.created = created_region;
+#endif
 #ifdef IPM_PROCESS_CREATE
 	struct process_root process = {0};
 	if (!bind_process(&process, &policy, session->boot_epoch)) finish(47);

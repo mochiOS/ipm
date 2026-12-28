@@ -73,6 +73,7 @@ bool ipm_frame_zeroed(const ipm_frame_slot_t *slot);
 
 /* 末尾の登録枠は初期化と実ページの確認が完了するまで台帳に数えない。 */
 typedef struct ipm_creation {
+	ipm_ea01_scope_t *scope;
 	ipm_frame_table_t *frames;
 	ipm_ea01_ref_t root;
 	const volatile void *window;

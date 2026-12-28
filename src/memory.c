@@ -7,6 +7,7 @@
 #include "memory_claim.h"
 #include "frame_access.h"
 #include "ea01_ref.h"
+#include "ea01_gate.h"
 #include "ea01_result.h"
 #include "transition.h"
 #include "boot_policy.h"
@@ -768,6 +769,8 @@ static ipm_ea01_result_t allocate_region(ipm_memory_policy_t *policy, const ipm_
 	    requires_timed_cpu(policy, charges, access.count)) return refuse(IpmEa01ReasonDenied);
 	const ipm_ea01_reason_t check = check_candidate(policy, submit, &access, charges, IpmMemoryCreate, false);
 	if (check != IpmEa01ReasonNone) return refuse(check);
+	/* 停止が先なら、回数の消費と実ページの初期化には進まない。 */
+	if (!creation->scope || !ipm_ea01_begin_handoff(creation->scope)) return refuse(IpmEa01ReasonDenied);
 	const ipm_ea01_reason_t reason = ipm_frame_create(policy, region, spend_budget, access.count, charges);
 	if (reason != IpmEa01ReasonNone && reason != IpmEa01ReasonResultUnavailable) return refuse(reason);
 
