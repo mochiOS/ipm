@@ -97,33 +97,34 @@ static ipm_ea01_result_t issue_renewal(void *context, const ipm_ea01_submit_t *s
 /* mBoot が検証したモジュールと IPM の初期検査を通った読取り専用の宣言に限定する。 */
 static bool renewal_declared(const ipm_boot_rules_t *rules, const ipm_service_rule_t *rule) {
 	if (!rules || !rules->count || rules->count > MaxBootRules ||
-	    rules->initial.count > IpmInvariantCapacity || rules->external_count != 4 ||
+	    rules->initial.count > IpmInvariantCapacity || rules->external_count > IpmKindLimit - IpmExternal ||
 	    rule->authority.generation != 1 || rule->holder.generation != 1) return false;
 
-	const struct { const char *name; uint64_t value; } fields[] = {
-		{"::contract::RenewalService", rule->previous.id},
-		{"::contract::RenewalGeneration", rule->previous.generation},
-		{"::contract::RenewalHolder", rule->holder.id},
-		{"::contract::RenewalAuthority", rule->authority.id}};
-	uint32_t required = 0;
+	static const char name[] = "::renewal::Field";
+	uint32_t kind = 0;
+	for (size_t i = 0; i < rules->external_count; i++) {
+		const ipm_cbor_span_t type = rules->external[i];
+		if (!type.data || type.len != sizeof(name) - 1 || memcmp(type.data, name, type.len)) continue;
+		if (kind) return false;
+		kind = IpmExternal + i;
+	}
+	if (!kind) return false;
+
+	/* 同じ型の四件を番号順に照合する。他の規則の値は使わない。 */
+	enum { FirstRenewalField = 40 };
+	const uint64_t values[] = {rule->previous.id, rule->previous.generation, rule->holder.id, rule->authority.id};
+	const size_t count = sizeof(values) / sizeof(values[0]);
+	size_t index = 0;
 	for (size_t i = 0; i < rules->initial.count; i++) {
 		const ipm_fact_t *fact = &rules->initial.facts[i];
-		if (!ipm_external_kind(fact->kind)) continue;
-		if (!ipm_external_fact(fact) || fact->ref.id < 32 || fact->ref.id > 35) return false;
-
-		const size_t index = fact->ref.id - 32;
-		const ipm_cbor_span_t type = rules->external[fact->kind - IpmExternal];
-		const uint32_t bit = 1u << fact->kind;
-		size_t length = 0;
-		while (fields[index].name[length]) length++;
-		if ((required & bit) || !type.data || type.len != length ||
-		    memcmp(type.data, fields[index].name, type.len) || fact->state != fields[index].value)
-			return false;
-		required |= bit;
+		if (fact->kind != kind) continue;
+		if (index >= count || !ipm_external_fact(fact) || fact->ref.id != FirstRenewalField + index ||
+		    fact->state != values[index]) return false;
+		index++;
 	}
+	if (index != count) return false;
 
-	/* 四つの値をまとめて検査した不変条件が必要。型の宣言だけでは許可しない。 */
-	if (required != (UINT32_MAX << IpmExternal)) return false;
+	const uint32_t required = 1u << kind;
 	for (size_t i = 0; i < rules->count; i++) {
 		if (rules->rules[i] && (rules->reads[i] & required) == required) return true;
 	}
