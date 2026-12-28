@@ -57,14 +57,27 @@ static size_t registered_index(const ipm_memory_policy_t *policy, size_t index) 
 	return policy->count;
 }
 
+/* 固定表は一つの停止範囲を共有する。登録済みの計画は親の停止確認まで保持する。 */
+static bool can_destroy(const ipm_memory_policy_t *policy) {
+	if (!policy->plan_size) return true;
+	const ipm_mapping_release_t *release = policy->release;
+	const ipm_ea01_control_record_t *control = release ? release->control : NULL;
+	return control && control->closed && control->phase == IpmEa01ControlStopped &&
+	       same_ref(control->target, policy->fallback);
+}
+
 static bool registered_object(const ipm_memory_policy_t *policy, size_t index, uint8_t *lifecycle) {
 	const size_t slot = registered_index(policy, index);
 	if (slot == policy->count) return false;
 
 	const ipm_memory_object_t *object = &policy->objects[index];
 	const ipm_memory_object_t *base = &policy->registered[slot];
-	if (object->state < base->state || object->state < policy->lifecycle[slot] ||
+	const unsigned previous = policy->lifecycle_count ? policy->lifecycle[slot] : base->state;
+	if (object->state < base->state || object->state < previous || object->state > previous + 1 ||
 	    !matches_contract(object, base)) return false;
+	if (object->state == IpmDestroyed && previous != IpmDestroyed && !can_destroy(policy))
+		return false;
+
 	lifecycle[slot] = (uint8_t)object->state;
 	return true;
 }

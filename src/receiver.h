@@ -351,15 +351,20 @@ static void receive_recovery(uint64_t size, ipm_memory_policy_t *policy,
 	}
 
 #ifdef IPM_TEST_RETIRED_SPACE
-	/* 停止通知の後で空間が退役し、再認可の直前に旧版が戻った場合を検査する。 */
+	/* 再認可の直前に、退役した空間の破棄または旧版への巻き戻しを試す。 */
 	ipm_memory_object_t *space = &policy->objects[2];
 	if (space->type != IpmAddressSpace || space->state != IpmActive ||
 	    space->ref.id != recovery_mapping.space.id ||
 	    space->ref.generation != recovery_mapping.space.generation) finish(112);
 	space->state = IpmRetiring;
 	if (!ipm_memory_certify(policy)) finish(113);
+#ifdef IPM_TEST_DESTROY_SPACE
+	space->state = IpmDestroyed;
+	static const char retired[] = "EA recovery: retired space destruction requested before review\n";
+#else
 	space->state = IpmActive;
 	static const char retired[] = "EA recovery: retired space reloaded before review\n";
+#endif
 	call(Console, (uintptr_t)retired, sizeof(retired) - 1);
 #endif
 

@@ -768,6 +768,45 @@ static void retirement_follows_the_registered_object(void) {
 	Assert(test.policy.quarantined && !test.policy.registry.rule);
 }
 
+static void destruction_requires_retirement(void) {
+	for (unsigned loaded = 0; loaded < 2; loaded++) {
+		struct fixture test;
+		ipm_memory_object_t original[7];
+		setup_registered(&test, original);
+		if (loaded) Assert(ipm_memory_certify(&test.policy));
+
+		test.objects[2].state = IpmDestroyed;
+		Assert(!ipm_memory_certify(&test.policy));
+		Assert(test.policy.quarantined && test.closes == 1);
+		Assert(test.policy.lifecycle[2] != IpmDestroyed);
+	}
+}
+
+static void destruction_requires_parent_stop(void) {
+	for (unsigned mode = 0; mode < 4; mode++) {
+		struct fixture test;
+		ipm_memory_object_t original[7];
+		setup_registered(&test, original);
+		Assert(ipm_memory_issue(&test.policy, &request).outcome == IpmEa01OutcomeSuccess);
+		Assert(test.policy.plan_size);
+
+		test.objects[2].state = IpmRetiring;
+		Assert(ipm_memory_certify(&test.policy));
+		ipm_ea01_control_record_t control = {
+			.target = test.policy.fallback, .closed = true, .phase = IpmEa01ControlStopped};
+		ipm_mapping_release_t release = {.control = &control, .phase = IpmMappingClosing};
+		test.policy.release = &release;
+		if (mode == 0) control.closed = false;
+		if (mode == 1) control.phase = IpmEa01ControlDraining;
+		if (mode == 2) control.target.generation++;
+
+		test.objects[2].state = IpmDestroyed;
+		Assert(ipm_memory_certify(&test.policy) == (mode == 3));
+		Assert(test.policy.quarantined == (mode != 3));
+		Assert(test.policy.lifecycle[2] == (mode == 3 ? IpmDestroyed : IpmRetiring));
+	}
+}
+
 static void closed_space_rejects_reload(void) {
 	struct fixture test;
 	ipm_memory_object_t original[7];
@@ -2175,6 +2214,8 @@ int main(void) {
 	RunTest(premature_owner_collection_closes_gate);
 	RunTest(fixed_lifetime_is_monotonic);
 	RunTest(retirement_follows_the_registered_object);
+	RunTest(destruction_requires_retirement);
+	RunTest(destruction_requires_parent_stop);
 	RunTest(closed_space_rejects_reload);
 	RunTest(retirement_requires_original_registration);
 	RunTest(registry_tracks_live_relations);
