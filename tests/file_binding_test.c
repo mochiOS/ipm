@@ -113,23 +113,25 @@ static bool media_write(void *context, const ipm_storage_ticket_t *ticket, const
 	return !test->file.lost;
 }
 
-static void prepare_parent_at(struct named_file *test, uint64_t parent_epoch, uint64_t file_epoch) {
+static void prepare_parent_at(struct named_file *test, uint64_t parent_epoch, uint64_t file_epoch,
+			      const ipm_directory_rule_t *rule) {
 	*test = (struct named_file){.write = true, .link = true, .control = {
 		.target = {5, 1}, .id = {14, 1}, .stopper = {1, 1}, .observer = {1, 1}}};
 	memset(test->media, 0x5a, sizeof(test->media));
 	prepare_epoch(&test->file, 11, 3, file_epoch);
 	test->catalog = (ipm_directory_catalog_t){.slots = &test->slot, .capacity = 1};
-	const ipm_directory_policy_t policy = {.directory = {5, 1}, .first_file = 3,
+	const ipm_directory_policy_t policy = {.directory = {5, 1}, .first_file = 3, .rule = rule,
 		.authorize = name_permission, .handoff = commit_name, .can_unlink = no_dependents, .context = test};
 	const ipm_ea01_scope_config_t config = {
-		.scope = {13, parent_epoch}, .owner = {1, 1}, .recipient = {17, 1},
+		.scope = {13, rule ? 1 : parent_epoch}, .reference_epoch = rule ? parent_epoch : 0,
+		.owner = {1, 1}, .recipient = {17, 1},
 		.records = test->records, .count = 8, .envelopes = test->envelopes,
 		.envelope_capacity = sizeof(test->envelopes), .controls = {.records = &test->control, .count = 1}};
 	Assert(ipm_directory_bind(&test->catalog, &test->parent, &policy, test->entries, 2, &config));
 }
 
 static void prepare_parent(struct named_file *test) {
-	prepare_parent_at(test, StorageBootEpoch, StorageBootEpoch);
+	prepare_parent_at(test, StorageBootEpoch, StorageBootEpoch, NULL);
 }
 
 static void prepare_named(struct named_file *test) {
@@ -179,12 +181,43 @@ static ipm_storage_delivery_t receive_zeroes(void *context, const ipm_storage_ti
 	return IpmStorageDelivered;
 }
 
+/* 同じ親に予約があっても署名された名前、番号、起動世代を代用できない。 */
+static void signed_directory_reservation(void) {
+	const uint64_t epoch = (UINT64_C(1) << 32) | StorageBootEpoch;
+	for (uint8_t id = 3; id <= 4; ++id) {
+		const uint8_t bytes[] = {1,0,0,0, 5,0,0,0, id,0,0,0, 2, 'x'};
+		ipm_directory_rule_t rule;
+		Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+
+		struct named_file test;
+		prepare_parent_at(&test, epoch, epoch, &rule);
+		ipm_storage_t *file = &test.file.storage;
+		file->directory = &test.parent;
+		file->reader = (ipm_storage_reader_t){.measure = measure_block, .deliver = receive_zeroes,
+			.digests = test.digests, .count = 2};
+		test.entries[0] = (ipm_directory_entry_t){
+			.file = file->file, .owner = {1, 1}, .name = {'x'}, .length = 1};
+		test.file.extent.storage = file;
+		ipm_storage_registry_t *files = &test.file.registry;
+		Assert(ipm_storage_register_initial(files, &test.file.extent, 1, &test.parent));
+		Assert(ipm_directory_matches_rule(&test.parent, &rule, epoch));
+		Assert(ipm_directory_reserved(files, &rule, epoch) == (id == 3));
+		Assert(!ipm_directory_reserved(files, &rule, StorageBootEpoch));
+
+		test.entries[0].name[0] = 'y';
+		Assert(!ipm_directory_reserved(files, &rule, epoch));
+		test.entries[0].name[0] = 'x';
+		test.entries[0].reservation = NULL;
+		Assert(!ipm_directory_reserved(files, &rule, epoch));
+	}
+}
+
 /* 下位 32 ビットが一致しても、旧起動の受付を新しい媒体に接続しない。 */
 static void initial_scope_epoch(void) {
 	const uint64_t epoch = (UINT64_C(1) << 32) | StorageBootEpoch;
 	for (unsigned old = 0; old < 4; ++old) {
 		struct named_file test;
-		prepare_parent_at(&test, old & 1 ? StorageBootEpoch : epoch, old & 2 ? StorageBootEpoch : epoch);
+		prepare_parent_at(&test, old & 1 ? StorageBootEpoch : epoch, old & 2 ? StorageBootEpoch : epoch, NULL);
 		ipm_storage_t *file = &test.file.storage;
 		file->directory = &test.parent;
 		file->sealed = 1;
@@ -626,6 +659,7 @@ int main(void) {
 	RunTest(changed_reservation_keeps_name);
 	RunTest(stop_during_initialization);
 	RunTest(incomplete_initialization_stays_private);
+	RunTest(signed_directory_reservation);
 	RunTest(initial_scope_epoch);
 	RunTest(previous_boot_write);
 	RunTest(initial_directory);

@@ -67,17 +67,8 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 	if (count || !register_data_file(&policy)) return false;
 #endif
 	/* 署名だけで親や媒体の割当を作らない。対応する予約がなければ機器を起動しない。 */
-	if (data_rule.parent.id) {
-		if (!policy.files || !policy.files->entries || !policy.files->count) finish(142);
-		const ipm_directory_t *parent = NULL;
-		for (size_t i = 0; i < policy.files->count; ++i) {
-			const ipm_directory_t *candidate = policy.files->entries[i].directory;
-			if (!ipm_directory_matches_rule(candidate, &data_rule, boot_epoch)) continue;
-			if (parent && parent != candidate) finish(142);
-			parent = candidate;
-		}
-		if (!parent) finish(142);
-	}
+	if (data_rule.parent.id && !ipm_directory_reserved(policy.files, &data_rule, boot_epoch))
+		finish(142);
 	return ipm_data_open(&data_volume, &policy, &devices, lease, 0);
 }
 

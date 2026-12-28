@@ -62,6 +62,32 @@ bool ipm_directory_matches_rule(const ipm_directory_t *directory, const ipm_dire
 	       rule->length <= IpmEntryNameMax && !memcmp(bound->name, rule->name, rule->length);
 }
 
+/* 同じ親にある別の予約では、署名されたファイルの存在を確認できない。 */
+bool ipm_directory_reserved(const ipm_storage_registry_t *files, const ipm_directory_rule_t *rule,
+			    uint64_t epoch) {
+	if (!files || !files->entries || !rule || !epoch) return false;
+
+	const ipm_directory_t *parent = NULL;
+	const ipm_storage_t *target = NULL;
+	for (size_t i = 0; i < files->count; ++i) {
+		const ipm_storage_extent_t *extent = &files->entries[i];
+		if (!ipm_directory_matches_rule(extent->directory, rule, epoch)) continue;
+		if (parent && parent != extent->directory) return false;
+		parent = extent->directory;
+
+		if (!same_ref(extent->file, rule->file)) continue;
+		if (target || !extent->storage || extent->storage->registry != files ||
+		    extent->storage->slot != i || !same_ref(extent->owner, rule->system))
+			return false;
+		target = extent->storage;
+	}
+	if (!target || !ipm_storage_boot_scope(target, epoch) || !ipm_storage_open(target)) return false;
+
+	const ipm_directory_entry_t *entry = ipm_directory_file(parent, rule->file, rule->system);
+	return entry && entry->reservation == target && entry->length == rule->length &&
+	       !memcmp(entry->name, rule->name, rule->length);
+}
+
 /* 申請元は受付が確認した VM。サービス名や要求内のパスを本人確認に使わない。 */
 bool ipm_directory_permits(const ipm_directory_rule_t *rule, const ipm_ea01_submit_t *submit,
 			   ipm_directory_action_t action, ipm_ea01_ref_t parent,

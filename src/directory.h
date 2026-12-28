@@ -53,6 +53,8 @@ typedef struct ipm_directory_rule {
 	size_t length;
 } ipm_directory_rule_t;
 
+struct ipm_storage_registry;
+bool ipm_directory_reserved(const struct ipm_storage_registry *, const ipm_directory_rule_t *, uint64_t);
 bool ipm_directory_matches_rule(const struct ipm_directory *, const ipm_directory_rule_t *, uint64_t);
 bool ipm_directory_decode_rule(ipm_directory_rule_t *, const uint8_t *, size_t);
 bool ipm_directory_permits(const ipm_directory_rule_t *, const ipm_ea01_submit_t *,
