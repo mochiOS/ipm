@@ -3238,6 +3238,12 @@ System は末尾だけが私有ページに戻ったことと、親の停止で�
 個別解除後は同じ表に追記しない。未発行の参照と確認に失敗した場合の隔離は
 unmap_before_capacity_requires_a_confirmed_row で検査する。
 
+「scripts/test-ea-status.sh multi-unmap-loss」は、mBoot が 2 件目を復元した直後に
+IPM 側で確認応答を破棄する。IPM は割り当て表を隔離し、結果を返す前に親の停止を
+開始する。System は停止を要求する前に 3 ページの両端が元に戻ったことを検査する。
+再送にも結果不明を返し、個別解除を繰り返さない。親の停止が成功しても結果不明を
+成功に変更しない。単体試験は unmap_loss_closes_parent_before_return。
+
 「scripts/test-ea-status.sh multi-unmap-all」は 2 件目の解除応答を回収してから、
 同じ割り当て参照を新しい要求番号で指定する。IPM が拒否し、残る 2 件に影響しない
 ことを確認する。続けて 3 件目、1 件目を解除し、親を停止する前に全ページの復元を

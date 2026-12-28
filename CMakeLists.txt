@@ -530,6 +530,13 @@ if (IPM_BUILD_MBOOT_STATUS_GUESTS)
         list(APPEND unmap_definitions IPM_TEST_UNMAP_ALL)
     endif ()
 
+    if (IPM_TEST_UNMAP_LOSS)
+        if (unmap_definitions)
+            message(FATAL_ERROR "Lost release confirmation needs the ordinary three mappings")
+        endif ()
+        list(APPEND unmap_definitions IPM_TEST_UNMAP_LOSS)
+    endif ()
+
     if (IPM_TEST_MULTI_UNMAP OR unmap_definitions)
         if (NOT IPM_MBOOT_TEST STREQUAL "service" OR NOT IPM_MAPPING_LIMIT EQUAL 3 OR IPM_RECOVERY OR IPM_TEST_UNMAP)
             message(FATAL_ERROR "Individual release needs the three-mapping fixture")

@@ -557,7 +557,15 @@ static bool shorten_parent(void *context, ipm_ea01_ref_t target) {
 #if IPM_MAPPING_LIMIT > 1
 static bool release_mapping_row(void *context, size_t index, uint64_t epoch) {
 	const ipm_eap1_status_session_t *session = context;
-	return call3(ReleaseMapping, index, session->boot_epoch, epoch) == 0;
+	if (call3(ReleaseMapping, index, session->boot_epoch, epoch) != 0) return false;
+#ifdef IPM_TEST_UNMAP_LOSS
+	/* mBoot が復元を確認した直後に応答を失う。 */
+	static const char lost[] = "EA unmap: release confirmation lost after restore\n";
+	call(Console, (uintptr_t)lost, sizeof(lost) - 1);
+	return false;
+#else
+	return true;
+#endif
 }
 #endif
 
@@ -1178,7 +1186,11 @@ static ipm_memory_capability_t serve(
 	call(Console, (uintptr_t)revoked, sizeof(revoked) - 1);
 #endif
 #ifdef IPM_TEST_MULTI_UNMAP
-#if defined(IPM_TEST_UNMAP_REJECT)
+#if defined(IPM_TEST_UNMAP_LOSS)
+	enum { ReleasedMask = 0 };
+	if (!policy.quarantined || !policy.gate_closed || !mappings.closed ||
+	    policy.registry.rule || release.phase != IpmMappingClosing) finish(129);
+#elif defined(IPM_TEST_UNMAP_REJECT)
 	enum { ReleasedMask = 0 };
 #elif defined(IPM_TEST_UNMAP_ALL)
 	enum { ReleasedMask = (1u << IPM_MAPPING_LIMIT) - 1 };

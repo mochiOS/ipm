@@ -1274,6 +1274,25 @@ static void unmap_before_capacity_requires_a_confirmed_row(void) {
 	}
 }
 
+static void unmap_loss_closes_parent_before_return(void) {
+	struct fixture test;
+	ipm_mapping_release_t release;
+	ipm_memory_batch_t batch = {.limit = 3};
+	const ipm_ea01_submit_t valid = setup_release_policy(&test, &release, &batch, false);
+	test.policy.fallback = test.objects[4].ref;
+
+	/* 個別解除の確認だけを失う。親の停止が成功しても個別の結果は不明のまま。 */
+	const ipm_ea01_result_t result = ipm_memory_issue(&test.policy, &valid);
+	Assert(result.phase == IpmEa01IssuedUnknown && result.reason == IpmEa01ReasonResultUnavailable);
+	Assert(test.policy.quarantined && test.policy.gate_closed && batch.closed);
+	Assert(!test.policy.registry.rule && !release.released && release.phase == IpmMappingClosing);
+	Assert(test.closes == 2 && test.issued == 1);
+
+	Assert(ipm_memory_confirm_quarantine(&test.policy));
+	Assert(ipm_memory_issue(&test.policy, &valid).phase == IpmEa01NotIssued);
+	Assert(test.closes == 2 && test.issued == 1);
+}
+
 static void unmap_checks_both_rights_and_original_lineage(void) {
 	for (unsigned i = 0; i < 6; ++i) {
 		struct fixture test;
@@ -2131,6 +2150,7 @@ int main(void) {
 	RunTest(commits_share_once);
 	RunTest(maps_only_current_share);
 	RunTest(unmap_before_capacity_requires_a_confirmed_row);
+	RunTest(unmap_loss_closes_parent_before_return);
 	RunTest(unmap_checks_both_rights_and_original_lineage);
 	RunTest(unmap_spends_once_even_when_confirmation_is_lost);
 	RunTest(unmap_requires_current_stop_credential);

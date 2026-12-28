@@ -623,8 +623,9 @@ static ipm_ea01_result_t unmap(ipm_memory_policy_t *policy, const ipm_ea01_submi
 	}
 
 	if (!release_selected(policy, index)) {
+		/* 個別解除の結果が不明なら、応答を返す前に親の停止も開始する。 */
 		policy->quarantined = true;
-		ipm_invalidate(&policy->registry);
+		ipm_memory_confirm_quarantine(policy);
 		return (ipm_ea01_result_t){IpmEa01IssuedUnknown, IpmEa01OutcomeNone, IpmEa01ReasonResultUnavailable};
 	}
 

@@ -1393,11 +1393,21 @@ static void release_remaining_mappings(void) {
 static void release_second_mapping(void) {
 	const uint8_t ack[] = {0x82, 0x82, 11, 1, 9};
 	const uint8_t retired[] = {0x83, 0, 3, 0};
+#ifdef IPM_TEST_UNMAP_LOSS
+	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 12, 3, 0, 7, 0xf6};
+#else
 	const uint8_t done[] = {0x83, 0, 1, 0x86, 0x82, 11, 1, 12, 2, 1, 0, 0xf6};
+#endif
 	uint8_t body[64];
 	const size_t bytes = unmap_request(body, 12, 22, 1, StopAuthority);
 	request(IpmEa01Ack, 20, ack, sizeof(ack), retired, sizeof(retired));
 	request(IpmEa01Submit, 21, body, bytes, done, sizeof(done));
+#ifdef IPM_TEST_UNMAP_LOSS
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(129);
+	request(IpmEa01Submit, 22, body, bytes, done, sizeof(done));
+	if (!matches_window(PrivateWitness, PrivateWitness)) finish(130);
+	report("EA unmap: unknown replayed; all pages restored before parent request\n");
+#else
 	request(IpmEa01Submit, 22, body, bytes, done, sizeof(done));
 
 	/* 発行順は先頭、末尾、中央。解除した末尾だけが元の私有ページに戻る。 */
@@ -1407,6 +1417,7 @@ static void release_second_mapping(void) {
 		if (window[0][i] || window[1][i]) finish(128);
 	}
 	report("EA unmap: second mapping restored; first and third still readable\n");
+#endif
 }
 #endif
 
