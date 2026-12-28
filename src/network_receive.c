@@ -7,7 +7,7 @@
 #include "clock_page.h"
 #include "ea01_gate.h"
 #include "ea01_pending.h"
-#include "ea01_ref.h"
+#include "network_route.h"
 #include "region.h"
 
 #include <string.h>
@@ -52,10 +52,11 @@ static bool receiver_current(const void *context) {
 	const ipm_network_receiver_t *receiver = context;
 	const ipm_network_route_t *route = &receiver->registration.route;
 	const ipm_receive_policy_t *policy = &receiver->policy;
-	return !receiver->closed && same_ref(route->endpoint, policy->endpoint) &&
+	return !receiver->closed && route->direction == IpmInbound &&
+	       ipm_network_same_scope(route, &receiver->scope.config) && same_ref(route->endpoint, policy->endpoint) &&
 	       same_ref(route->adapter, policy->adapter) && route->port == policy->port &&
 	       ipm_network_address_equal(&route->address, &policy->address) &&
-	       policy->packets <= route->packets && policy->bytes <= route->bytes;
+	       ipm_network_within_budget(&receiver->registration, policy->packets, policy->bytes);
 }
 
 static ipm_ea01_ref_t created(void *context, const ipm_ea01_submit_t *request, ipm_ea01_source_t source) {
@@ -162,8 +163,7 @@ static ipm_ea01_result_t receive(void *context, const ipm_ea01_submit_t *request
 		return denied;
 	}
 
-	policy->packets--;
-	policy->bytes -= grant.length;
+	ipm_network_charge(&receiver->registration, &policy->packets, &policy->bytes, grant.length);
 	policy->deliver(policy->context, &grant, (ipm_cbor_span_t){receiver->snapshot, receiver->length});
 	discard(receiver);
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
@@ -197,6 +197,7 @@ static bool bind_receiver(ipm_network_receiver_t *receiver, const ipm_receive_po
 		.reference_epoch = config.reference_epoch, .endpoint = fixed.endpoint, .adapter = fixed.adapter,
 		.direction = IpmInbound, .port = fixed.port, .bytes = fixed.bytes, .packets = fixed.packets};
 	slot->route.address = fixed.address;
+	slot->charged_packets = slot->charged_bytes = 0;
 	slot->current = receiver_current;
 	slot->active = !opening;
 	if (opening) {

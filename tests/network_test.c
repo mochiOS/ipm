@@ -270,6 +270,23 @@ static void registration_fixes_the_route(void) {
 	}
 }
 
+static void consumed_limits_cannot_be_reissued(void) {
+	for (unsigned change = 0; change < 2; ++change) {
+		struct fixture test;
+		setup(&test);
+		test.result = IpmNetworkAccepted;
+		ipm_network_t *net = &test.network;
+		uint8_t reply[IpmEa01ReplyCapacity];
+		Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[32] == IpmEa01Completed);
+		if (change) net->bytes++;
+		else net->packets++;
+
+		Assert(submit(&test, 2, 1, 3, reply) == 36 && reply[32] == IpmEa01NotIssued);
+		Assert(submit(&test, 1, 1, 3, reply) == 36 && reply[32] == IpmEa01Completed);
+		Assert(test.packets == 1 && net->registration.charged_packets == 1 && net->registration.charged_bytes == 3);
+	}
+}
+
 static void replaced_adapter_cannot_confirm_old_packet(void) {
 	struct fixture test;
 	setup(&test);
@@ -481,6 +498,7 @@ int main(void) {
 	RunTest(loss_keeps_a_single_handoff);
 	RunTest(evidence_is_bound_to_peer_and_range);
 	RunTest(registration_fixes_the_route);
+	RunTest(consumed_limits_cannot_be_reissued);
 	RunTest(replaced_adapter_cannot_confirm_old_packet);
 	RunTest(input_identity_at_handoff);
 	RunTest(applies_both_limits_and_revocation);

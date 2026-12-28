@@ -7,7 +7,7 @@
 #include "ea01_gate.h"
 #include "clock_page.h"
 #include "ea01_pending.h"
-#include "ea01_ref.h"
+#include "network_route.h"
 
 #include <string.h>
 
@@ -34,8 +34,8 @@ static bool bound(const ipm_network_t *net) {
 static bool registered_route(const ipm_network_t *net) {
 	const ipm_network_route_t *route = &net->registration.route;
 	const ipm_ea01_scope_config_t *config = &net->scope->config;
-	return same_ref(route->scope, config->scope) && same_ref(route->owner, config->owner) &&
-	       same_ref(route->recipient, config->recipient) && route->reference_epoch == config->reference_epoch &&
+	return route->direction == IpmOutbound && ipm_network_same_scope(route, config) &&
+	       ipm_network_within_budget(&net->registration, net->packets, net->bytes) &&
 	       same_ref(route->endpoint, net->endpoint) && same_ref(route->adapter, net->adapter) &&
 	       route->port == net->port && ipm_network_address_equal(&route->address, &net->address);
 }
@@ -68,6 +68,7 @@ static bool bind_sender(ipm_ea01_scope_t *scope, const ipm_ea01_scope_config_t *
 		.adapter = net->adapter, .port = net->port, .direction = IpmOutbound,
 		.packets = net->packets, .bytes = net->bytes};
 	registration->route.address = net->address;
+	registration->charged_packets = registration->charged_bytes = 0;
 	registration->active = !opening;
 	registration->current = sender_current;
 	if (opening) {
@@ -189,8 +190,7 @@ ipm_ea01_result_t ipm_network_issue(void *context, const ipm_ea01_submit_t *subm
 		return denied;
 
 	/* 引き渡しの直前に両方の上限を消費する。応答喪失でも返却しない。 */
-	net->packets--;
-	net->bytes -= ticket.length;
+	ipm_network_charge(&net->registration, &net->packets, &net->bytes, ticket.length);
 	net->ticket = ticket;
 	net->request = *submit;
 	net->uncertain = true;

@@ -4,6 +4,7 @@
  */
 
 #include "../src/network.h"
+#include "../src/network_route.h"
 #include "network_test_frame.h"
 
 /* 試験用 VM に渡したフレームを保持し、閉鎖後にその応答を照合する。 */
@@ -114,6 +115,13 @@ static void reserve_datagram(uint64_t epoch, uint8_t *input, size_t size) {
 	if (!ipm_network_reserve(&datagram.scope, &config, &opening)) finish(176);
 }
 
+/* 同じ要求を再提示しても一件分だけを消費し、片方だけを補充した残量は認めない。 */
+static bool one_datagram_charged(const ipm_network_registration_t *slot) {
+	return slot->charged_packets == 1 && slot->charged_bytes == 3 &&
+	       ipm_network_within_budget(slot, 1, 3) &&
+	       !ipm_network_within_budget(slot, 2, 3) && !ipm_network_within_budget(slot, 1, 6);
+}
+
 static void exercise_network(uint64_t epoch) {
 	static uint8_t input[] = "_abc_";
 	ipm_network_t *net = &datagram.sender;
@@ -134,7 +142,8 @@ static void exercise_network(uint64_t epoch) {
 	memcpy(input, "_xyz_", 5);
 	network_request(&datagram.scope);
 	network_request(&datagram.scope);
-	if (net->closed || !net->uncertain || memcmp(net->snapshot, "abc", 3)) finish(178);
+	if (net->closed || !net->uncertain || memcmp(net->snapshot, "abc", 3) ||
+	    !one_datagram_charged(&net->registration)) finish(178);
 	network_request(&datagram.scope);
 	network_request(&datagram.scope);
 	settle_datagram(net);
@@ -142,6 +151,7 @@ static void exercise_network(uint64_t epoch) {
 	network_request(&datagram.scope);
 	network_request(&datagram.scope);
 	if (datagram.checks != 3 || datagram.handoffs != 1 || net->packets != 1 || net->bytes != 3 ||
+	    !one_datagram_charged(&net->registration) ||
 	    ipm_network_stop_status(net, net->endpoint) != IpmEa01ControlStopped) finish(180);
 	static const char message[] = "IPM: one UDP handoff, late receipt matched once\n";
 	call(Console, (uintptr_t)message, sizeof(message) - 1);

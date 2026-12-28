@@ -171,6 +171,31 @@ static void receipt_never_discloses_twice(void) {
 	Assert(!receiver->policy.packets && !receiver->policy.bytes);
 }
 
+static void registration_survives_first_disclosure(void) {
+	for (unsigned change = 0; change < 6; ++change) {
+		struct fixture test;
+		setup(&test);
+		ipm_network_receiver_t *receiver = &test.receiver;
+		Assert(ipm_network_arrive(receiver, adapter, &test.packet));
+		Assert(request(&test, 1, 9, 7) == IpmEa01Completed);
+
+		ipm_ea01_scope_config_t *config = &receiver->scope.config;
+		switch (change) {
+		case 0: config->scope.generation++; break;
+		case 1: config->owner.generation++; break;
+		case 2: config->recipient.generation++; break;
+		case 3: config->reference_epoch++; test.packet.epoch++; break;
+		case 4: receiver->policy.packets++; break;
+		case 5: receiver->policy.bytes++; break;
+		}
+
+		test.packet.version++;
+		Assert(!ipm_network_arrive(receiver, adapter, &test.packet));
+		Assert(!receiver->length && test.deliveries == 1);
+		Assert(receiver->registration.charged_packets == 1 && receiver->registration.charged_bytes == 3);
+	}
+}
+
 static void fixed_peer_and_private_buffer(void) {
 	struct fixture test;
 	setup(&test);
@@ -370,6 +395,7 @@ int main(void) {
 #endif
 	RunTest(closing_requires_control);
 	RunTest(receipt_never_discloses_twice);
+	RunTest(registration_survives_first_disclosure);
 	RunTest(fixed_peer_and_private_buffer);
 	RunTest(revocation_discards_pending_data);
 	return ipm_test_end();

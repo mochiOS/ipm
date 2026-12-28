@@ -44,6 +44,7 @@ typedef struct ipm_network_open_policy {
 typedef struct ipm_network_registration {
 	ipm_network_route_t route;
 	ipm_network_open_policy_t policy;
+	uint64_t charged_packets, charged_bytes;
 	bool (*current)(const void *);
 	bool active;
 } ipm_network_registration_t;

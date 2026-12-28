@@ -132,11 +132,12 @@ static void exercise_network_receive(uint64_t epoch) {
 	if (receiver->length != 3 || inbound.requests) finish(192);
 	network_request(&receiver->scope);
 	if (!inbound_empty() || inbound.receipts || inbound.disclosures != 1 ||
+	    receiver->registration.charged_packets || receiver->registration.charged_bytes ||
 	    inbound_packet(receiver)) finish(193);
 
 	if (!inbound_packet(receiver)) finish(194);
 	network_request(&receiver->scope);
-	if (!inbound_empty() || inbound.receipts != 1) finish(195);
+	if (!inbound_empty() || inbound.receipts != 1 || !one_datagram_charged(&receiver->registration)) finish(195);
 
 	/* 前の要求の再送と閉鎖権限のない要求では次の版を消費しない。 */
 	if (!inbound_packet(receiver)) finish(196);
@@ -147,6 +148,7 @@ static void exercise_network_receive(uint64_t epoch) {
 	network_request(&receiver->scope);
 	if (!receiver->closed || !inbound_empty() || inbound_packet(receiver) ||
 	    inbound.requests != 2 || inbound.disclosures != 2 || inbound.receipts != 1 ||
+	    !one_datagram_charged(&receiver->registration) ||
 	    receiver->policy.packets != 1 || receiver->policy.bytes != 3) finish(198);
 	static const char message[] = "IPM: revoked and unread datagrams discarded\n";
 	call(Console, (uintptr_t)message, sizeof(message) - 1);

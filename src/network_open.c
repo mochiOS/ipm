@@ -6,7 +6,7 @@
 #include "network_open.h"
 #include "clock_page.h"
 #include "ea01_gate.h"
-#include "ea01_ref.h"
+#include "network_route.h"
 #include "ea01_pending.h"
 
 #include <string.h>
@@ -59,8 +59,7 @@ static bool descriptor(const ipm_network_route_t *route, ipm_cbor_span_t argumen
 static bool current(const ipm_network_registration_t *registration, const ipm_ea01_scope_t *scope) {
 	const ipm_network_route_t *route = &registration->route;
 	const ipm_ea01_scope_config_t *config = &scope->config;
-	return same_ref(route->scope, config->scope) && same_ref(route->owner, config->owner) &&
-	       same_ref(route->recipient, config->recipient) && route->reference_epoch == config->reference_epoch &&
+	return ipm_network_same_scope(route, config) &&
 	       !config->controls.records->closed && same_ref(config->controls.records->target, route->endpoint) &&
 	       registration->current(config->context);
 }
