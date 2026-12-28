@@ -229,12 +229,16 @@ static void reuse_service_storage(uint64_t epoch) {
 	if (buffer[0] != 0x71 || !ipm_service_unregister(&service, ref)) finish(180);
 }
 
+static ipm_service_rule_t renewal_rule(uint64_t epoch) {
+	return (ipm_service_rule_t){
+		.epoch = epoch, .previous = first_service, .holder = {1, 1}, .authority = {22, 1},
+		.scope = {21, 1}, .control = {23, 1}, .supervisor = {4, 1}};
+}
+
 /* 再登録の申請は旧通信路の受信要求と異なる受付・権限で処理する。 */
 static void request_renewal(const ipm_boot_rules_t *rules) {
 	static ipm_service_renewal_t renewal;
-	const ipm_service_rule_t rule = {
-		.epoch = service.epoch, .previous = first_service, .holder = {1, 1}, .authority = {22, 1},
-		.scope = {21, 1}, .control = {23, 1}, .supervisor = {4, 1}};
+	const ipm_service_rule_t rule = renewal_rule(service.epoch);
 	if (ipm_service_bind_renewal(&renewal, &service, NULL, &rule)) finish(190);
 	ipm_service_rule_t other = rule;
 	other.epoch ^= 1;

@@ -836,6 +836,11 @@ static ipm_memory_capability_t serve(
 #endif
 	}
 
+#ifdef IPM_TEST_IPC_GENERATION
+	/* 項目の番号と値を通信開始前にも照合する。受付の作成は旧世代の解除後に限る。 */
+	const ipm_service_rule_t renewal = renewal_rule(boot_clock.boot_epoch);
+	if (!ipm_service_renewal_declared(policy.rules, &renewal)) finish(47);
+#endif
 #ifdef IPM_MEMORY_ALLOCATE
 	if (!policy.rules || !rules.resource_count) finish(47);
 #endif

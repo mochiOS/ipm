@@ -95,7 +95,12 @@ static ipm_ea01_result_t issue_renewal(void *context, const ipm_ea01_submit_t *s
 }
 
 /* mBoot が検証したモジュールと IPM の初期検査を通った読取り専用の宣言に限定する。 */
-static bool renewal_declared(const ipm_boot_rules_t *rules, const ipm_service_rule_t *rule) {
+bool ipm_service_renewal_declared(const ipm_boot_rules_t *rules, const ipm_service_rule_t *rule) {
+	if (!rule || !rule->epoch || !valid_ref(rule->previous) || rule->previous.generation == UINT64_MAX ||
+	    !valid_ref(rule->authority) || !valid_ref(rule->holder) || !valid_ref(rule->scope) ||
+	    !valid_ref(rule->control) || !valid_ref(rule->supervisor) ||
+	    same_ref(rule->authority, rule->previous)) return false;
+
 	if (!rules || !rules->count || rules->count > MaxBootRules ||
 	    rules->initial.count > IpmInvariantCapacity || rules->external_count > IpmKindLimit - IpmExternal ||
 	    rule->authority.generation != 1 || rule->holder.generation != 1) return false;
@@ -134,12 +139,9 @@ static bool renewal_declared(const ipm_boot_rules_t *rules, const ipm_service_ru
 bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *service,
 			      const struct ipm_boot_rules *rules,
 			      const ipm_service_rule_t *rule) {
-	if (!renewal || renewal->service || !rule || !rule->epoch || !service || service->epoch != rule->epoch ||
-	    service->active || service->channel || !valid_ref(rule->previous) ||
-	    !same_ref(rule->previous, service->ref) || rule->previous.generation == UINT64_MAX ||
-	    !valid_ref(rule->authority) || !valid_ref(rule->holder) || !valid_ref(rule->scope) ||
-	    !valid_ref(rule->control) || !valid_ref(rule->supervisor) ||
-	    same_ref(rule->authority, rule->previous) || !renewal_declared(rules, rule)) return false;
+	if (!renewal || renewal->service || !service || service->active || service->channel ||
+	    !ipm_service_renewal_declared(rules, rule) || service->epoch != rule->epoch ||
+	    !same_ref(rule->previous, service->ref)) return false;
 
 	for (const ipm_ipc_t *old = service->retired; old; old = old->previous) {
 		if (same_ref(rule->authority, old->send_authority) || same_ref(rule->authority, old->receive_authority) ||

@@ -36,6 +36,7 @@ typedef struct ipm_service_renewal {
 } ipm_service_renewal_t;
 
 struct ipm_boot_rules;
+bool ipm_service_renewal_declared(const struct ipm_boot_rules *rules, const ipm_service_rule_t *rule);
 bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *service,
 			      const struct ipm_boot_rules *rules,
 			      const ipm_service_rule_t *rule);
