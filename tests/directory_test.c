@@ -223,6 +223,40 @@ static void directory_rule_has_no_implicit_rights(void) {
 	}
 }
 
+static void content_rights_are_separate(void) {
+	uint8_t bytes[] = {1,0,0,0, 3,0,0,0, 20,0,0,0, 0xf1, 'a'};
+	ipm_directory_rule_t rule;
+	for (unsigned flags = 0; flags <= UINT8_MAX; ++flags) {
+		bytes[12] = (uint8_t)flags;
+		const bool allowed = flags == 1 || flags == 2 || flags == 3 ||
+			flags == 0x81 || flags == 0x82 || flags == 0x83 || flags == 0xc1 || flags == 0xf1;
+		Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)) == allowed);
+		if (allowed) Assert(ipm_directory_valid_rights(&rule));
+	}
+
+	bytes[12] = 0xf1;
+	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+	Assert(rule.bind.id == 10 && rule.write.id == 8 && rule.read.id == 7);
+
+	ipm_directory_rule_t changed = rule;
+	changed.read = rule.write;
+	Assert(!ipm_directory_valid_rights(&changed));
+	changed.write = rule.read;
+	Assert(!ipm_directory_valid_rights(&changed));
+	changed = rule;
+	changed.bind = rule.write;
+	Assert(!ipm_directory_valid_rights(&changed));
+	changed = rule;
+	changed.read.generation++;
+	Assert(!ipm_directory_valid_rights(&changed));
+
+	bytes[12] = 0xc1;
+	Assert(ipm_directory_decode_rule(&rule, bytes, sizeof(bytes)));
+	Assert(ipm_directory_valid_rights(&rule));
+	rule.write = changed.write;
+	Assert(!ipm_directory_valid_rights(&rule));
+}
+
 static void reservation_matches_the_entire_rule(void) {
 	const uint8_t bytes[] = {1, 0, 0, 0, 3, 0, 0, 0, 20, 0, 0, 0, 3, 'a'};
 	ipm_directory_rule_t rule;
@@ -859,6 +893,7 @@ int main(void) {
 	RunTest(stop_during_name_change);
 #endif
 	RunTest(directory_rule_has_no_implicit_rights);
+	RunTest(content_rights_are_separate);
 	RunTest(reservation_matches_the_entire_rule);
 	RunTest(only_the_named_generation_reaches_storage);
 	RunTest(storage_confirms_name_changes);

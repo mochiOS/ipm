@@ -76,7 +76,8 @@ bool ipm_directory_bind_media(ipm_directory_catalog_t *catalog, ipm_directory_me
 			      const ipm_ea01_scope_config_t *receiver) {
 	if (!media || media->volume || !volume || !volume->lease) return false;
 	const ipm_directory_rule_t *rule = volume->policy.directory_rule;
-	if (!rule || !rule->reserved_tail || !receiver || receiver->reference_epoch != volume->policy.boot_epoch ||
+	if (!ipm_directory_valid_rights(rule) || !rule->reserved_tail ||
+	    !receiver || receiver->reference_epoch != volume->policy.boot_epoch ||
 	    rule->system.id != volume->policy.client.id || rule->system.generation != volume->policy.client.generation)
 		return false;
 

@@ -169,7 +169,8 @@ bool ipm_data_open(ipm_data_volume_t *volume, const ipm_data_policy_t *policy,
 	    ((policy->rights & IpmDataWrite) && !(policy->rights & IpmDataFlush)))
 		return false;
 
-	if (policy->directory_rule && (!policy->directory_rule->reserved_tail || policy->first || policy->files || !policy->metadata_count ||
+	if (policy->directory_rule && (!ipm_directory_valid_rights(policy->directory_rule) ||
+	    !policy->directory_rule->reserved_tail || policy->first || policy->files || !policy->metadata_count ||
 	    policy->sectors != IpmDataSectors - (policy->directory_rule->bind.id ? 2 : 1) * IpmDirectorySectors ||
 	    policy->rights != allowed ||
 	    lease->contract.expires != UINT64_MAX))

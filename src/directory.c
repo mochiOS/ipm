@@ -28,6 +28,26 @@ static bool valid_name(const ipm_cbor_span_t *name) {
 	return true;
 }
 
+/* 名前と本体は別の受付。各受付の中で操作と権限を一対一に固定する。 */
+static const ipm_ea01_ref_t create_right = {8, 1}, unlink_right = {9, 1};
+static const ipm_ea01_ref_t bind_right = {10, 1}, write_right = {8, 1}, read_right = {7, 1};
+
+static bool absent(ipm_ea01_ref_t right) {
+	return !right.id && !right.generation;
+}
+
+bool ipm_directory_valid_rights(const ipm_directory_rule_t *rule) {
+	if (!rule) return false;
+	const bool create = same_ref(rule->create, create_right);
+	const bool unlink = same_ref(rule->unlink, unlink_right);
+	if ((!create && !absent(rule->create)) || (!unlink && !absent(rule->unlink))) return false;
+
+	const bool no_content = absent(rule->write) && absent(rule->read);
+	if (absent(rule->bind)) return (create || unlink) && no_content;
+	if (!rule->reserved_tail || !create || unlink || !same_ref(rule->bind, bind_right)) return false;
+	return no_content || (same_ref(rule->write, write_right) && same_ref(rule->read, read_right));
+}
+
 /* 署名済みの媒体設定に続く一件。権限番号はこの受付の内側だけで解決する。 */
 bool ipm_directory_decode_rule(ipm_directory_rule_t *out, const uint8_t *bytes, size_t size) {
 	if (!out || !bytes || size <= 13 || size - 13 > IpmEntryNameMax) return false;
@@ -47,12 +67,12 @@ bool ipm_directory_decode_rule(ipm_directory_rule_t *out, const uint8_t *bytes, 
 		.system = {system, 1}, .parent = {parent, 1}, .file = {file, 1}, .length = name.len};
 	rule.reserved_tail = (bytes[12] & 0x80) != 0;
 	if (content) {
-		rule.write = (ipm_ea01_ref_t){8, 1};
-		rule.read = (ipm_ea01_ref_t){7, 1};
+		rule.write = write_right;
+		rule.read = read_right;
 	}
-	if (bind) rule.bind = (ipm_ea01_ref_t){10, 1};
-	if (rights & 1) rule.create = (ipm_ea01_ref_t){8, 1};
-	if (rights & 2) rule.unlink = (ipm_ea01_ref_t){9, 1};
+	if (bind) rule.bind = bind_right;
+	if (rights & 1) rule.create = create_right;
+	if (rights & 2) rule.unlink = unlink_right;
 	memcpy(rule.name, name.data, name.len);
 	*out = rule;
 	return true;
