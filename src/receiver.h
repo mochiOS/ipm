@@ -908,6 +908,7 @@ static ipm_memory_capability_t serve(
 	uint64_t connected = client | adapter | (UINT64_C(1) << 11) | (UINT64_C(1) << 12);
 #ifdef IPM_PROCESS_CREATE
 	connected = UINT64_C(1) << ProcessPort;
+	if (process_ipc.bound) connected |= (UINT64_C(1) << ChildPort) | (UINT64_C(1) << ParentPort);
 #endif
 #ifdef IPM_SYSTEM_QUERY
 	connected |= UINT64_C(1) << SystemQueryPort;
@@ -1053,7 +1054,10 @@ static ipm_memory_capability_t serve(
 #endif
 			ipm_ea01_scope_t *selected = &scope;
 #ifdef IPM_PROCESS_CREATE
-			if (port != ProcessPort) finish(47);
+			if (port != ProcessPort) {
+				serve_process_ipc(&process, port, sender, frame, size);
+				continue;
+			}
 			selected = &process.scope;
 #endif
 #ifdef IPM_TEST_DELEGATE

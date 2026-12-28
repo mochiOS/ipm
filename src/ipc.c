@@ -34,6 +34,13 @@ static ipm_ea01_control_phase_t stopped(void *context, ipm_ea01_ref_t channel) {
 	return ipc->awaiting ? IpmEa01ControlDraining : IpmEa01ControlStopped;
 }
 
+/* 受付と直列化された主体終了処理から呼ぶ。受領票が不明なら記録を残す。 */
+bool ipm_ipc_stop(ipm_ipc_t *ipc) {
+	if (!ipc || !ipc->bound || !close_channel(ipc, ipc->policy.channel)) return false;
+	if (ipc->awaiting && !ipm_ipc_poll(ipc)) return false;
+	return !ipc->pending.serial && stopped(ipc, ipc->policy.channel) == IpmEa01ControlStopped;
+}
+
 static bool matches(ipm_cbor_reader_t *reader, ipm_ea01_ref_t object, uint64_t epoch) {
 	ipm_ea01_ref_t ref;
 	return read_ref(reader, &ref) && same_ref(ref, wire_ref(object, epoch));

@@ -397,6 +397,22 @@ static void timed_receipts(void) {
 	for (unsigned i = 0; i < 4; i++) timed_transfer(i);
 }
 
+static void process_stop_waits_for_receipt(void) {
+	struct fixture test;
+	outstanding(&test);
+	Assert(enqueue(&test, 3));
+
+	Assert(!ipm_ipc_stop(&test.ipc));
+	Assert(test.cancelled && test.ipc.awaiting && !test.ipc.pending.serial);
+	Assert(!enqueue(&test, 4));
+
+	test.result = IpmIpcWithdrawn;
+	Assert(ipm_ipc_stop(&test.ipc));
+	Assert(ipm_ipc_stop(&test.ipc));
+	Assert(test.ipc.sent == 2 && test.ipc.bytes == 6 && !test.ipc.received);
+	Assert(!test.ipc.awaiting && !receive(&test, 1));
+}
+
 static void stop_awaits_evidence(void) {
 	for (unsigned i = 0; i < 2; i++) {
 		struct fixture test;
@@ -434,6 +450,7 @@ int main(void) {
 	RunTest(delayed_receipts);
 	RunTest(timed_receipts);
 	RunTest(stop_awaits_evidence);
+	RunTest(process_stop_waits_for_receipt);
 	RunTest(withdrawal_survives_reauthorization);
 	RunTest(generations_and_ranges);
 	RunTest(stop_with_full_ledgers);

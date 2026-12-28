@@ -3311,6 +3311,21 @@ recovery-next、後者は recovery-batch と同じ IPM を使う。復旧ドメ�
 - 固定の単一 vCPU、通信路も機器も持たない子に限定する。論理的な破棄後も物理領域を
   再利用しない。複数依存先の排出、再開、複数スレッドの一括停止は未検証。
 
+### 第31.5節の生成したアプリから System への通信
+
+- `qemu-system-process-ipc.toml` は生成・初回実行・停止に加えて
+  `application_messages` と `application_bytes` の両方を署名する。
+  両上限は 1 ～ 255、1 件の本文は最大 16 バイト。省略時は端点を追加しない。
+- アプリ 3 と System 1 は IPM 4 に異なるポートで要求を出す。IPM は登録した子の主体と
+  mBoot の送信元を照合し、子の送信内容を固定する。System は受信専用。
+  受領票の回収には同じ要求を再提示し、本文を再送しない。
+- `system-process-ipc-test` は検証用の子から 8 バイトを 1 件受信して終了する。
+  `system-process-ipc-limits-test` は 9 バイト送信、子の受信、親の送信の拒否も検査する。
+  最初の拒否で送信枠を消費すると、その後の正常送信が失敗する。
+- IPM は終了時に未送達分を取り消し、受領結果が不明な間は主体記録を保持する。
+  `ipc_test` の `process_stop_waits_for_receipt` がこの条件を扱う。
+  起動時の単一アプリ専用で、汎用アプリ用の通信 API や双方向通信は含まない。
+
 ### 第31.4節の専有領域の確保
 
 `config/qemu-system-allocate.toml` では、署名した起動設定の

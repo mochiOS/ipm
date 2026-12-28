@@ -1,0 +1,100 @@
+/*
+ * Copyright (C) 2026 tas0dev
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+#ifndef IPM_PROCESS_IPC_H
+#define IPM_PROCESS_IPC_H
+
+#include "ipc_mailbox.h"
+
+enum {
+	ChildPort = 12, ParentPort = 11, ChildChannel = 21, ChildBuffer = 22,
+	ChildSend = 23, ParentReceive = 24, ChildCapacity = 16
+};
+
+struct process_endpoint {
+	ipm_ea01_control_record_t control;
+	ipm_ea01_record_t record;
+	uint8_t envelope[MailboxLimit];
+};
+
+static ipm_ipc_t process_ipc;
+static ipm_ipc_mailbox_t process_transport = {.port = ParentPort, .target = {1, 1}};
+
+static ipm_ea01_scope_config_t process_endpoint(struct process_endpoint *side,
+					       uint64_t epoch, unsigned port) {
+	const bool child = port == ChildPort;
+	const ipm_ea01_ref_t owner = {child ? ApplicationPrincipal : 1, 1};
+	side->control = (ipm_ea01_control_record_t){
+		.target = {ChildChannel, 1}, .id = {child ? 25 : 26, 1}, .stopper = {4, 1}, .observer = owner};
+	return (ipm_ea01_scope_config_t){
+		.scope = {port, 1}, .owner = owner, .recipient = {child ? ApplicationDomain : 1, 1},
+		.reference_epoch = epoch, .records = &side->record, .count = 1,
+		.envelopes = side->envelope, .envelope_capacity = sizeof(side->envelope),
+		.controls = {.records = &side->control, .count = 1}};
+}
+
+/* 子の主体と端点は別々に照合する。親には本文を送る権限を与えない。 */
+static bool process_right(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority,
+			  uint32_t right, ipm_ea01_ref_t object, uint64_t offset, uint64_t length) {
+	(void)context;
+	if (holder.generation != 1 || authority.generation != 1 || object.generation != 1) return false;
+	if (right == IpmIpcReceive)
+		return holder.id == 1 && authority.id == ParentReceive && object.id == ChildChannel;
+	if (holder.id != ApplicationPrincipal || authority.id != ChildSend) return false;
+	if (right == IpmIpcLink) return object.id == ApplicationDomain || object.id == 1;
+	if (right == IpmIpcWrite) return object.id == ChildBuffer && !offset && length == ChildCapacity;
+	if (right == IpmIpcRead)
+		return object.id == ChildBuffer && offset < ChildCapacity && length <= ChildCapacity - offset;
+	return (right == IpmIpcSend || right == IpmIpcUnlink) && object.id == ChildChannel;
+}
+
+static bool bind_process_ipc(const struct process_root *root, uint64_t messages, uint64_t bytes) {
+	static struct process_endpoint child, parent;
+	static uint8_t buffer[ChildCapacity];
+	if (!messages || !bytes || messages > 255 || bytes > 255 || root->control_rights != ProcessControl)
+		return false;
+	const ipm_ea01_scope_config_t from = process_endpoint(&child, root->epoch, ChildPort);
+	const ipm_ea01_scope_config_t to = process_endpoint(&parent, root->epoch, ParentPort);
+	const ipm_ipc_policy_t policy = {
+		.channel = {ChildChannel, 1}, .buffer = {ChildBuffer, 1}, .max_length = sizeof(buffer),
+		.messages = messages, .bytes = bytes, .storage = buffer, .capacity = sizeof(buffer),
+		.check = process_right, .handoff = ipc_mailbox_handoff,
+		.poll = ipc_mailbox_poll, .context = &process_transport};
+	return ipm_ipc_bind(&process_ipc, &policy, &from, &to);
+}
+
+static void serve_process_ipc(const struct process_root *root, unsigned port, ipm_ea01_ref_t peer,
+			      const uint8_t *frame, size_t size) {
+	ipm_ipc_t *ipc = &process_ipc;
+	const bool child = port == ChildPort;
+	ipm_ea01_scope_t *scope = child ? &ipc->source : &ipc->target;
+	if (!ipc->bound || (!child && port != ParentPort) || !same_ref(peer, scope->config.recipient))
+		return;
+	if (root->phase != ProcessRunning || root->control.closed) {
+		mailbox[0] = 0;
+		call(Send, port, 1);
+		return;
+	}
+
+	const ipm_ea01_source_t source = {scope->config.owner, peer};
+	if (child && size == 12 + ChildCapacity && !memcmp(frame, "BUF1", 4)) {
+		const ipm_ipc_update_t update = {.buffer = {ChildBuffer, 1}, .authority = {ChildSend, 1},
+			.epoch = root->epoch, .previous = ipm_read_le64(frame + 4),
+			.bytes = {frame + 12, ChildCapacity}};
+		mailbox[0] = ipm_ipc_replace(ipc, source, update);
+		call(Send, port, 1);
+		return;
+	}
+
+	/* 受信本文は返信ページを占有する。受領票確認後の同一要求には結果だけを返す。 */
+	if (!child && ipc->awaiting) ipm_ipc_poll(ipc);
+	uint8_t reply[IpmEa01ReplyCapacity];
+	const size_t len = ipm_ea01_receive(scope, source, frame, size, reply, sizeof(reply));
+	if (!len || (!child && ipc->awaiting)) return;
+	memcpy(mailbox, reply, len);
+	call(Send, port, len);
+}
+
+#endif

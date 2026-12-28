@@ -84,6 +84,7 @@ typedef struct ipm_ipc {
 
 /* source は保護された受信経路から取得する。更新対象は登録済みの一領域に限る。 */
 bool ipm_ipc_replace(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t update);
+bool ipm_ipc_stop(ipm_ipc_t *ipc);
 bool ipm_ipc_poll(ipm_ipc_t *ipc);
 bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 		  const ipm_ea01_scope_config_t *source, const ipm_ea01_scope_config_t *target);

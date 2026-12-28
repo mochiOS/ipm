@@ -88,6 +88,7 @@ static ipm_ea01_result_t create_process(void *context, const ipm_ea01_submit_t *
 	return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone};
 }
 
+#include "process_ipc.h"
 #include "process_control.h"
 
 /* 初回のスレッドだけを許可する。保存レジスタの値は受け取らない。 */
@@ -130,11 +131,11 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 	};
 	if (!epoch || !policy->rules || !policy->rules->resource_count) return false;
 	const uint64_t size = call3(DescribeProcess, epoch, ApplicationDomain, 1);
-	if ((size != 64 && size != 72) ||
+	if ((size != 64 && size != 72 && size != 88) ||
 	    ipm_read_le64(page) != epoch || ipm_read_le64(page + 8) != ApplicationDomain ||
 	    memcmp(page + 32, digest, sizeof(digest))) return false;
 
-	if (size == 72) {
+	if (size >= 72) {
 		if (ipm_read_le64(page + 64) != ProcessControl) return false;
 		root->control_authority = (ipm_ea01_ref_t){19, 1};
 		root->control_rights = ProcessControl;
@@ -145,7 +146,9 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 	root->entry = ipm_read_le64(page + 16);
 	root->stack = ipm_read_le64(page + 24);
 	/* 40 MiB の VM から共有枠32 MiB、機器枠256 KiB、初期余白16バイトを除く。 */
-	if (root->entry != 0x10000 || root->stack != 0x7bfff0) return false;
+	if (root->entry != (size == 88 ? 0x31000 : 0x10000) || root->stack != 0x7bfff0) return false;
+	if (size == 88 && !bind_process_ipc(root, ipm_read_le64(page + 72), ipm_read_le64(page + 80)))
+		return false;
 
 	root->holder = (ipm_ea01_ref_t){1, 1};
 	root->authority = (ipm_ea01_ref_t){ProcessAuthority, 1};
