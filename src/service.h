@@ -14,6 +14,8 @@ typedef struct ipm_service {
 	uint64_t epoch;
 	bool active;
 	ipm_ipc_t *channel;
+	/* 回収前の通信路と専用領域は、起動中に別世代へ転用しない。 */
+	const ipm_ipc_t *retired;
 } ipm_service_t;
 
 /* 認可済みの変更を直列に反映する内部処理。登録だけでは通信できない。 */

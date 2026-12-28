@@ -81,6 +81,9 @@ typedef struct ipm_ipc {
 	ipm_ipc_endpoint_t sender, receiver;
 	/* サービス専用の追加制限。各操作の権限検査も毎回行う。 */
 	ipm_ea01_ref_t send_authority, receive_authority;
+	const struct ipm_ipc *previous;
+	uint8_t *storage;
+	size_t capacity;
 	ipm_ea01_ref_t channel, buffer;
 	ipm_ipc_policy_t policy;
 	ipm_ea01_scope_t source, target;

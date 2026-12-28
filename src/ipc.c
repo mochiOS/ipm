@@ -75,6 +75,7 @@ static bool current(ipm_ipc_t *ipc) {
 	if (__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE)) return false;
 	if (registered(&ipc->sender, &ipc->source.config, ipc->channel) &&
 	    registered(&ipc->receiver, &ipc->target.config, ipc->channel) &&
+	    ipc->storage == ipc->policy.storage && ipc->capacity == ipc->policy.capacity &&
 	    same_ref(ipc->channel, ipc->policy.channel) && same_ref(ipc->buffer, ipc->policy.buffer)) return true;
 	close_channel(ipc, ipc->channel);
 	return false;
@@ -429,6 +430,8 @@ bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 	ipc->policy = *policy;
 	ipc->channel = policy->channel;
 	ipc->buffer = policy->buffer;
+	ipc->storage = policy->storage;
+	ipc->capacity = policy->capacity;
 	ipc->bound = bind_side(ipc, &ipc->source, *source) && bind_side(ipc, &ipc->target, *target) &&
 		     ipm_ea01_independent(&ipc->source, &ipc->target) &&
 		     separate_buffer(ipc, (ipm_cbor_span_t){policy->storage, policy->capacity});

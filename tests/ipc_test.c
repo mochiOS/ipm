@@ -435,6 +435,36 @@ static void service_retirement(void) {
 	Assert(!ipm_service_register(&service, 7, first));
 }
 
+static void service_reservations(void) {
+	struct fixture test = {0};
+	ipm_service_t service = {0};
+	const ipm_ea01_ref_t ref = {20, 1}, send = {8, 1}, receive = {9, 1};
+	const ipm_ea01_scope_config_t from = side_config(&test.sides[0], 0);
+	ipm_ea01_scope_config_t to = side_config(&test.sides[1], 1);
+	ipm_ipc_policy_t policy = {
+		.channel = {3, 1}, .buffer = {4, 1}, .max_length = 4, .messages = 2, .bytes = 6,
+		.storage = test.input, .capacity = sizeof(test.input), .check = check,
+		.handoff = handoff, .poll = poll_transfer, .context = &test};
+
+	Assert(ipm_service_register(&service, 7, ref));
+	from.records[0].serial = 42;
+	to.records = from.records;
+	Assert(!ipm_service_bind(&service, ref, &test.ipc, &policy, &from, &to, send, receive));
+	to.records = test.sides[1].records;
+	policy.storage = (uint8_t *)&service;
+	Assert(!ipm_service_bind(&service, ref, &test.ipc, &policy, &from, &to, send, receive));
+	Assert(from.records[0].serial == 42 && !test.ipc.bound && !service.channel);
+
+	policy.storage = test.input;
+	Assert(ipm_service_bind(&service, ref, &test.ipc, &policy, &from, &to, send, receive));
+	Assert(connect_channel(&test));
+	uint8_t other[sizeof(test.input)] = {0};
+	test.ipc.policy.storage = other;
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, update("_xyz_", 1)));
+	Assert(test.ipc.closed && !other[0] && !memcmp(test.input, "_abc_", 5));
+	Assert(ipm_service_unregister(&service, ref) && service.retired == &test.ipc);
+}
+
 static void delayed_receipts(void) {
 	struct fixture test;
 	outstanding(&test);
@@ -580,6 +610,7 @@ int main(void) {
 	RunTest(protected_updates);
 	RunTest(update_version_exhaustion);
 	RunTest(service_retirement);
+	RunTest(service_reservations);
 	RunTest(delayed_receipts);
 	RunTest(timed_receipts);
 	RunTest(retired_delivery);
