@@ -4,6 +4,7 @@
  */
 
 #include "../src/input.h"
+#include "../src/memory_claim.h"
 #include "../src/display.h"
 #include "../src/device_review.h"
 #include "framework/test.h"
@@ -149,6 +150,12 @@ static void changed_reservation(const uint8_t *request, const ipm_device_lease_t
 		slot->reader.generation++;
 		Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
 		*slot = saved;
+		slot->writer.id++;
+		Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
+		*slot = saved;
+		slot->writer.generation++;
+		Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
+		*slot = saved;
 		slot->closing = true;
 		Assert(!ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
 		*slot = saved;
@@ -241,6 +248,10 @@ static void review(void) {
 	last = (ipm_device_review_t){.boot_epoch = 43, .display = last.display};
 	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
 	Assert(ipm_device_record_share(&last.input, &memory, lease, IpmInputBytes));
+	last.input.lease.contract.driver.generation++;
+	Assert(!ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
+	Assert(!last.serial && !last.elapsed_ms);
+	last.input.lease.contract.driver.generation--;
 	Assert(!ipm_device_review(&last, request, IpmDeviceReviewBody, display, lease, bytes));
 	Assert(!ipm_device_review(&last, request, 255, display, lease, bytes));
 	Assert(ipm_device_review(&last, request, sizeof(request), display, lease, bytes));
@@ -299,6 +310,13 @@ static void endpoints(void) {
 	mapping.system.id++;
 	Assert(!publish(1));
 	mapping.system.id--;
+
+	mapping.system.generation = channel.system.generation = 2;
+	channel.reports.value.region.reader = channel.system;
+	Assert(!publish(1));
+	mapping.system.generation = channel.system.generation = 1;
+	channel.reports.value.region.reader = channel.system;
+
 	channel.reports.value.region.reader.generation++;
 	Assert(!publish(1));
 	channel.reports.value.region.reader.generation--;
@@ -326,6 +344,9 @@ static void one_way(void) {
 	Assert(!channel.issued && !memory.allocation);
 	Assert(publish(1));
 	Assert(memory.allocation && memory.allocation->reader.id == 1);
+	Assert(memory.allocation->writer.id == 6 && memory.allocation->writer.generation == 1);
+	Assert(!ipm_memory_check_window(&memory, &channel.reports));
+	Assert(!memory.quarantined);
 	Assert(!publish(1));
 }
 

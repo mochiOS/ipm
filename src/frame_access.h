@@ -41,6 +41,8 @@ typedef struct ipm_frame_slot {
 	unsigned verifying;
 	const ipm_memory_policy_t *owner;
 	ipm_ea01_ref_t reader;
+	/* 専用の読み取り枠では書き手を登録しない。 */
+	ipm_ea01_ref_t writer;
 	const volatile uint8_t *window;
 } ipm_frame_slot_t;
 
@@ -64,6 +66,9 @@ typedef struct ipm_frame_stop {
 /* 起動時に確保した領域は停止後も別の用途に転用しない。 */
 bool ipm_frame_bind(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
 		    const ipm_memory_object_t *region, const volatile void *window, size_t size);
+bool ipm_frame_share(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
+		    const ipm_memory_object_t *region, ipm_ea01_ref_t writer,
+		     const volatile void *window, size_t size);
 bool ipm_frame_zeroed(const ipm_frame_slot_t *slot);
 
 bool ipm_frame_reserve(ipm_frame_table_t *table, const ipm_memory_policy_t *policy,

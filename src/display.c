@@ -40,7 +40,7 @@ static bool assigned(const ipm_display_surface_t *surface, const ipm_device_leas
 	const ipm_ea01_ref_t reader = surface->pixels.value.region.reader;
 	return device->profile.id == IpmDisplayProfile && device->profile.generation == 1 &&
 	       device->driver.id == reader.id && device->driver.generation == reader.generation &&
-	       valid_ref(surface->producer) && surface->producer.id != reader.id;
+	       surface->producer.id == 1 && surface->producer.generation == 1 && surface->producer.id != reader.id;
 }
 
 static bool allowed(const ipm_display_surface_t *surface, const ipm_display_mapping_t *mapping) {
@@ -60,7 +60,7 @@ bool ipm_display_publish(ipm_display_surface_t *surface, ipm_frame_table_t *fram
 		return false;
 
 	/* 同じ物理ページの実行・DMA・別用途の予約と競合した場合は公開しない。 */
-	if (!ipm_frame_bind(frames, memory, &surface->pixels, window, bytes)) return false;
+	if (!ipm_frame_share(frames, memory, &surface->pixels, surface->producer, window, bytes)) return false;
 
 	surface->issued = true;
 	return true;

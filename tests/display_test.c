@@ -223,6 +223,10 @@ static void layout(void) {
 
 static void owner(void) {
 	setup();
+	surface.producer.generation = mapping.producer.generation = 2;
+	Assert(!publish(1));
+	surface.producer.generation = mapping.producer.generation = 1;
+
 	surface.pixels.value.region.reader.generation++;
 	Assert(!publish(1));
 	surface.pixels.value.region.reader.generation--;

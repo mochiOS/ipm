@@ -109,8 +109,9 @@ static bool can_bind(const ipm_memory_policy_t *policy) {
 	return ipm_current_backings(policy);
 }
 
-bool ipm_frame_bind(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
-		    const ipm_memory_object_t *region, const volatile void *window, size_t size) {
+static bool bind_region(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
+		    const ipm_memory_object_t *region, ipm_ea01_ref_t writer,
+		     const volatile void *window, size_t size) {
 	ipm_physical_range_t range;
 	if (!region || region->type != IpmMemoryRegion || region->state != IpmActive ||
 	    !valid_ref(region->ref) || !region->version || !region->value.region.initialized ||
@@ -122,12 +123,26 @@ bool ipm_frame_bind(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
 	ipm_frame_slot_t slot = {
 		.ticket = {1, region->ref, region->version}, .mode = IpmFixedRegion,
 		.first = range.start >> 12, .last = (range.end - 1) >> 12, .owner = policy,
-		.reader = region->value.region.reader, .window = window};
+		.reader = region->value.region.reader, .writer = writer, .window = window};
 	if (!acquire(table)) return false;
 	bool bound = install(table, &slot, 1, NULL, policy);
 	if (bound) policy->fixed_claim = region->value.region.claim;
 	unlock(table);
 	return bound;
+}
+
+bool ipm_frame_bind(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
+		    const ipm_memory_object_t *region, const volatile void *window, size_t size) {
+	return bind_region(table, policy, region, (ipm_ea01_ref_t){0}, window, size);
+}
+
+bool ipm_frame_share(ipm_frame_table_t *table, ipm_memory_policy_t *policy,
+		    const ipm_memory_object_t *region, ipm_ea01_ref_t writer,
+		     const volatile void *window, size_t size) {
+	if (!valid_ref(writer) || !region || region->type != IpmMemoryRegion ||
+	    writer.id == region->value.region.reader.id) return false;
+
+	return bind_region(table, policy, region, writer, window, size);
 }
 
 bool ipm_frame_reserve(ipm_frame_table_t *table, const ipm_memory_policy_t *policy,

@@ -37,7 +37,7 @@ static bool assigned(const ipm_input_channel_t *channel, const ipm_device_lease_
 }
 
 static bool allowed(const ipm_input_channel_t *channel, const ipm_input_mapping_t *mapping) {
-	return mapping && valid_ref(channel->system) &&
+	return mapping && channel->system.id == 1 && channel->system.generation == 1 &&
 	       mapping->driver.id != channel->system.id &&
 	       same_ref(mapping->system, channel->system) &&
 	       same_ref(channel->reports.value.region.reader, channel->system) &&
@@ -56,7 +56,7 @@ bool ipm_input_publish(ipm_input_channel_t *channel, ipm_frame_table_t *frames,
 		return false;
 
 	/* 許可するのは一方向の転送だけ。入力内容の真正性は保証しない。 */
-	if (!ipm_frame_bind(frames, memory, &channel->reports, window, bytes)) return false;
+	if (!ipm_frame_share(frames, memory, &channel->reports, mapping->driver, window, bytes)) return false;
 
 	channel->issued = true;
 	return true;

@@ -173,7 +173,7 @@ bool ipm_memory_check_window(ipm_memory_policy_t *policy, const ipm_memory_objec
 		return false;
 
 	if (!slot || slot->owner != policy || slot->mode != IpmFixedRegion ||
-	    !same_ref(slot->reader, region->value.region.reader) ||
+	    slot->writer.id || slot->writer.generation || !same_ref(slot->reader, region->value.region.reader) ||
 	    !same_ref(slot->ticket.domain, region->ref) || slot->ticket.epoch != region->version ||
 	    ((selected.start | selected.end) & 4095u) ||
 	    slot->first != selected.start >> 12 || slot->last != (selected.end - 1) >> 12)

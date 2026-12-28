@@ -18,7 +18,7 @@ typedef struct ipm_device_share {
 	const ipm_frame_slot_t *slot;
 	ipm_frame_ticket_t ticket;
 	ipm_resource_ref_t resource;
-	uint64_t device_sequence;
+	ipm_device_lease_t lease;
 	uint64_t base;
 } ipm_device_share_t;
 

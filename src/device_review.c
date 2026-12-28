@@ -13,14 +13,18 @@
 /* mBoot の検査開始時刻の差。前回の応答にかかった時間は加算しない。 */
 enum { ReviewIntervalMs = 5000, ReviewTimeoutMs = 2 * ReviewIntervalMs };
 
-static bool same_reader(const ipm_frame_slot_t *slot, const ipm_device_lease_t *lease) {
-	const ipm_device_contract_t *contract = &lease->contract;
+/* 表示は System が書き、入力は System が読む。両端の世代も一致させる。 */
+static bool same_parties(const ipm_frame_slot_t *slot, const ipm_device_contract_t *contract) {
+	const ipm_ea01_ref_t system = {1, 1};
+	const ipm_ea01_ref_t driver = {contract->driver.id, contract->driver.generation};
+	if (!valid_ref(driver) || driver.id == system.id || contract->profile.generation != 1)
+		return false;
+
 	if (contract->profile.id == IpmDisplayProfile)
-		return slot->reader.id == contract->driver.id &&
-		       slot->reader.generation == contract->driver.generation;
+		return same_ref(slot->writer, system) && same_ref(slot->reader, driver);
 
 	return contract->profile.id == IpmInputProfile &&
-	       slot->reader.id == 1 && slot->reader.generation == 1;
+	       same_ref(slot->writer, driver) && same_ref(slot->reader, system);
 }
 
 /* 公開時の検査窓は既に解除されている。予約の同一性だけを検査し、内容は読まない。 */
@@ -34,8 +38,7 @@ static bool same_share(const ipm_device_share_t *share, const ipm_device_lease_t
 	const ipm_frame_ticket_t ticket = share->ticket;
 	if (!ticket.sequence || ticket.sequence != slot->ticket.sequence ||
 	    !same_ref(ticket.domain, slot->ticket.domain) || ticket.epoch != slot->ticket.epoch ||
-	    lease->phase != IpmDeviceIssued || !lease->sequence ||
-	    lease->sequence != share->device_sequence || !same_reader(slot, lease)) return false;
+	    !ipm_device_unchanged(&share->lease, lease) || !same_parties(slot, &lease->contract)) return false;
 
 	const ipm_memory_range_t claim = memory->fixed_claim;
 	ipm_physical_range_t range;
@@ -52,7 +55,7 @@ bool ipm_device_record_share(ipm_device_share_t *share, const ipm_memory_policy_
 	const ipm_frame_slot_t *slot = memory->allocation;
 	const ipm_device_share_t initial = {
 		.memory = memory, .slot = slot, .ticket = slot->ticket, .resource = memory->fixed_claim.resource,
-		.device_sequence = lease->sequence, .base = (uintptr_t)slot->window};
+		.lease = *lease, .base = (uintptr_t)slot->window};
 	if (!same_share(&initial, lease, bytes)) return false;
 
 	*share = initial;
