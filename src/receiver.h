@@ -988,7 +988,7 @@ static ipm_memory_capability_t serve(
 	exercise_network_receive(session->boot_epoch);
 #endif
 #ifdef IPM_TEST_IPC
-	exercise_ipc(session->boot_epoch, policy.rules);
+	exercise_ipc(session->boot_epoch, &policy);
 #endif
 	enum block_phase phase = BlockAvailable;
 	const uint64_t client = UINT64_C(1) << BlockClient;

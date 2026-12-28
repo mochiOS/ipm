@@ -236,20 +236,20 @@ static ipm_service_rule_t renewal_rule(uint64_t epoch) {
 }
 
 /* 再登録の申請は旧通信路の受信要求と異なる受付・権限で処理する。 */
-static void request_renewal(const ipm_boot_rules_t *rules) {
+static void request_renewal(const ipm_memory_policy_t *memory) {
 	static ipm_service_renewal_t renewal;
 	const ipm_service_rule_t rule = renewal_rule(service.epoch);
 	if (ipm_service_bind_renewal(&renewal, &service, NULL, &rule)) finish(190);
 	ipm_service_rule_t other = rule;
 	other.epoch ^= 1;
-	if (ipm_service_bind_renewal(&renewal, &service, rules, &other)) finish(190);
+	if (ipm_service_bind_renewal(&renewal, &service, memory, &other)) finish(190);
 	other = rule;
 	other.scope = channel.receiver.scope;
-	if (ipm_service_bind_renewal(&renewal, &service, rules, &other)) finish(190);
+	if (ipm_service_bind_renewal(&renewal, &service, memory, &other)) finish(190);
 	other = rule;
 	other.authority = channel.receive_authority;
-	if (ipm_service_bind_renewal(&renewal, &service, rules, &other) ||
-	    !ipm_service_bind_renewal(&renewal, &service, rules, &rule)) finish(190);
+	if (ipm_service_bind_renewal(&renewal, &service, memory, &other) ||
+	    !ipm_service_bind_renewal(&renewal, &service, memory, &rule)) finish(190);
 
 	for (unsigned i = 0; i < 5; ++i) {
 		const size_t size = ipc_input(SystemPort);
@@ -269,7 +269,7 @@ static void request_renewal(const ipm_boot_rules_t *rules) {
 }
 
 /* 新しい世代の通信先には独立した受付を用意する。実機の端点は再割り当てしない。 */
-static void register_successor(uint64_t epoch, const ipm_boot_rules_t *rules) {
+static void register_successor(uint64_t epoch, const ipm_memory_policy_t *memory) {
 	static ipm_ipc_t next;
 	static struct ipc_side client, server;
 	static uint8_t storage[sizeof(buffer)];
@@ -287,7 +287,7 @@ static void register_successor(uint64_t epoch, const ipm_boot_rules_t *rules) {
 	    !ipm_service_unregister(&service, first_service) ||
 	    ipm_service_register(&service, epoch, first_service) ||
 	    ipm_service_register(&service, epoch, (ipm_ea01_ref_t){20, 3})) finish(160);
-	request_renewal(rules);
+	request_renewal(memory);
 
 	to.recipient.generation = 1;
 	if (ipm_service_bind(&service, next_service, &next, &policy, &from, &to, send, receive)) finish(161);

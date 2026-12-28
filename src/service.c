@@ -10,6 +10,7 @@
 #include "ea01_ref.h"
 #include "clock_page.h"
 #include "region.h"
+#include "memory.h"
 
 #include <string.h>
 
@@ -82,11 +83,26 @@ static bool requested_renewal(const ipm_service_renewal_t *renewal, const ipm_ea
 	       same_ref(previous, wire_ref(renewal->rule.previous, service->epoch));
 }
 
+/* サービス世代は受付側で確定し、主体と資源は現在の台帳で検査する。 */
+static ipm_ea01_reason_t check_renewal(const ipm_service_renewal_t *renewal, const ipm_ea01_submit_t *submit) {
+	const ipm_memory_policy_t *policy = renewal->policy;
+	if (!policy || policy->quarantined || !renewal->rules || policy->rules != renewal->rules)
+		return IpmEa01ReasonDenied;
+
+	const ipm_observation_t view = {.request = submit, .resources = policy};
+	const ipm_certificates_t *state = &policy->registry;
+	return ipm_policy_reason(ipm_boot_check_request(renewal->rules, state, state, &view));
+}
+
 static ipm_ea01_result_t issue_renewal(void *context, const ipm_ea01_submit_t *submit) {
 	ipm_service_renewal_t *renewal = context;
 	const ipm_ea01_result_t denied = {IpmEa01NotIssued, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
-	if (!ipm_ea01_pending(&renewal->scope, submit) || !requested_renewal(renewal, submit) ||
-	    !ipm_ea01_begin_handoff(&renewal->scope)) return denied;
+	if (!ipm_ea01_pending(&renewal->scope, submit) || !requested_renewal(renewal, submit)) return denied;
+
+	const ipm_ea01_reason_t reason = check_renewal(renewal, submit);
+	if (reason != IpmEa01ReasonNone)
+		return (ipm_ea01_result_t){IpmEa01NotIssued, IpmEa01OutcomeFailure, reason};
+	if (!ipm_ea01_begin_handoff(&renewal->scope)) return denied;
 
 	const ipm_ea01_ref_t next = {renewal->rule.previous.id, renewal->rule.previous.generation + 1};
 	if (!ipm_service_register(renewal->service, renewal->scope.config.reference_epoch, next)) return denied;
@@ -137,11 +153,11 @@ bool ipm_service_renewal_declared(const ipm_boot_rules_t *rules, const ipm_servi
 }
 
 bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *service,
-			      const struct ipm_boot_rules *rules,
+			      const struct ipm_memory_policy *policy,
 			      const ipm_service_rule_t *rule) {
 	if (!renewal || renewal->service || !service || service->active || service->channel ||
-	    !ipm_service_renewal_declared(rules, rule) || service->epoch != rule->epoch ||
-	    !same_ref(rule->previous, service->ref)) return false;
+	    !policy || policy->quarantined || !ipm_service_renewal_declared(policy->rules, rule) ||
+	    service->epoch != rule->epoch || !same_ref(rule->previous, service->ref)) return false;
 
 	for (const ipm_ipc_t *old = service->retired; old; old = old->previous) {
 		if (same_ref(rule->authority, old->send_authority) || same_ref(rule->authority, old->receive_authority) ||
@@ -159,6 +175,8 @@ bool ipm_service_bind_renewal(ipm_service_renewal_t *renewal, ipm_service_t *ser
 		.controls = {&renewal->control, 1, close_renewal, renewal_status, renewal}};
 	if (!ipm_ea01_bind(&renewal->scope, &config)) return false;
 	renewal->scope.ordered_stop = true;
+	renewal->policy = policy;
+	renewal->rules = policy->rules;
 	renewal->rule = *rule;
 	renewal->service = service;
 	return true;

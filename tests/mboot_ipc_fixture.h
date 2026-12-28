@@ -222,7 +222,7 @@ static void connect_again(uint64_t epoch) {
 
 #ifdef IPM_TEST_IPC_GENERATION
 #if IPM_MBOOT_DOMAIN == 1
-static void renew_service(uint8_t serial, uint8_t sequence, uint8_t authority, uint8_t previous) {
+static void renew_service(uint8_t serial, uint8_t sequence, uint8_t authority, uint8_t previous, uint8_t reason) {
 	static const char name[] = "::ipm::Service::renew";
 	uint8_t body[MailboxLimit] = {0x8a, 0x82, 21, 1, serial, 0, 0x60 + sizeof(name) - 1};
 	size_t pos = 7;
@@ -234,21 +234,28 @@ static void renew_service(uint8_t serial, uint8_t sequence, uint8_t authority, u
 	pos += ipc_generation(body + pos, 20, system_generation(previous));
 	const uint64_t received = ipc_exchange(client_frame(IpmEa01Submit, sequence, body, pos));
 
-	const bool ok = serial == 3;
+	const bool ok = reason == IpmEa01ReasonNone;
 	const uint8_t summary[] = {0x83, 0, 1, 0x86, 0x82, 21, 1, serial,
 		ok ? IpmEa01Completed : IpmEa01NotIssued, ok ? IpmEa01OutcomeSuccess : IpmEa01OutcomeFailure,
-		ok ? IpmEa01ReasonNone : IpmEa01ReasonDenied, 0xf6};
+		reason, 0xf6};
 	uint8_t expected[MailboxLimit];
 	const size_t length = system_body(IpmEa01Reply, summary, sizeof(summary), expected);
 	if (memcmp(checked_reply(received, sequence, length), expected, length)) finish(158);
 }
 
 static void test_renewal(void) {
-	renew_service(1, 4, IpcAuthority, 1);
-	renew_service(2, 5, 22, 2);
-	renew_service(3, 6, 22, 1);
-	renew_service(3, 7, 22, 1);
-	renew_service(4, 8, 22, 1);
+#ifdef IPM_TEST_IPC_STOP
+	renew_service(1, 4, IpcAuthority, 1, IpmEa01ReasonDenied);
+	renew_service(2, 5, 22, 2, IpmEa01ReasonDenied);
+#else
+	/* 正しい権限と旧世代でも、署名した受付条件を満たさない。 */
+	renew_service(1, 4, 22, 1, IpmEa01ReasonDenied);
+	renew_service(2, 5, 22, 1, IpmEa01ReasonEvaluationLimit);
+	report("EA IPC: signed constraint denied first renewal\n");
+#endif
+	renew_service(3, 6, 22, 1, IpmEa01ReasonNone);
+	renew_service(3, 7, 22, 1, IpmEa01ReasonNone);
+	renew_service(4, 8, 22, 1, IpmEa01ReasonDenied);
 	report("EA IPC: System renewed service once without borrowing receive authority\n");
 }
 #endif

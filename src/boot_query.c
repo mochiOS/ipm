@@ -189,13 +189,7 @@ static ipm_ea01_reason_t query_result(const ipm_boot_rules_t *rules, const ipm_c
 		out->size = 0;
 		out->budget = (ipm_query_budget_t){0};
 	}
-	switch (evaluate(rules, state, request, out, policy)) {
-	case IpmPolicyPass: return IpmEa01ReasonNone;
-	case IpmPolicyReject: return IpmEa01ReasonDenied;
-	case IpmPolicyLimit: return IpmEa01ReasonEvaluationLimit;
-	case IpmPolicyInvalid: return IpmEa01ReasonInvalid;
-	default: return IpmEa01ReasonEvaluationError;
-	}
+	return ipm_policy_reason(evaluate(rules, state, request, out, policy));
 }
 
 ipm_ea01_reason_t ipm_boot_query_read(const ipm_boot_rules_t *rules,

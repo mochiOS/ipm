@@ -20,6 +20,16 @@ typedef enum {
 	IpmPolicyInvalid,
 } ipm_policy_result_t;
 
+static inline ipm_ea01_reason_t ipm_policy_reason(ipm_policy_result_t result) {
+	switch (result) {
+	case IpmPolicyPass: return IpmEa01ReasonNone;
+	case IpmPolicyReject: return IpmEa01ReasonDenied;
+	case IpmPolicyLimit: return IpmEa01ReasonEvaluationLimit;
+	case IpmPolicyInvalid: return IpmEa01ReasonInvalid;
+	default: return IpmEa01ReasonEvaluationError;
+	}
+}
+
 enum { MaxBootCode = 16384, MaxBootFunctions = 4096, MaxBootDepth = 32 };
 
 enum { CoreTypes = 15, MaxModuleTypes = 40, MaxBootFields = 64 };
