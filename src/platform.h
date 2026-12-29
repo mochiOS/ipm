@@ -28,6 +28,7 @@ enum {
 	CodeFetch = 0x45410114,
 	CodeDecide = 0x45410115,
 	ReadCodeImage = 0x45410110,
+	BootCodeDecide = 0x4541011c,
 	VerifyCodeRule = 0x4541010f,
 	Control = 0x45410102,
 	Measure = 0x45410108,

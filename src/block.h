@@ -451,6 +451,7 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	if (!bind_devices(boot_epoch)) return false;
 	if (display_lease && !approve_display(info, frames, &desktop_memory->display, &review.display)) return false;
 	if (input_lease && !approve_input(info, frames, &desktop_memory->input, &review.input)) return false;
+	if (!ipm_boot_code_pages(boot_epoch)) return false;
 
 	/* 起動コードの申請、初期実行ページの照合、機器の隔離通知を順に扱う。 */
 	uint64_t result = call(Ready, 0, 0);
