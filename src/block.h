@@ -183,23 +183,34 @@ static bool code_owner(uint32_t domain) {
 	return false;
 }
 
-static bool check_code_member(uint64_t epoch, uint32_t index, uint32_t count, uint64_t *previous,
+/* 同じ申請の間だけ、停止中の一つの VM のイメージと CPU 情報を保持する。 */
+typedef struct code_review {
+	ipm_code_page_t target;
+	uint8_t original[4096];
+} code_review_t;
+
+static bool check_code_member(uint64_t epoch, uint32_t index, uint32_t count, code_review_t *review,
 			      const uint8_t *rule, size_t size) {
-	uint8_t original[4096], candidate[4096];
 	if (call3(CodeFetch, 0, index, epoch) != 16 || ipm_read_le32(page + 12) != count)
 		return false;
 
-	ipm_code_page_t target = {
-		.domain = ipm_read_le32(page), .guest_page = ipm_read_le64(page + 4),
-		.candidate = candidate};
-	if (target.guest_page <= *previous || !code_owner(target.domain) ||
-	    !ipm_code_source(&target, original))
-		return false;
+	ipm_code_page_t *target = &review->target;
+	uint32_t domain = ipm_read_le32(page);
+	uint64_t address = ipm_read_le64(page + 4);
+	if (address <= target->guest_page || !code_owner(domain)) return false;
 
-	if (call3(CodeFetch, 1, index, epoch) != sizeof(candidate)) return false;
-	memcpy(candidate, page, sizeof(candidate));
-	*previous = target.guest_page;
-	return ipm_code_matches(&target, rule, size);
+	target->guest_page = address;
+	if (!index) {
+		target->domain = domain;
+		if (!ipm_code_source(target, review->original)) return false;
+	} else if (domain != target->domain || !ipm_code_original(target, review->original)) {
+		return false;
+	}
+
+	/* 候補を取得してから照合が終わるまで、制御ページを再利用しない。 */
+	if (call3(CodeFetch, 1, index, epoch) != sizeof(page)) return false;
+	target->candidate = page;
+	return ipm_code_matches(target, rule, size);
 }
 
 /* 第2版の署名は mBoot に固定された一覧全体を対象とする。
@@ -211,7 +222,8 @@ static bool check_extended_code(uint64_t epoch, uint8_t rule[4096]) {
 	uint32_t count = ipm_read_le32(page + 16);
 	if (count < 2 || count >= 448) return false;
 
-	uint64_t previous = 0;
+	code_review_t review;
+	review.target = (ipm_code_page_t){0};
 	size_t bytes = 8 + 20;
 	for (uint32_t i = 0; i < count; i++) {
 		uint64_t length = call3(CodeFetch, 3, i, epoch);
@@ -220,7 +232,7 @@ static bool check_extended_code(uint64_t epoch, uint8_t rule[4096]) {
 		bytes += 4 + length;
 		if (bytes > (448 - count) * 4096) return false;
 		memcpy(rule, page, length);
-		if (!check_code_member(epoch, i, count, &previous, rule, length)) return false;
+		if (!check_code_member(epoch, i, count, &review, rule, length)) return false;
 	}
 	return true;
 }
@@ -235,9 +247,10 @@ static bool check_boot_code(uint64_t epoch) {
 	/* 署名された全体を制御ページから退避し、順序と件数も照合する。 */
 	size -= 64;
 	memcpy(rules, page, size);
-	uint64_t previous = 0;
+	code_review_t review;
+	review.target = (ipm_code_page_t){0};
 	if (!memcmp(rules, "mBoot-CodeRule-1", 16))
-		return check_code_member(epoch, 0, 1, &previous, rules, size);
+		return check_code_member(epoch, 0, 1, &review, rules, size);
 	if (memcmp(rules, "mBoot-CodeList-1", 16)) return false;
 
 	uint32_t count = ipm_read_le32(rules + 16);
@@ -248,7 +261,7 @@ static bool check_boot_code(uint64_t epoch) {
 		size_t length = ipm_read_le32(rules + cursor);
 		cursor += 4;
 		if (length > size - cursor ||
-		    !check_code_member(epoch, i, count, &previous, rules + cursor, length))
+		    !check_code_member(epoch, i, count, &review, rules + cursor, length))
 			return false;
 		cursor += length;
 	}
