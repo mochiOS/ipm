@@ -134,7 +134,7 @@ mBoot の make protected-device-io-test で IPM と mDriver の起動、読み�
 | T28 | 観測と世代の照合 | 部分（mBoot）。別の操作・世代の解除証拠を拒否。共有解除前に全ページのアドレス、権限と書き込み履歴の不一致を検査。復元先は発行時の実アドレスで確認し、AMD-V では変換無効化後にも再照合する。data_volume_test で機器の組み替え後の失効と遅れた成功報告の拒否を確認。AMD-Vi の異常記録と監視停止を模擬レジスタで検査。system-data-slot-test と system-window-event-test で異常検出から隔離確認までを検査。実機での範囲逸脱は未確認 |
 | T29–T30 | EAM、署名と信頼 | 部分（modules、modules-import、modules-reject、modules-replaced、modules-invalid-signature）。VM で別の鍵による一式の差し替えを拒否。複数モジュールの改変・欠落・余剰をホストと KVM で確認。固定メモリと別名について、正しく署名された外部の型定義を拒否。その他の提供元と権限は未確認 |
 | T31 | CBOR | 部分。非最短表現・長さ過大・末尾余剰・型違いを EA01 の6種で拒否し、受付・停止・委任の状態を維持。IPM の EAP1 応答処理は8種の要求で不正な応答を拒否し、通番と出力を維持。mBoot の8種の要求で正しい同番号の再送だけを1回受理。任意値9か所で深さ32と33の境界を確認。全応答経路の組合せは未確認 |
-| T32 | 命令と制御フロー | 部分（boot_policy_test）。未知命令、分岐先、型の不一致、未初期化の読み取りを拒否 |
+| T32 | 命令と制御フロー | boot_registry_test で4条件を拒否。VM は型不一致と未初期化の読み取り、署名前は未知命令と範囲外の分岐を確認 |
 | T33 | 実行上限 | boot_policy_test で無限ループの燃料切れ、相互再帰・未使用関数の循環の拒否、深さ32と33の境界を確認。boot_registry_test で初期規則の燃料切れと集合走査中の停止・隔離、modules-initial-limit で起動停止、modules-budget-limit で上限到達後の停止、modules-budget-stop で評価中に待機していた停止要求の処理を確認 |
 | T34–T35 | 参照、権限、HOST の失敗 | 部分（boot_policy_test、modules-state、modules-state-range、modules-budget-fault）。異なる型の参照、整数からの参照偽造、未登録型、変更命令、範囲外取得を拒否 |
 | T36–T37 | 要求形式、順序、再送と確認応答 | 部分（ea01-submit、eap1-status、reply-loss、latency）。停止・停止状態照会でも返信先の世代を照合。回収した使用済み・未使用の通番を拒否し、古い ACK の再送後も停止記録を保持（ea01-submit）。照会の回収時に台帳の要求バイトを消去（modules-query-busy）。開示中の ACK、未完了を含む一括回収、旧端点による照会の取消、停止記録の更新、予約表の差替え後の古い応答の再利用を拒否（ea01_dispatch_test、query_test、stream_test） |
@@ -386,6 +386,23 @@ IPM 側の内容維持を検査する。対象は固定の CPU 共有領域で�
 `boot_policy_test` の `test_reference_conversion` は変更後に位置が変わった対象を照合し、
 世代違い、型違い、対象の消失、燃料切れを検査する。`modules-effect` の署名済み
 `::ipm::Ops::get` は型消去と再照合を経た参照から値を読み、System が応答を検査する。
+
+## 命令と制御フロー（第27.4節、EA-T32）
+
+`boot_registry_test` の `rejects_invalid_function_body` は認証後に IPM が受け取る
+形式で、実際の照会モジュールの末尾の関数だけを変更する。未知命令、関数末尾の次への分岐、
+合流時のスタック型の相違、一方の経路だけで代入したローカルの読み取りをそれぞれ
+`IpmBootBytecode` で拒否した。正しい命令でも RETURN 後の未到達部分は拒否した。
+各拒否後に登録表と命令数を確認し、同じ領域に元のモジュールを再登録した。
+
+mBoot で `scripts/test-ea-status.sh` に次の引数を渡して KVM、AMD SVM で各1回試験した。
+
+- `modules-bytecode-valid` で未知命令と範囲外分岐を eac が署名前に拒否し、署名済みの
+  正常な分岐では IPM が起動した。この2つの不正入力は VM には渡していない。
+- `modules-bytecode-stack` と `modules-bytecode-local` では開発鍵で署名した
+  モジュール1件を mBoot が検証した。IPM は登録時に理由47で停止し、
+  準備完了、System とアプリの実行、マッピング発行がなかった。
+  理由47は登録失敗の共通値であり、個別のエラー分類はホスト試験で確認した。
 
 ## 関数内の参照（第27.1、27.2、27.4節）
 

@@ -77,24 +77,34 @@ static uint8_t *before_operand(ipm_cbor_reader_t reader) {
 	return NULL;
 }
 
-static uint8_t *candidate_operand(const char *name) {
+static bool function_body(const char *name, ipm_cbor_reader_t *body) {
 	ipm_boot_set_t set;
-	if (ipm_link_boot_modules(image, size, &set) != IpmBootOk || set.count != 1) return NULL;
+	if (ipm_link_boot_modules(image, size, &set) != IpmBootOk || set.count != 1) return false;
 	ipm_cbor_reader_t reader = set.modules[0].definitions;
 	uint64_t count;
 	if (ipm_cbor_skip_value(&reader) != IpmCborOk ||
-	    ipm_cbor_read_array(&reader, &count) != IpmCborOk) return NULL;
+	    ipm_cbor_read_array(&reader, &count) != IpmCborOk) return false;
 	for (size_t i = 0; i < count; i++) {
 		ipm_cbor_span_t label;
 		uint64_t fields;
 		if (ipm_cbor_read_array(&reader, &fields) != IpmCborOk || fields != 5 ||
-		    ipm_cbor_read_text(&reader, &label) != IpmCborOk) return NULL;
+		    ipm_cbor_read_text(&reader, &label) != IpmCborOk) return false;
+		if (ipm_cbor_skip_value(&reader) != IpmCborOk) return false;
+		if (label.len == strlen(name) && !memcmp(label.data, name, label.len)) {
+			*body = reader;
+			return true;
+		}
 		for (size_t field = 0; field < 3; field++)
-			if (ipm_cbor_skip_value(&reader) != IpmCborOk) return NULL;
-		if (label.len == strlen(name) && !memcmp(label.data, name, label.len)) return before_operand(reader);
-		if (ipm_cbor_skip_value(&reader) != IpmCborOk) return NULL;
+			if (ipm_cbor_skip_value(&reader) != IpmCborOk) return false;
 	}
-	return NULL;
+	return false;
+}
+
+static uint8_t *candidate_operand(const char *name) {
+	ipm_cbor_reader_t body;
+	if (!function_body(name, &body) || ipm_cbor_skip_value(&body) != IpmCborOk ||
+	    ipm_cbor_skip_value(&body) != IpmCborOk) return NULL;
+	return before_operand(body);
 }
 
 static void check_premature_candidate(const char *name) {
@@ -164,7 +174,7 @@ static void registration(void) {
 	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
 }
 
-static void check_constraint_table(uint8_t *copy, size_t length, ipm_boot_result_t expected) {
+static void check_module_copy(uint8_t *copy, size_t length, ipm_boot_result_t expected) {
 	const size_t header = sizeof(catalog) + 32 + 34;
 	const uint64_t payload = length - header - 128 - 64;
 	for (unsigned i = 0; i < 8; i++)
@@ -181,7 +191,7 @@ static void check_unbound_constraint(size_t table, size_t second) {
 	memcpy(copy, image, table);
 	copy[table] = 0x83;
 	memcpy(copy + table + 1, image + second, size - second);
-	check_constraint_table(copy, table + 1 + (size - second), IpmBootAccess);
+	check_module_copy(copy, table + 1 + (size - second), IpmBootAccess);
 }
 
 /* within::capacity と within_capacity は同じ C 関数名に変換される。 */
@@ -201,12 +211,12 @@ static void check_constraint_collision(size_t table, size_t second, size_t third
 	copy[second + 2] = sizeof(alternate) - 1;
 	memcpy(copy + second + 3, alternate, sizeof(alternate) - 1);
 	memcpy(copy + fields + 1, image + fields, size - fields);
-	check_constraint_table(copy, size + 1, IpmBootOk);
+	check_module_copy(copy, size + 1, IpmBootOk);
 
 	/* どちらも単独では有効。同じ関数を再度指定したときだけ拒否する。 */
 	copy[table] = 0x85;
 	memcpy(copy + second + extra, image + second, size - second);
-	check_constraint_table(copy, size + extra, IpmBootRole);
+	check_module_copy(copy, size + extra, IpmBootRole);
 }
 
 static void check_constraint_entries(size_t table) {
@@ -358,6 +368,68 @@ static void check_empty_registration(void) {
 	Assert(!rules.initial.rule && !rules.initial.count);
 	Assert(!rules.rules[0] && !rules.queries[0].name.data);
 	Assert(!rules.repair_targets && !rules.repair_index);
+}
+
+/* EA-T32。認証後のモジュールで引数宣言を残し、末尾の関数だけを入れ替える。 */
+static void check_function_body(const uint8_t *replacement, size_t length, ipm_boot_result_t expected) {
+	ipm_cbor_reader_t body;
+	if (!function_body("ea_ipm_Queries_zone_constraint", &body)) {
+		Assert(false);
+		return;
+	}
+	const size_t start = (size_t)(body.buf - image) + body.offset;
+	for (size_t field = 0; field < 3; field++) {
+		if (ipm_cbor_skip_value(&body) != IpmCborOk) {
+			Assert(false);
+			return;
+		}
+	}
+	const size_t end = (size_t)(body.buf - image) + body.offset;
+	uint8_t copy[sizeof(image)];
+	if (end > size || length > sizeof(copy) - (size - (end - start))) {
+		Assert(false);
+		return;
+	}
+
+	memcpy(copy, image, start);
+	memcpy(copy + start, replacement, length);
+	memcpy(copy + start + length, image + end, size - end);
+	check_module_copy(copy, start + length + size - end, expected);
+	if (expected != IpmBootOk) check_empty_registration();
+	Assert(ipm_check_boot_modules(image, size, &initial, &rules) == IpmBootOk);
+}
+
+static void rejects_invalid_function_body(void) {
+	/* 同じ入口で正しい命令を受理できることを先に確認する。 */
+	uint8_t jump[] = {0x80, PolicyResult, 0x83, 0x82, 0x18, 0x30, 1,
+			  0x83, 1, PolicyResult, 0, 0x81, 0x18, 0x33};
+	check_function_body(jump, sizeof(jump), IpmBootOk);
+	jump[5] = 0x2f; /* 未定義の命令 */
+	check_function_body(jump, sizeof(jump), IpmBootBytecode);
+	jump[5] = 0x30;
+	jump[6] = 3; /* 関数末尾の次 */
+	check_function_body(jump, sizeof(jump), IpmBootBytecode);
+
+	/* RETURN の後ろにある正しい NOP も未到達として拒否する。 */
+	const uint8_t hidden[] = {0x80, PolicyResult, 0x83, 0x83, 1, PolicyResult, 0,
+				  0x81, 0x18, 0x33, 0x81, 0};
+	check_function_body(hidden, sizeof(hidden), IpmBootBytecode);
+
+	/* 合流後に値を捨てても、両経路のスタック型は一致する必要がある。 */
+	uint8_t merge[] = {0x80, PolicyResult, 0x88, 0x83, 1, Bool, 0xf5, 0x82, 0x18, 0x31, 4,
+			   0x83, 1, PolicyResult, 0, 0x82, 0x18, 0x30, 5, 0x83, 1, PolicyResult, 0,
+			   0x81, 7, 0x83, 1, PolicyResult, 0, 0x81, 0x18, 0x33};
+	check_function_body(merge, sizeof(merge), IpmBootOk);
+	merge[21] = ApiStatus;
+	check_function_body(merge, sizeof(merge), IpmBootBytecode);
+
+	/* 引数は2つ。片方の経路だけでローカル2に代入しても GET は許可しない。 */
+	uint8_t local[] = {0x81, PolicyResult, PolicyResult, 0x86, 0x83, 1, Bool, 0xf5,
+			   0x82, 0x18, 0x31, 2, 0x83, 1, PolicyResult, 0, 0x82, 3, 2,
+			   0x82, 2, 2, 0x81, 0x18, 0x33};
+	check_function_body(local, sizeof(local), IpmBootOk);
+	local[11] = 4;
+	check_function_body(local, sizeof(local), IpmBootBytecode);
 }
 
 static void rejects_partial_registration(void) {
@@ -3326,6 +3398,7 @@ int main(int argc, char **argv) {
 	RunTest(nested_report);
 	RunTest(rejects_initial_state);
 	RunTest(rejects_partial_registration);
+	RunTest(rejects_invalid_function_body);
 	if (!load(argv[2])) return 1;
 	RunTest(resource_constraints);
 	RunTest(relation_free_state);
