@@ -66,7 +66,62 @@ static void checks_last_byte_and_overlap(void) {
 	Assert(!ipm_code_matches(&page, rule, 108));
 }
 
+static uint8_t control[4096], fetched[4096];
+static uint64_t replies[5], selectors[5];
+static size_t calls;
+
+static uint64_t fetch(uint64_t selector, uint32_t index, uint64_t epoch) {
+	if (index != 404 || epoch != 23 || calls >= 5) return 0;
+	selectors[calls] = selector;
+	memset(control, 0x55, sizeof(control));
+	if (selector != 3) memset(control, 0xaa, 16);
+	return replies[calls++];
+}
+
+static void checks_code_fetch_sizes(void) {
+	ipm_code_reader_t reader = {control, fetch, 23, false};
+	for (size_t length = 0; length <= 4097; length++) {
+		calls = 0;
+		replies[0] = length;
+		replies[1] = 0;
+		size_t size = ipm_fetch_code_member(&reader, 404, fetched);
+		Assert(size == (length >= 118 && length <= 4096 ? length - 16 : 0));
+		Assert(selectors[0] == 4 && calls == (length == 16 ? 2 : 1));
+		if (size) Assert(fetched[0] == 0x55 && fetched[size - 1] == 0x55);
+	}
+
+	calls = 0;
+	replies[0] = 16;
+	replies[1] = 4096;
+	Assert(ipm_fetch_code_member(&reader, 404, fetched) == 4096);
+	Assert(calls == 2 && selectors[1] == 3 && !reader.separate);
+	Assert(control[15] == 0xaa && fetched[0] == 0x55 && fetched[4095] == 0x55);
+}
+
+static void remembers_legacy_reader_for_one_review(void) {
+	ipm_code_reader_t reader = {control, fetch, 23, false};
+	calls = 0;
+	replies[0] = UINT64_MAX - 1;
+	replies[1] = replies[3] = 16;
+	replies[2] = replies[4] = 102;
+	for (size_t i = 0; i < 2; i++) {
+		Assert(ipm_fetch_code_member(&reader, 404, fetched) == 102);
+		Assert(control[15] == 0xaa && fetched[0] == 0x55);
+	}
+	Assert(reader.separate && calls == 5 && selectors[0] == 4);
+	Assert(selectors[1] == 0 && selectors[2] == 3 && selectors[3] == 0 && selectors[4] == 3);
+
+	calls = 0;
+	replies[0] = 15;
+	Assert(!ipm_fetch_code_member(&reader, 404, fetched) && calls == 1);
+	replies[1] = 16;
+	replies[2] = 4097;
+	Assert(!ipm_fetch_code_member(&reader, 404, fetched) && calls == 3);
+}
+
 int main(void) {
+	RunTest(checks_code_fetch_sizes);
+	RunTest(remembers_legacy_reader_for_one_review);
 	RunTest(binds_target_and_entire_page);
 	RunTest(checks_last_byte_and_overlap);
 	return ipm_test_end();

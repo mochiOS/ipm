@@ -19,6 +19,15 @@ typedef struct ipm_code_page {
 	const uint8_t *candidate;
 } ipm_code_page_t;
 
+typedef struct ipm_code_reader {
+	uint8_t *control;
+	uint64_t (*fetch)(uint64_t selector, uint32_t index, uint64_t epoch);
+	uint64_t epoch;
+	bool separate;
+} ipm_code_reader_t;
+
+size_t ipm_fetch_code_member(ipm_code_reader_t *reader, uint32_t index, uint8_t rule[4096]);
+
 /* mBoot が署名を確認した規則と、書込み停止済みの各 4 KiB を照合する。 */
 bool ipm_code_matches(const ipm_code_page_t *page, const uint8_t *rule, size_t size);
 

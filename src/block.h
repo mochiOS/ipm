@@ -189,10 +189,9 @@ typedef struct code_review {
 	uint8_t original[4096];
 } code_review_t;
 
-static bool check_code_member(uint64_t epoch, uint32_t index, uint32_t count, code_review_t *review,
+static bool check_code_target(uint64_t epoch, uint32_t index, uint32_t count, code_review_t *review,
 			      const uint8_t *rule, size_t size) {
-	if (call3(CodeFetch, 0, index, epoch) != 16 || ipm_read_le32(page + 12) != count)
-		return false;
+	if (ipm_read_le32(page + 12) != count) return false;
 
 	ipm_code_page_t *target = &review->target;
 	uint32_t domain = ipm_read_le32(page);
@@ -213,6 +212,16 @@ static bool check_code_member(uint64_t epoch, uint32_t index, uint32_t count, co
 	return ipm_code_matches(target, rule, size);
 }
 
+static bool check_code_member(uint64_t epoch, uint32_t index, uint32_t count, code_review_t *review,
+			      const uint8_t *rule, size_t size) {
+	return call3(CodeFetch, 0, index, epoch) == 16 &&
+	       check_code_target(epoch, index, count, review, rule, size);
+}
+
+static uint64_t fetch_code_part(uint64_t selector, uint32_t index, uint64_t epoch) {
+	return call3(CodeFetch, selector, index, epoch);
+}
+
 /* 第2版の署名は mBoot に固定された一覧全体を対象とする。
  * 制御ページは一件ずつ再利用し、最後の検査が終わるまで許可を返さない。 */
 static bool check_extended_code(uint64_t epoch, uint8_t rule[4096]) {
@@ -224,15 +233,15 @@ static bool check_extended_code(uint64_t epoch, uint8_t rule[4096]) {
 
 	code_review_t review;
 	review.target = (ipm_code_page_t){0};
+	ipm_code_reader_t reader = {page, fetch_code_part, epoch, false};
 	size_t bytes = 8 + 20;
 	for (uint32_t i = 0; i < count; i++) {
-		uint64_t length = call3(CodeFetch, 3, i, epoch);
-		if (length < 102 || length > 4096) return false;
+		size_t length = ipm_fetch_code_member(&reader, i, rule);
+		if (!length) return false;
 
 		bytes += 4 + length;
 		if (bytes > (448 - count) * 4096) return false;
-		memcpy(rule, page, length);
-		if (!check_code_member(epoch, i, count, &review, rule, length)) return false;
+		if (!check_code_target(epoch, i, count, &review, rule, length)) return false;
 	}
 	return true;
 }
@@ -272,7 +281,8 @@ static uint64_t decide_code(uint64_t epoch) {
 #ifdef IPM_TEST_CODE_EPOCH
 	/* 別の起動番号で規則を取得できず、判定も消費されないことを確認する。 */
 	const uint64_t other = epoch == 1 ? 2 : 1;
-	if (call3(CodeFetch, 2, 0, other) != InvalidArgument) finish(101);
+	if (call3(CodeFetch, 2, 0, other) != InvalidArgument ||
+	    call3(CodeFetch, 4, 0, other) != InvalidArgument) finish(101);
 #endif
 	const bool valid = check_boot_code(epoch);
 #ifdef IPM_TEST_CODE_EPOCH

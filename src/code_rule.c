@@ -10,6 +10,34 @@
 
 enum { PageBytes = 4096, HeaderBytes = 96, MaxEdits = 256 };
 
+/* 対象情報の16バイトは署名規則と独立に照合するため、制御ページの先頭に残す。
+ * 旧版への切り替えは同じ申請の間だけ記憶する。 */
+size_t ipm_fetch_code_member(ipm_code_reader_t *reader, uint32_t index, uint8_t rule[4096]) {
+	if (!reader || !reader->control || !reader->fetch || !rule || !reader->epoch) return 0;
+
+	uint8_t *control = reader->control;
+	uint8_t target[16];
+	if (!reader->separate) {
+		uint64_t size = reader->fetch(4, index, reader->epoch);
+		if (size == UINT64_MAX - 1) {
+			reader->separate = true;
+		} else if (size != sizeof(target)) {
+			if (size < sizeof(target) + 102 || size > PageBytes) return 0;
+			memcpy(rule, control + sizeof(target), size - sizeof(target));
+			return size - sizeof(target);
+		}
+	}
+
+	/* 大きい規則では対象だけが既に届いている。再取得は不要。 */
+	if (reader->separate && reader->fetch(0, index, reader->epoch) != sizeof(target)) return 0;
+	memcpy(target, control, sizeof(target));
+	uint64_t size = reader->fetch(3, index, reader->epoch);
+	if (size < 102 || size > PageBytes) return 0;
+	memcpy(rule, control, size);
+	memcpy(control, target, sizeof(target));
+	return size;
+}
+
 static bool matches_target(const ipm_code_page_t *page, const uint8_t *rule) {
 	static const uint8_t empty[32] = {0};
 	return page->domain && !(page->guest_page & (PageBytes - 1)) &&
