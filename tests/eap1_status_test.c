@@ -163,6 +163,43 @@ static void test_reply_envelope(void) {
 	Assert(ipm_eap1_status_accept(&session, server, frame, size, &reply) == IpmEap1StatusOk);
 }
 
+/* 別通番の値も深さを検査し、拒否後に元の要求を受理できる。 */
+static void test_wrong_sequence_nested_value(void) {
+	ipm_eap1_status_session_t session;
+	uint8_t request[IpmEap1StatusFrameCapacity];
+	size_t request_size = 0;
+	Assert(ipm_eap1_status_bind(&session, server) == IpmEap1StatusOk);
+	Assert(ipm_eap1_status_begin(&session, &control, request, sizeof(request),
+				    &request_size) == IpmEap1StatusOk);
+
+	ipm_eap1_status_session_t before;
+	memcpy(&before, &session, sizeof(before));
+	ipm_eap1_status_reply_t reply = {.status = IpmEap1Unknown};
+	uint8_t original[sizeof(reply)];
+	memcpy(original, &reply, sizeof(original));
+	uint8_t frame[IpmFrameHeaderSize + 2 + 32 + 1];
+	uint8_t *payload = frame + IpmFrameHeaderSize;
+	payload[0] = 0x82;
+	payload[1] = IpmEap1Ok;
+	memset(payload + 2, 0x81, 32);
+	payload[34] = 0xf6;
+
+	for (size_t depth = 31; depth <= 32; depth++) {
+		payload[2 + depth] = 0xf6;
+		ipm_write_frame_header(frame, 'P', IpmEap1Reply, (uint32_t)(3 + depth),
+				       session.pending_sequence + 1);
+		Assert(ipm_eap1_status_accept(&session, server, frame,
+				     IpmFrameHeaderSize + 3 + depth, &reply) ==
+		       (depth == 31 ? IpmEap1StatusWrongSequence : IpmEap1StatusInvalidReply));
+		Assert(!memcmp(&before, &session, sizeof(session)));
+		Assert(!memcmp(original, &reply, sizeof(original)));
+	}
+
+	const uint8_t denied[] = {0x82, IpmEap1Denied, 0xf6};
+	Assert(accept(&session, denied, sizeof(denied), &reply) == IpmEap1StatusOk);
+	Assert(reply.status == IpmEap1Denied && !session.pending_sequence);
+}
+
 static void test_command_and_view_replies(void) {
 	const uint8_t plan[] = {0x88, 0x82, 1, 1, 1, 1, 0x61, 'c', 0x82, 2, 1, 0x80, 0xf6, 0x82, 3, 1};
 	const uint8_t execute[] = {0x86, 0x82, 1, 1, 1, 1, 0, 1, 1};
@@ -665,6 +702,7 @@ int main(void) {
 	RunTest(test_mapping_view);
 	RunTest(test_status_round_trip);
 	RunTest(test_reply_envelope);
+	RunTest(test_wrong_sequence_nested_value);
 	RunTest(test_command_and_view_replies);
 	RunTest(test_cancel_and_sequence_exhaustion);
 	RunTest(test_operation_status_matches_query);
