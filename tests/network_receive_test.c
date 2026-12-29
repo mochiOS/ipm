@@ -166,9 +166,8 @@ static void close_with_receipt(ipm_receive_receipt_t receipt, ipm_ea01_outcome_t
 	Assert(!ipm_ea01_disconnect(&receiver->scope));
 
 	test.queued.recipient.generation--;
-	Assert(ipm_network_poll_receive(receiver));
-	Assert(!ipm_network_poll_receive(receiver));
 	Assert(ipm_ea01_disconnect(&receiver->scope));
+	Assert(!ipm_network_poll_receive(receiver));
 	Assert(test.control.phase == IpmEa01ControlStopped);
 	Assert(test.records[0].result.phase == IpmEa01Completed && test.records[0].result.outcome == outcome);
 	Assert(receiver->policy.packets == 1 && receiver->policy.bytes == 3);

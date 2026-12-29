@@ -43,7 +43,7 @@ static bool allow_receive(void *context, ipm_receive_boundary_t boundary, const 
 
 	/* 最初の版は受付後、再起動試験の第3版は未読の送出後に失効する。 */
 	inbound.disclosures++;
-#ifdef IPM_TEST_NETWORK_REPLAY
+#if defined(IPM_TEST_NETWORK_REPLAY) || defined(IPM_TEST_NETWORK_STOP)
 	if (grant->version == 3 && grant->serial == 12)
 		return boundary == IpmReceiveDisclosure && !inbound.revoked;
 #endif
@@ -187,7 +187,24 @@ static void exercise_network_receive(uint64_t epoch) {
 	if (receiver->scope.config.recipient.generation != 2 || inbound.control.closed ||
 	    receiver->closed || receiver->length != 3 || memcmp(receiver->snapshot, "end", 3)) finish(214);
 	receiver->scope.config.recipient.generation = 1;
-#ifdef IPM_TEST_NETWORK_REPLAY
+#ifdef IPM_TEST_NETWORK_STOP
+	/* 第3版は受信済み。停止時の古い受領票では、成功も撤回も確定できない。 */
+	dispatch_network(&receiver->scope, reply, sizeof(reply));
+	if (!receiver->record || receiver->record->serial != 12 || !inbound_empty()) finish(215);
+	inbound.stale = true;
+	network_request(&receiver->scope);
+	if (!receiver->closed || !receiver->cancelling || !inbound.ticket ||
+	    inbound.control.phase != IpmEa01ControlDraining) finish(216);
+	network_request(&receiver->scope);
+	if (receiver->scope.retired_through || !receiver->record ||
+	    receiver->record->result.phase != IpmEa01IssuedUnknown) finish(217);
+	inbound.stale = false;
+	network_request(&receiver->scope);
+	if (receiver->record || inbound.ticket || inbound.control.phase != IpmEa01ControlStopped ||
+	    receiver->registration.charged_packets != 2 || receiver->registration.charged_bytes != 6)
+		finish(218);
+	network_request(&receiver->scope);
+#elif defined(IPM_TEST_NETWORK_REPLAY)
 	dispatch_network(&receiver->scope, reply, sizeof(reply));
 	if (!receiver->record || receiver->record->serial != 12 || !inbound_empty()) finish(215);
 	inbound.revoked = true;
@@ -207,7 +224,10 @@ static void exercise_network_receive(uint64_t epoch) {
 	network_request(&receiver->scope);
 	network_request(&receiver->scope);
 	if (!receiver->closed || !inbound_empty() || inbound_packet(receiver)) finish(198);
-#ifdef IPM_TEST_NETWORK_REPLAY
+#ifdef IPM_TEST_NETWORK_STOP
+	if (inbound.requests != 3 || inbound.disclosures != 5 || inbound.receipts != 2 ||
+	    receiver->policy.packets || receiver->policy.bytes) finish(198);
+#elif defined(IPM_TEST_NETWORK_REPLAY)
 	if (inbound.requests != 3 || inbound.disclosures != 6 || inbound.receipts != 2 ||
 	    receiver->policy.packets || receiver->policy.bytes) finish(198);
 #else
@@ -215,6 +235,10 @@ static void exercise_network_receive(uint64_t epoch) {
 	    !one_datagram_charged(&receiver->registration) ||
 	    receiver->policy.packets != 1 || receiver->policy.bytes != 3) finish(198);
 #endif
+#ifdef IPM_TEST_NETWORK_STOP
+	static const char message[] = "IPM: UDP stop settled by late receipt without refund\n";
+#else
 	static const char message[] = "IPM: revoked and unread datagrams discarded\n";
+#endif
 	call(Console, (uintptr_t)message, sizeof(message) - 1);
 }

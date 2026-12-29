@@ -108,10 +108,13 @@ static bool close_receiver(void *context, ipm_ea01_ref_t endpoint) {
 }
 
 static ipm_ea01_control_phase_t stopped(void *context, ipm_ea01_ref_t endpoint) {
-	const ipm_network_receiver_t *receiver = context;
+	ipm_network_receiver_t *receiver = context;
 	if (!same_ref(endpoint, receiver->policy.endpoint) || !receiver->closed || receiver->length)
 		return IpmEa01ControlBlocked;
-	return receiver->record ? IpmEa01ControlDraining : IpmEa01ControlStopped;
+
+	/* 受付を閉じた後でも、停止照会で遅れて届いた受領票を回収する。 */
+	if (receiver->record && !settle_receive(receiver)) return IpmEa01ControlDraining;
+	return IpmEa01ControlStopped;
 }
 
 static ipm_ea01_ref_t created(void *context, const ipm_ea01_submit_t *request, ipm_ea01_source_t source) {
