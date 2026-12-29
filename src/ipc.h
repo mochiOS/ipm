@@ -117,6 +117,7 @@ const ipm_ipc_endpoint_t *ipm_ipc_resolve(const ipm_ipc_t *ipc, uint64_t epoch, 
 /* source は保護された受信経路から取得する。更新対象は登録済みの一領域に限る。 */
 bool ipm_ipc_replace(ipm_ipc_t *ipc, ipm_ea01_source_t source, ipm_ipc_update_t update);
 bool ipm_ipc_stop(ipm_ipc_t *ipc);
+bool ipm_ipc_draining(const ipm_ipc_t *ipc, const ipm_ipc_transfer_t *queued);
 bool ipm_ipc_retire(ipm_ipc_t *ipc);
 /* 送信主体の停止を確認した後に限る。受信側の照会と ACK は継続する。 */
 bool ipm_ipc_release_sender(ipm_ipc_t *ipc, uint64_t epoch, ipm_ipc_peer_t sender);

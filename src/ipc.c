@@ -352,6 +352,14 @@ static bool pending_delivery(const ipm_ipc_t *ipc, const ipm_ea01_record_t *reco
 	       record->size == ipc->delivery_size && record->result.phase == IpmEa01IssuedUnknown;
 }
 
+/* 停止失敗と区別するため、同じ受信要求と送出記録が残っていることを確認する。 */
+bool ipm_ipc_draining(const ipm_ipc_t *ipc, const ipm_ipc_transfer_t *queued) {
+	return ipc && queued && ipc->bound && !ipc->retired && original_registration(ipc) &&
+	       __atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE) && !ipc->pending.serial &&
+	       ipc->awaiting && ipc->cancelling && ipc->receipt == IpmIpcUnknown &&
+	       pending_delivery(ipc, ipc->delivery_record) && same_transfer(&ipc->transfer, queued);
+}
+
 static bool settle(ipm_ipc_t *ipc) {
 	if (!ipc->awaiting) return false;
 	ipm_ea01_record_t *record = ipc->delivery_record;

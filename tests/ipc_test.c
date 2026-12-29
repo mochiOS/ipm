@@ -620,14 +620,24 @@ static void process_stop_waits_for_receipt(void) {
 	struct fixture test;
 	outstanding(&test);
 	Assert(enqueue(&test, 3));
+	const ipm_ipc_transfer_t queued = test.ipc.transfer;
+	Assert(!ipm_ipc_draining(&test.ipc, &queued));
 
 	Assert(!ipm_ipc_stop(&test.ipc));
+	Assert(ipm_ipc_draining(&test.ipc, &queued));
+	ipm_ipc_transfer_t other = queued;
+	other.epoch++;
+	Assert(!ipm_ipc_draining(&test.ipc, &other));
+	other = queued;
+	other.receive_serial++;
+	Assert(!ipm_ipc_draining(&test.ipc, &other));
 	Assert(test.cancelled && test.ipc.awaiting && !test.ipc.pending.serial && test.polls == 1);
 	Assert(!enqueue(&test, 4));
 
 	test.result = IpmIpcWithdrawn;
 	Assert(ipm_ipc_stop(&test.ipc));
 	Assert(ipm_ipc_stop(&test.ipc));
+	Assert(!ipm_ipc_draining(&test.ipc, &queued));
 	Assert(test.ipc.sent == 2 && test.ipc.bytes == 6 && !test.ipc.received);
 	Assert(!test.ipc.awaiting && !receive(&test, 1));
 }

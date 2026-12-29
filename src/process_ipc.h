@@ -79,18 +79,29 @@ static void report_cancelled(const ipm_ipc_t *ipc) {
 }
 
 /* 非公開のキューを先に閉じる。論理破棄の可否は通信の失効に影響しない。 */
-static bool stop_process_ipc(void) {
+enum process_ipc_stop { ProcessIpcFailed, ProcessIpcDraining, ProcessIpcStopped };
+
+static enum process_ipc_stop stop_process_ipc(void) {
 	ipm_ipc_t *ipc = &process_ipc;
-	if (!ipc->bound) return true;
+	if (!ipc->bound) return ProcessIpcStopped;
 	const bool queued = ipc->pending.serial != 0;
 	const uint64_t sent = ipc->sent, bytes = ipc->bytes, received = ipc->received;
-	if (!ipm_ipc_stop(ipc) || ipc->sent != sent || ipc->bytes != bytes) return false;
+	const bool stopped = ipm_ipc_stop(ipc);
+	if (ipc->sent != sent || ipc->bytes != bytes) return ProcessIpcFailed;
+	if (!stopped) {
+		/* 未配信分を撤回し、照合できる受領票だけが残った場合に限り回収を待つ。 */
+		if (process_transport.ticket && process_transport.ticket <= INT64_MAX &&
+		    ipm_ipc_draining(ipc, &process_transport.queued))
+			return ProcessIpcDraining;
+		return ProcessIpcFailed;
+	}
+
 	if (ipc->received != received) {
 		static const char confirmed[] = "IPM application delivery confirmed on stop\n";
 		call(Console, (uintptr_t)confirmed, sizeof(confirmed) - 1);
 	}
 	if (queued && !received) report_cancelled(ipc);
-	return true;
+	return ProcessIpcStopped;
 }
 
 /* mBoot の停止確認後、親の受付を残して子の送信データを破棄する。 */

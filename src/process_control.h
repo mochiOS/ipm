@@ -77,7 +77,7 @@ static ipm_ea01_result_t control_process(struct process_root *root, const ipm_ea
 
 /* 終了要求とは独立に、IPM 自身が停止と依存解消を確認して論理寿命を閉じる。 */
 static void retire_process(struct process_root *root) {
-	if (root->phase != ProcessRequested || !stop_process_ipc()) return;
+	if (root->phase != ProcessRequested || stop_process_ipc() != ProcessIpcStopped) return;
 #ifdef IPM_APPLICATION_SHARE
 	if (!root->share.closed || !ipm_ea01_disconnect(&root->offer)) return;
 #endif
@@ -114,7 +114,9 @@ static bool observe_process_exit(struct process_root *root) {
 #ifdef IPM_APPLICATION_SHARE
 	if (!ipm_ea01_disconnect(&root->offer)) return false;
 #endif
-	if (!stop_process_ipc() ||
+	/* 実行停止の確認と受領の確定を分け、回収中は主体記録を残す。 */
+	const enum process_ipc_stop ipc = stop_process_ipc();
+	if (ipc == ProcessIpcFailed ||
 	    call3(ConfirmProcessStop, root->epoch, root->template.id, root->template.generation) != 0)
 		return false;
 
@@ -123,7 +125,7 @@ static bool observe_process_exit(struct process_root *root) {
 	    ipm_boot_check_candidate(root->rules, &root->state, &next) != IpmPolicyPass) return false;
 	root->state = next;
 	root->phase = ProcessRequested;
-	retire_process(root);
+	if (ipc == ProcessIpcStopped) retire_process(root);
 	return true;
 }
 
