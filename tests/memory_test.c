@@ -2259,6 +2259,18 @@ static void uncertain_mapping_seals_the_batch(void) {
 static void application_share_requires_signed_layout(void) {
 	uint8_t descriptor[112] = {
 		[72] = 1, [81] = 0x20, [82] = 3, [89] = 0x30, [96] = IpmMemoryRead, [104] = 1};
+	uint8_t combined[128] = {[72] = 1, [80] = 8};
+	memcpy(combined + 88, descriptor + 72, 40);
+	Assert(ipm_process_layout(combined, sizeof(combined), true));
+	Assert(!ipm_process_layout(combined, sizeof(combined), false));
+	Assert(!ipm_process_layout(combined, sizeof(combined) - 1, true));
+	for (size_t i = 72; i < sizeof(combined); i++) {
+		const uint8_t previous = combined[i];
+		combined[i] = i == 72 || i == 80 ? 0 : previous ^ 2;
+		Assert(!ipm_process_layout(combined, sizeof(combined), true));
+		combined[i] = previous;
+	}
+
 	Assert(ipm_process_layout(descriptor, sizeof(descriptor), true));
 	Assert(!ipm_process_layout(descriptor, sizeof(descriptor), false));
 	Assert(!ipm_process_layout(descriptor, sizeof(descriptor) + 1, true));

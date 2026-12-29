@@ -997,7 +997,9 @@ static ipm_memory_capability_t serve(
 #ifdef IPM_PROCESS_CREATE
 	connected = UINT64_C(1) << ProcessPort;
 #ifdef IPM_APPLICATION_SHARE
-	connected |= (UINT64_C(1) << ChildPort) | (UINT64_C(1) << ParentPort);
+	const uint64_t offer_port = process.share.scope.id;
+	const uint64_t acceptance_port = process.share.recipient_scope.id;
+	connected |= (UINT64_C(1) << offer_port) | (UINT64_C(1) << acceptance_port);
 #endif
 	if (process_ipc.bound) connected |= (UINT64_C(1) << ChildPort) | (UINT64_C(1) << ParentPort);
 #endif
@@ -1071,6 +1073,9 @@ static ipm_memory_capability_t serve(
 		static const unsigned ports[] = {11, 12,
 #ifdef IPM_PROCESS_CREATE
 			ProcessPort,
+#ifdef IPM_APPLICATION_SHARE
+			ChildSharePort, ParentSharePort,
+#endif
 #endif
 #if defined(IPM_RECOVERY) || defined(IPM_LOGICAL_NOTICE)
 			RecoveryPort,
@@ -1087,7 +1092,7 @@ static ipm_memory_capability_t serve(
 			if (size == InvalidArgument) {
 				connected &= ~bit;
 #ifdef IPM_APPLICATION_SHARE
-				if ((port == ChildPort || port == ParentPort) && !ipm_ea01_disconnect(&process.offer)) finish(47);
+				if ((port == offer_port || port == acceptance_port) && !ipm_ea01_disconnect(&process.offer)) finish(47);
 #endif
 				/* 受信側の障害でも、共有元の権限と実ページの公開を残さない。 */
 				if (policy.share && port == policy.share->recipient_scope.id &&
@@ -1161,10 +1166,10 @@ static ipm_memory_capability_t serve(
 			if (port == ProcessPort) {
 				selected = &process.scope;
 #ifdef IPM_APPLICATION_SHARE
-			} else if (port == ChildPort && same_ref(sender, process.template)) {
+			} else if (port == offer_port && same_ref(sender, process.template)) {
 				selected = &process.offer;
 				source.principal = selected->config.owner;
-			} else if (port == ParentPort && same_ref(sender, process.holder)) {
+			} else if (port == acceptance_port && same_ref(sender, process.holder)) {
 				selected = &process.acceptance;
 #endif
 			} else {

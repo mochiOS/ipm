@@ -10,7 +10,8 @@
 
 enum {
 	ChildPort = 12, ParentPort = 11, ChildChannel = 21, ChildBuffer = 22,
-	ChildSend = 23, ParentReceive = 24, ChildCapacity = 16
+	ChildSend = 23, ParentReceive = 24, ChildCapacity = 16,
+	ParentSharePort = 31, ChildSharePort = 32
 };
 
 struct process_endpoint {
@@ -24,7 +25,7 @@ static ipm_ipc_mailbox_t process_transport = {.port = ParentPort, .target = {1, 
 
 static ipm_ea01_scope_config_t process_endpoint(struct process_endpoint *side,
 					       uint64_t epoch, unsigned port) {
-	const bool child = port == ChildPort;
+	const bool child = port == ChildPort || port == ChildSharePort;
 	const ipm_ea01_ref_t owner = {child ? ApplicationPrincipal : 1, 1};
 	side->control = (ipm_ea01_control_record_t){
 		.target = {ChildChannel, 1}, .id = {child ? 25 : 26, 1}, .stopper = {4, 1}, .observer = owner};

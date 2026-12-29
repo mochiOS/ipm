@@ -10,7 +10,7 @@
 
 enum {
 	ApplicationRegion = 22, ApplicationTransfer = 27, ApplicationResource = 28,
-	ApplicationMap = 29, ApplicationMapping = 30
+	ApplicationMap = 29, ApplicationMapping = 30, SeparateRegion = 33
 };
 
 /* 申請の記録と実ページの公開は別の操作。ここでは System の割り当てを変更しない。 */
@@ -140,16 +140,28 @@ static bool bind_share_side(struct process_root *root, ipm_ea01_scope_t *scope,
 
 static bool bind_process_offer(struct process_root *root) {
 	static struct process_endpoint child, parent;
-	ipm_ea01_scope_config_t receiver = process_endpoint(&parent, root->epoch, ParentPort);
-	ipm_ea01_scope_config_t config = process_endpoint(&child, root->epoch, ChildPort);
+	const bool separate = process_ipc.bound;
+	ipm_ea01_scope_config_t receiver = process_endpoint(&parent, root->epoch, separate ? ParentSharePort : ParentPort);
+	ipm_ea01_scope_config_t config = process_endpoint(&child, root->epoch, separate ? ChildSharePort : ChildPort);
+	if (separate) {
+		child.control.id = (ipm_ea01_ref_t){34, 1};
+		parent.control.id = (ipm_ea01_ref_t){35, 1};
+	}
+
 	root->share = (ipm_share_slot_t){
 		.scope = config.scope, .recipient_scope = receiver.scope,
 		.grant = {.sender = config.owner, .recipient = root->holder,
-			  .region = {ApplicationRegion, 1}, .version = 1,
+			  .region = {separate ? SeparateRegion : ApplicationRegion, 1}, .version = 1,
 			  .extent = {{ApplicationResource, root->epoch}, 0, WindowSize}, .rights = IpmMemoryRead}};
 	if (!bind_share_side(root, &root->offer, config, request_share) ||
 	    !bind_share_side(root, &root->acceptance, receiver, accept_offer) ||
 	    !ipm_ea01_independent(&root->offer, &root->acceptance)) return false;
+
+	/* 通信路ごとに要求台帳と停止記録を分離する。 */
+	if (separate && (!ipm_ea01_independent(&root->offer, &process_ipc.source) ||
+			 !ipm_ea01_independent(&root->offer, &process_ipc.target) ||
+			 !ipm_ea01_independent(&root->acceptance, &process_ipc.source) ||
+			 !ipm_ea01_independent(&root->acceptance, &process_ipc.target))) return false;
 
 	root->acceptance.created = created_application_mapping;
 	return true;

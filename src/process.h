@@ -208,7 +208,7 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 	/* 40 MiB の VM から共有枠32 MiB、機器枠256 KiB、初期余白16バイトを除く。 */
 	const uint64_t entry = sharing ? 0x35000 : size == 88 ? 0x31000 : 0x10000;
 	if (root->entry != entry || root->stack != 0x7bfff0) return false;
-	if (size == 88 && !bind_process_ipc(root, ipm_read_le64(page + 72), ipm_read_le64(page + 80)))
+	if ((size == 88 || size == 128) && !bind_process_ipc(root, ipm_read_le64(page + 72), ipm_read_le64(page + 80)))
 		return false;
 
 	root->holder = (ipm_ea01_ref_t){1, 1};
