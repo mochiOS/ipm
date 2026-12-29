@@ -43,7 +43,11 @@ static ipm_ea01_control_phase_t stopped(void *context, ipm_ea01_ref_t channel) {
 
 /* 受付と直列化された主体終了処理から呼ぶ。受領票が不明なら記録を残す。 */
 bool ipm_ipc_stop(ipm_ipc_t *ipc) {
-	if (!ipc || !ipc->bound || !close_channel(ipc, ipc->channel)) return false;
+	if (!ipc || !ipc->bound) return false;
+	const bool closed = __atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE);
+	if (!close_channel(ipc, ipc->channel)) return false;
+	/* 初回の遮断で取消を依頼した。未確認なら次の照会まで待つ。 */
+	if (!closed && ipc->awaiting && ipc->receipt == IpmIpcUnknown) return false;
 	if (ipc->awaiting && !ipm_ipc_poll(ipc)) return false;
 	return !ipc->pending.serial && stopped(ipc, ipc->channel) == IpmEa01ControlStopped;
 }
@@ -137,7 +141,8 @@ bool ipm_ipc_retire(ipm_ipc_t *ipc) {
 /* 両方の受付を保持中に限る。登録を戻しても旧通信路は再開しない。 */
 static bool current(ipm_ipc_t *ipc) {
 	if (__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE)) return false;
-	if (original_registration(ipc)) return true;
+	if (original_registration(ipc) && ipm_time_matches(&ipc->registered_time, ipc->policy.limit))
+		return true;
 	close_channel(ipc, ipc->channel);
 	return false;
 }
@@ -213,12 +218,13 @@ static bool may_send(const ipm_ipc_t *ipc, const ipm_ipc_message_t *unit) {
 
 /* 両方の受付を保持したまま、停止要求と確定の先後を決める。 */
 static bool commit(ipm_ipc_t *ipc) {
+	if (!current(ipc)) return false;
 	ipm_time_limit_t *limit = ipc->policy.limit;
 	if (!ipm_time_permits(limit)) {
 		if (limit->closed) close_channel(ipc, ipc->policy.channel);
 		return false;
 	}
-	return current(ipc) && ipm_ea01_begin_handoff(&ipc->source) && ipm_ea01_begin_handoff(&ipc->target);
+	return ipm_ea01_begin_handoff(&ipc->source) && ipm_ea01_begin_handoff(&ipc->target);
 }
 
 static const char connect_name[] = "::ea::core::ipc_connect";
@@ -357,7 +363,9 @@ static bool settle(ipm_ipc_t *ipc) {
 		if (limit->closed) close_channel(ipc, ipc->policy.channel);
 		else collect(ipc, true);
 	} else {
-		collect(ipc, ipc->closed || ipc->cancelling || !authorized(ipc, &ipc->transfer));
+		const bool cancel = ipc->closed || ipc->cancelling || !authorized(ipc, &ipc->transfer);
+		/* 再認可中に時計が変われば、元の受領票の回収だけを続ける。 */
+		if (ipc->closed || current(ipc)) collect(ipc, cancel);
 	}
 	if (ipc->receipt == IpmIpcUnknown || !pending_delivery(ipc, record)) return false;
 
@@ -381,8 +389,9 @@ bool ipm_ipc_poll(ipm_ipc_t *ipc) {
 	if (!ipc || !ipc->bound || !ipm_ea01_begin_observation(&ipc->source)) return false;
 	bool confirmed = false;
 	if (ipm_ea01_begin_observation(&ipc->target)) {
-		current(ipc);
-		confirmed = settle(ipc);
+		const bool closed = __atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE);
+		if (closed || current(ipc) || ipc->receipt != IpmIpcUnknown)
+			confirmed = settle(ipc);
 		ipm_ea01_finish_receive(&ipc->target);
 	}
 	ipm_ea01_finish_receive(&ipc->source);
@@ -531,6 +540,7 @@ bool ipm_ipc_bind(ipm_ipc_t *ipc, const ipm_ipc_policy_t *policy,
 	const ipm_region_t state = {ipc, sizeof(*ipc)};
 	if (!separate_storage(state, source) || !separate_storage(state, target)) return false;
 	ipc->policy = *policy;
+	ipc->registered_time = ipm_time_capture(policy->limit);
 	ipc->channel = policy->channel;
 	ipc->buffer = policy->buffer;
 	ipc->storage = policy->storage;

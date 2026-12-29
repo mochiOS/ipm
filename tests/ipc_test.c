@@ -23,7 +23,7 @@ struct fixture {
 	struct side sides[2];
 	uint8_t input[5], output[4];
 	uint64_t sequence;
-	unsigned copies;
+	unsigned copies, polls;
 	ipm_ipc_transfer_t receipt;
 	ipm_ipc_receipt_t result;
 	bool cancelled, disclosed;
@@ -94,6 +94,7 @@ static void handoff(void *context, const ipm_ipc_transfer_t *unit, const uint8_t
 
 static ipm_ipc_receipt_t poll_transfer(void *context, bool cancel, ipm_ipc_transfer_t *receipt) {
 	struct fixture *test = context;
+	test->polls++;
 	test->cancelled = cancel;
 	*receipt = test->receipt;
 	return test->result;
@@ -397,12 +398,11 @@ static void stopped_clock_hides_channel(void) {
 
 static void expiry_before_receive(void) {
 	struct fixture test;
-	setup(&test, 2, 6);
 	ipm_clock_page_t page = {
 		.version = IpmClockVersion, .boot_epoch = 7, .epoch = 1, .sequence = 1, .guarantees = 1,
 		.earliest = 10, .latest = 11, .boundary_delay = 1};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {1, 10, 20}};
-	test.ipc.policy.limit = &limit;
+	configure(&test, 2, 6, true, &limit);
 	connect_timed(&test, &page);
 	page.sequence++;
 	Assert(ipm_ipc_replace(&test.ipc, publisher, update("_abc_", 0)));
@@ -571,13 +571,53 @@ static void timed_receipts(void) {
 	for (unsigned i = 0; i < 4; i++) timed_transfer(i);
 }
 
+static void changed_clock_stops_delivery(void) {
+	for (unsigned change = 0; change < 4; ++change) {
+		struct fixture test;
+		ipm_clock_page_t page = {
+			.version = IpmClockVersion, .boot_epoch = 7, .epoch = 1, .sequence = 1, .guarantees = 1,
+			.earliest = 10, .latest = 11, .boundary_delay = 1};
+		ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {1, 10, 20}};
+		configure(&test, 2, 6, true, &limit);
+		connect_timed(&test, &page);
+		page.sequence++;
+		Assert(ipm_ipc_replace(&test.ipc, publisher, update("_abc_", 0)));
+		page.sequence++;
+		Assert(enqueue(&test, 2));
+		page.sequence++;
+		Assert(!receive(&test, 1) && test.ipc.awaiting);
+
+		/* 同じ値の別ページや別の読取状態も、登録した時計とは区別する。 */
+		const ipm_time_limit_t original = limit;
+		page.sequence++;
+		ipm_clock_page_t other = page;
+		ipm_time_limit_t replacement = limit;
+		if (change == 0) test.ipc.policy.limit = NULL;
+		if (change == 1) limit.deadline.expires_at++;
+		if (change == 2) limit.clock.page = &other;
+		if (change == 3) test.ipc.policy.limit = &replacement;
+		Assert(!ipm_ipc_poll(&test.ipc));
+		Assert(test.ipc.closed && test.cancelled && test.ipc.awaiting && test.polls == 1);
+		Assert(limit.clock.sampled == original.clock.sampled && replacement.clock.sampled == original.clock.sampled);
+
+		limit = original;
+		test.ipc.policy.limit = &limit;
+		test.cancelled = false;
+		const bool delivered = change % 2 == 0;
+		test.result = delivered ? IpmIpcDelivered : IpmIpcWithdrawn;
+		Assert(ipm_ipc_poll(&test.ipc) && test.cancelled && !test.ipc.awaiting);
+		Assert(receive(&test, 1) == delivered && !enqueue(&test, 3));
+		Assert(test.copies == 1 && test.ipc.bytes == 3 && test.ipc.sent == 1);
+	}
+}
+
 static void process_stop_waits_for_receipt(void) {
 	struct fixture test;
 	outstanding(&test);
 	Assert(enqueue(&test, 3));
 
 	Assert(!ipm_ipc_stop(&test.ipc));
-	Assert(test.cancelled && test.ipc.awaiting && !test.ipc.pending.serial);
+	Assert(test.cancelled && test.ipc.awaiting && !test.ipc.pending.serial && test.polls == 1);
 	Assert(!enqueue(&test, 4));
 
 	test.result = IpmIpcWithdrawn;
@@ -683,6 +723,7 @@ int main(void) {
 	RunTest(service_reservations);
 	RunTest(delayed_receipts);
 	RunTest(timed_receipts);
+	RunTest(changed_clock_stops_delivery);
 	RunTest(retired_delivery);
 	RunTest(stop_awaits_evidence);
 	RunTest(process_stop_waits_for_receipt);

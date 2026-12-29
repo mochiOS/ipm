@@ -7,7 +7,7 @@
 #define IPM_IPC_H
 
 #include "ea01_dispatch.h"
-#include "eap1_status.h"
+#include "clock_page.h"
 
 enum {
 	IpmIpcRead = 1u << 0,
@@ -93,6 +93,7 @@ typedef struct ipm_ipc {
 	size_t capacity;
 	ipm_ea01_ref_t channel, buffer;
 	ipm_ipc_policy_t policy;
+	ipm_time_binding_t registered_time;
 	ipm_ea01_scope_t source, target;
 	uint64_t version;
 
