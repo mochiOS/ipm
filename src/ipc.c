@@ -504,6 +504,30 @@ static ipm_ea01_ref_t created_channel(void *context, const ipm_ea01_submit_t *re
 	return disclose ? channel : hidden;
 }
 
+/* 照会側の受付は確保済み。反対側が使用中なら待たずに次の照会へ回す。 */
+static ipm_ea01_control_phase_t observe_stop(ipm_ipc_t *ipc, ipm_ea01_ref_t channel,
+					    ipm_ea01_scope_t *side, ipm_ea01_scope_t *peer) {
+	if (!same_ref(ipc->channel, channel) || !__atomic_load_n(&ipc->closed, __ATOMIC_ACQUIRE))
+		return IpmEa01ControlBlocked;
+	if (!ipm_ea01_begin_observation(peer)) return IpmEa01ControlDraining;
+
+	/* 初回の停止で既に取消を依頼している。再照会でだけ受領票を取り直す。 */
+	if (side->config.controls.records->phase == IpmEa01ControlDraining) settle(ipc);
+	const ipm_ea01_control_phase_t phase = stopped(ipc, channel);
+	ipm_ea01_finish_receive(peer);
+	return phase;
+}
+
+static ipm_ea01_control_phase_t observe_sender(void *context, ipm_ea01_ref_t channel) {
+	ipm_ipc_t *ipc = context;
+	return observe_stop(ipc, channel, &ipc->source, &ipc->target);
+}
+
+static ipm_ea01_control_phase_t observe_receiver(void *context, ipm_ea01_ref_t channel) {
+	ipm_ipc_t *ipc = context;
+	return observe_stop(ipc, channel, &ipc->target, &ipc->source);
+}
+
 static bool bind_side(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_scope_config_t config) {
 	ipm_ea01_controls_t *controls = &config.controls;
 	if (config.query || config.delegation || controls->count != 1 || !controls->records ||
@@ -512,7 +536,7 @@ static bool bind_side(ipm_ipc_t *ipc, ipm_ea01_scope_t *side, ipm_ea01_scope_con
 	config.issue = issue;
 	config.context = ipc;
 	controls->close = close_channel;
-	controls->observe = stopped;
+	controls->observe = side == &ipc->source ? observe_sender : observe_receiver;
 	controls->context = ipc;
 	if (!ipm_ea01_bind(side, &config)) return false;
 	side->ordered_stop = true;

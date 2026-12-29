@@ -296,7 +296,11 @@ static void exercise_ipc(uint64_t epoch, const ipm_memory_policy_t *memory) {
 #else
 	ipc_request(AppPort);
 	if (!channel.closed || transport.ticket || channel.receipt != IpmIpcWithdrawn ||
-	    !ipm_ipc_poll(&channel) || channel.awaiting || ipm_ipc_poll(&channel)) finish(140);
+	    !channel.awaiting) finish(140);
+	ipc_request(AppPort);
+	if (!channel.awaiting) finish(140);
+	ipc_request(AppPort);
+	if (channel.awaiting || ipm_ipc_poll(&channel)) finish(140);
 #endif
 
 	/* 取消を確定してから同期用の一件を取り出し、System の受信を解禁する。 */
@@ -325,7 +329,11 @@ static void exercise_ipc(uint64_t epoch, const ipm_memory_policy_t *memory) {
 #else
 	ipc_request(AppPort);
 	if (!channel.closed || transport.ticket || channel.receipt != IpmIpcDelivered ||
-	    !ipm_ipc_poll(&channel) || channel.awaiting || ipm_ipc_poll(&channel)) finish(147);
+	    !channel.awaiting) finish(147);
+	ipc_request(AppPort);
+	if (!channel.awaiting) finish(147);
+	ipc_request(AppPort);
+	if (channel.awaiting || ipm_ipc_poll(&channel)) finish(147);
 	static const char confirmed[] = "IPM: disconnect retained delivery before receipt settlement\n";
 #endif
 	call(Console, (uintptr_t)confirmed, sizeof(confirmed) - 1);

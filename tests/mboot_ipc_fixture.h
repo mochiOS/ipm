@@ -329,6 +329,20 @@ static void acknowledge_batch(uint64_t sequence, bool accepted) {
 }
 #endif
 
+#if IPM_MBOOT_DOMAIN == 3 && !defined(IPM_TEST_IPC_GENERATION) && (defined(IPM_TEST_IPC_STOP) || defined(IPM_TEST_IPC_READ))
+static void check_ipc_stop(bool stop) {
+	const uint8_t body[] = {0x81, 0x82, stop ? 5 : 17, 1};
+	const uint8_t state[] = {0x83, 0, 2, 0x82, 0x82, 17, 1,
+		stop ? IpmEa01ControlDraining : IpmEa01ControlStopped};
+	uint8_t expected[MailboxLimit];
+	const size_t size = system_body(IpmEa01Reply, state, sizeof(state), expected);
+	const uint64_t sequence = stop ? 6 : 7;
+	const uint16_t kind = stop ? IpmEa01ControlStop : IpmEa01ControlStatus;
+	const uint64_t received = ipc_exchange(client_frame(kind, sequence, body, sizeof(body)));
+	if (memcmp(checked_reply(received, sequence, size), expected, size)) finish(179);
+}
+#endif
+
 static void test_ipc(void) {
 #if IPM_MBOOT_DOMAIN == 3
 	static const char send[] = "::ea::core::ipc_send";
@@ -359,6 +373,11 @@ static void test_ipc(void) {
 	connect_again(epoch);
 #else
 	ipc_submit(4, 5, disconnect, sizeof(disconnect) - 1, 1, false, false);
+#if defined(IPM_TEST_IPC_STOP) || defined(IPM_TEST_IPC_READ)
+	check_ipc_stop(true);
+	check_ipc_stop(false);
+	report("EA IPC: stop status confirmed receipt settlement\n");
+#endif
 #endif
 	report("EA IPC: buffer replaced, send repeated, channel disconnected\n");
 #else

@@ -4,6 +4,7 @@
  */
 
 #include "../src/ipc.h"
+#include "../src/ea01_gate.h"
 #include "../src/service.h"
 #include "../src/wire_write.h"
 #include "../src/clock_page.h"
@@ -688,6 +689,13 @@ static void retired_delivery(void) {
 	}
 }
 
+static void check_stop_status(struct fixture *test, unsigned side, ipm_ea01_control_phase_t expected) {
+	const uint8_t body[] = {0x81, 0x82, (uint8_t)(13 + side), 7};
+	uint8_t reply[IpmEa01ReferenceReplyCapacity];
+	const size_t length = dispatch(test, side != 0, IpmEa01ControlStatus, body, sizeof(body), reply);
+	Assert(length == IpmFrameHeaderSize + 8 && reply[length - 1] == expected);
+}
+
 static void stop_awaits_evidence(void) {
 	for (unsigned i = 0; i < 2; i++) {
 		struct fixture test;
@@ -696,10 +704,25 @@ static void stop_awaits_evidence(void) {
 		stop(&test, i);
 		Assert(test.cancelled && test.ipc.closed && !test.ipc.pending.serial);
 		Assert(test.sides[i].control.phase == IpmEa01ControlDraining);
-		Assert(!ipm_ipc_poll(&test.ipc) && test.ipc.awaiting);
+		Assert(test.polls == 1);
+		check_stop_status(&test, i, IpmEa01ControlDraining);
 		test.result = i ? IpmIpcDelivered : IpmIpcWithdrawn;
-		Assert(ipm_ipc_poll(&test.ipc) && test.ipc.received == i);
-		stop(&test, i);
+
+		/* 反対側が受付中なら台帳を変更せず、次の照会で回収する。 */
+		ipm_ea01_scope_t *peer = i ? &test.ipc.source : &test.ipc.target;
+		Assert(ipm_ea01_begin_observation(peer));
+		check_stop_status(&test, i, IpmEa01ControlDraining);
+		Assert(test.polls == 2 && test.ipc.awaiting);
+		ipm_ea01_finish_receive(peer);
+
+		test.receipt.receive_serial++;
+		check_stop_status(&test, i, IpmEa01ControlDraining);
+		Assert(test.polls == 3 && test.ipc.awaiting && !test.ipc.received);
+		test.receipt.receive_serial--;
+
+		check_stop_status(&test, i, IpmEa01ControlStopped);
+		check_stop_status(&test, i, IpmEa01ControlStopped);
+		Assert(test.polls == 4 && !test.ipc.awaiting && test.ipc.received == i);
 		Assert(test.sides[i].control.phase == IpmEa01ControlStopped);
 		Assert(test.ipc.sent == 2 && test.ipc.bytes == 6 && test.copies == 1);
 		Assert(receive(&test, 1) == (i != 0));
