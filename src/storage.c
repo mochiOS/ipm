@@ -339,11 +339,14 @@ static ipm_ea01_result_t write_extent(ipm_storage_t *storage, const ipm_ea01_sub
 	memcpy(storage->snapshot, storage->input.data, (size_t)size);
 
 	/* 認可が終わるまで、写しの元の世代と内容版を固定する。発行後は ticket で照合する。 */
-	if (!permitted(storage, IpmStorageWrite, submit, &ticket) || storage->phase != IpmStorageReady ||
-	    !same_ref(storage->buffer, ticket.buffer) || storage->input_version != ticket.input_version)
-		return denied;
+	ipm_ea01_result_t result = denied;
+	if (permitted(storage, IpmStorageWrite, submit, &ticket) && storage->phase == IpmStorageReady &&
+	    same_ref(storage->buffer, ticket.buffer) && storage->input_version == ticket.input_version)
+		result = handoff(storage, submit, &ticket, (size_t)size);
 
-	return handoff(storage, submit, &ticket, (size_t)size);
+	/* 発行済みの写しは同期と読み戻しが終わるまで保持する。 */
+	if (result.phase == IpmEa01NotIssued) ipm_storage_clear_snapshot(storage, (size_t)size);
+	return result;
 }
 
 ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *submit) {
@@ -423,6 +426,8 @@ static bool confirm_read(ipm_storage_t *storage, ipm_ea01_ref_t sender,
 }
 
 static bool quarantine(ipm_storage_t *storage, ipm_ea01_record_t *record) {
+	if (storage->phase == IpmStorageRecorded && storage->ticket.version)
+		ipm_storage_clear_snapshot(storage, IpmStorageLimit);
 	storage->phase = IpmStorageQuarantined;
 	storage->closed = true;
 	if (record) record->result = failure;
@@ -597,7 +602,10 @@ static bool publish(ipm_storage_t *storage) {
 	if (!bound(storage) || storage->phase != IpmStorageRecorded) return false;
 	ipm_ea01_record_t *record = issued(storage);
 	const ipm_storage_ticket_t *ticket = &storage->ticket;
-	if (!record || !ipm_storage_current(storage, ticket)) return quarantine(storage, record);
+	if (!record || !ipm_storage_current(storage, ticket) ||
+	    !ticket->blocks || ticket->blocks > IpmStorageLimit / IpmStorageBlock)
+		return quarantine(storage, record);
+	const size_t size = (size_t)ticket->blocks * IpmStorageBlock;
 	if (!ticket->version && !initialized_through_ticket(storage)) return quarantine(storage, record);
 	if (!ticket->version && storage->initialized_blocks != ticket->extent_blocks) return false;
 
@@ -611,6 +619,7 @@ static bool publish(ipm_storage_t *storage) {
 		return quarantine(storage, record);
 
 	if (!ticket->version) directory_entry(storage)->bound = true;
+	else ipm_storage_clear_snapshot(storage, size);
 	storage->version++;
 	storage->phase = IpmStorageReady;
 	record->result = success;

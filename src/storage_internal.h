@@ -20,6 +20,12 @@ static inline bool ipm_storage_same_limit(const ipm_storage_t *storage) {
 	       saved->not_before == limit->deadline.not_before && saved->expires_at == limit->deadline.expires_at;
 }
 
+/* 読み取りと書き込みで共用する写しだけを消す。受付記録と照合値は残す。 */
+static inline void ipm_storage_clear_snapshot(ipm_storage_t *storage, size_t size) {
+	volatile uint8_t *bytes = storage->snapshot;
+	for (size_t i = 0; i < size; ++i) bytes[i] = 0;
+}
+
 /* 個別の受付枠を確保した後、媒体全体の遮断も確認する。 */
 static inline bool ipm_storage_begin_handoff(const ipm_storage_t *storage) {
 	return ipm_ea01_begin_handoff(storage->scope) &&

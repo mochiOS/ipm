@@ -164,5 +164,11 @@ size_t ipm_directory_submit(ipm_directory_port_t *port, uint8_t *frame, size_t s
 	memset(body->input, 0, sizeof(body->input));
 	memset(body->output, 0, sizeof(body->output));
 	body->staged = body->writing = body->reading = false;
+#ifdef IPM_TEST_DIRECTORY_STOP
+	/* 公開後も再送や拒否の後も、次の読み取りに前の本文を残さない。 */
+	static const uint8_t empty[sizeof(body->file.snapshot)];
+	if (body->file.phase == IpmStorageReady &&
+	    memcmp(body->file.snapshot, empty, sizeof(empty))) return 0;
+#endif
 	return length;
 }

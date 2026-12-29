@@ -88,6 +88,7 @@ static void race_write(enum stop_order order) {
 	if (order != ConcurrentWrite) Assert(file->calls == (unsigned)(order == DuringWrite || order == BeforePublish));
 	if (!file->calls) {
 		Assert(trial.result.phase == IpmEa01NotIssued);
+		Assert(snapshot_empty(&file->storage));
 		check_stopped_scope(file, IpmEa01ControlStopped);
 		return;
 	}
@@ -101,6 +102,7 @@ static void race_write(enum stop_order order) {
 	}
 	check_stopped_scope(file, IpmEa01ControlQuarantined);
 	Assert(file->calls == 1 && file->storage.version == 1);
+	Assert(snapshot_empty(&file->storage));
 	Assert(!ipm_storage_visible(&file->storage, file->storage.file, 1));
 }
 

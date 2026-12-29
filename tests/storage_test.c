@@ -542,6 +542,20 @@ static bool replace_input(void *context, ipm_storage_boundary_t boundary,
 	return true;
 }
 
+static bool snapshot_empty(const ipm_storage_t *file) {
+	static const uint8_t empty[sizeof(file->snapshot)];
+	return !memcmp(file->snapshot, empty, sizeof(empty));
+}
+
+static void rejected_write_clears_only_its_copy(void) {
+	struct fixture test;
+	setup(&test);
+	memset(test.input, 0x49, sizeof(test.input));
+	Assert(submit(&test, 1, 9, false, 512, sizeof(test.input)).phase == IpmEa01NotIssued);
+	Assert(snapshot_empty(&test.storage) && !test.calls);
+	for (size_t i = 0; i < sizeof(test.input); ++i) Assert(test.input[i] == 0x49);
+}
+
 static void input_must_stay_bound_until_handoff(void) {
 	for (unsigned serial = 1; serial <= 2; serial++) {
 		struct fixture test;
@@ -551,6 +565,7 @@ static void input_must_stay_bound_until_handoff(void) {
 
 		Assert(submit(&test, serial, 8, false, 512, 512).phase == IpmEa01NotIssued);
 		Assert(!test.calls && test.storage.phase == IpmStorageReady);
+		Assert(snapshot_empty(&test.storage));
 		Assert(ipm_storage_visible(&test.storage, test.storage.file, 1));
 	}
 
@@ -561,8 +576,9 @@ static void input_must_stay_bound_until_handoff(void) {
 	test.storage.buffer.generation++;
 	test.storage.input_version++;
 	test.input[0]++;
-	Assert(complete(&test, 512, true) && ipm_storage_publish(&test.storage));
-	Assert(test.calls == 1 && test.storage.version == 2 && test.storage.snapshot[0] == 7);
+	Assert(complete(&test, 512, true) && test.storage.snapshot[0] == 7);
+	Assert(ipm_storage_publish(&test.storage));
+	Assert(test.calls == 1 && test.storage.version == 2 && snapshot_empty(&test.storage));
 }
 
 static void changed_registration_blocks_publication(void) {
@@ -937,6 +953,7 @@ int main(void) {
 	RunTest(deadline_before_publication);
 	RunTest(publication_keeps_accepted_limit);
 	RunTest(lost_write_needs_exact_evidence);
+	RunTest(rejected_write_clears_only_its_copy);
 	RunTest(input_must_stay_bound_until_handoff);
 	RunTest(changed_registration_blocks_publication);
 	RunTest(incomplete_write_is_quarantined);

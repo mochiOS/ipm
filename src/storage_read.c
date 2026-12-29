@@ -39,12 +39,6 @@ static bool permitted(ipm_storage_t *storage, ipm_storage_boundary_t boundary,
 	return ipm_storage_same_limit(storage) && current(storage, ticket) && ipm_time_permits(storage->limit);
 }
 
-/* 読み取り後に確認を失っても内容を残さない。保持するのは発行記録だけ。 */
-static void clear_snapshot(ipm_storage_t *storage, size_t size) {
-	volatile uint8_t *bytes = storage->snapshot;
-	for (size_t i = 0; i < size; ++i) bytes[i] = 0;
-}
-
 /* 未認可の前後のバイトもブロックの照合にだけ使用し、受取先には渡さない。 */
 static bool matches(const ipm_storage_t *storage, const ipm_storage_ticket_t *ticket) {
 	const ipm_storage_reader_t *reader = &storage->reader;
@@ -133,7 +127,7 @@ ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit
 	if (fetched == IpmFetchDenied) result = denied;
 	if (fetched == IpmFetchComplete && storage->scope == scope) result = disclose(storage, submit, &ticket);
 
-	clear_snapshot(storage, size);
+	ipm_storage_clear_snapshot(storage, size);
 	if (storage->phase == IpmStorageReading || storage->phase == IpmStorageDelivering)
 		storage->phase = ipm_storage_registered(storage) ? IpmStorageReady : IpmStorageQuarantined;
 	return result;
