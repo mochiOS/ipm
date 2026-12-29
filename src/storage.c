@@ -236,11 +236,12 @@ bool ipm_storage_current(const ipm_storage_t *storage, const ipm_storage_ticket_
 
 static bool permitted(ipm_storage_t *storage, ipm_storage_boundary_t boundary,
 		      const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
-	return ipm_storage_open(storage) && !storage->sealed &&
+	return ipm_storage_open(storage) && !storage->sealed && ipm_storage_same_limit(storage) &&
 	       storage->authorize(storage->context, boundary, submit, ticket) &&
 	       ipm_storage_open(storage) && !storage->sealed &&
 	       same_ref(submit->principal, storage->scope->config.owner) &&
-	       ipm_storage_current(storage, ticket) && ipm_time_permits(storage->limit);
+	       ipm_storage_current(storage, ticket) && ipm_storage_same_limit(storage) &&
+	       ipm_time_permits(storage->limit);
 }
 
 static bool valid_seal(const ipm_change_t *change, size_t count) {
@@ -365,6 +366,9 @@ ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *subm
 	if (ipm_cbor_read_array(&reader, &count) != IpmCborOk ||
 	    !read_ref(&reader, &file) || !same_ref(file, expected))
 		return denied;
+	storage->request_limit = storage->limit;
+	storage->request_deadline = storage->limit ? storage->limit->deadline : (ipm_eap1_deadline_t){0};
+
 	static const char read_name[] = "::ea::core::file_read";
 	if (count == 4 && operation(submit->operation, read_name, sizeof(read_name) - 1))
 		return ipm_storage_read(storage, submit, &reader, binding(storage));

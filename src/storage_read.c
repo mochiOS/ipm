@@ -32,11 +32,11 @@ static bool current(const ipm_storage_t *storage, const ipm_storage_ticket_t *ti
 	       same_ref(ticket->recipient, storage->scope->config.recipient);
 }
 
-static bool permitted(ipm_storage_t *storage, ipm_time_limit_t *limit, ipm_storage_boundary_t boundary,
+static bool permitted(ipm_storage_t *storage, ipm_storage_boundary_t boundary,
 		      const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
-	if (storage->limit != limit || !current(storage, ticket)) return false;
+	if (!ipm_storage_same_limit(storage) || !current(storage, ticket)) return false;
 	if (!storage->authorize(storage->context, boundary, submit, ticket)) return false;
-	return storage->limit == limit && current(storage, ticket) && ipm_time_permits(limit);
+	return ipm_storage_same_limit(storage) && current(storage, ticket) && ipm_time_permits(storage->limit);
 }
 
 /* 読み取り後に確認を失っても内容を残さない。保持するのは発行記録だけ。 */
@@ -85,7 +85,7 @@ static void record_verified(ipm_storage_t *storage, const ipm_storage_ticket_t *
 		storage->unverified_blocks = storage->blocks - first - ticket->blocks;
 }
 
-static ipm_ea01_result_t disclose(ipm_storage_t *storage, ipm_time_limit_t *limit,
+static ipm_ea01_result_t disclose(ipm_storage_t *storage,
 				  const ipm_ea01_submit_t *submit, const ipm_storage_ticket_t *ticket) {
 	const ipm_ea01_result_t denied = {IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
 	if (!current(storage, ticket)) return denied;
@@ -96,7 +96,7 @@ static ipm_ea01_result_t disclose(ipm_storage_t *storage, ipm_time_limit_t *limi
 		return (ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
 	}
 
-	if (!permitted(storage, limit, IpmStorageDisclose, submit, ticket) ||
+	if (!permitted(storage, IpmStorageDisclose, submit, ticket) ||
 	    !ipm_storage_begin_handoff(storage)) return denied;
 	record_verified(storage, ticket);
 	return deliver(storage, submit, ticket);
@@ -110,10 +110,9 @@ ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit
 		return denied;
 
 	ipm_ea01_scope_t *const scope = storage->scope;
-	ipm_time_limit_t *const limit = storage->limit;
 	ticket.serial = submit->serial;
 	storage->phase = IpmStorageReading;
-	if (!permitted(storage, limit, IpmStorageRead, submit, &ticket) ||
+	if (!permitted(storage, IpmStorageRead, submit, &ticket) ||
 	    storage->scope != scope || !ipm_storage_begin_handoff(storage)) {
 		if (storage->phase == IpmStorageReading) storage->phase = IpmStorageReady;
 		return denied;
@@ -132,7 +131,7 @@ ipm_ea01_result_t ipm_storage_read(ipm_storage_t *storage, const ipm_ea01_submit
 
 	ipm_ea01_result_t result = {IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDeviceFailure};
 	if (fetched == IpmFetchDenied) result = denied;
-	if (fetched == IpmFetchComplete && storage->scope == scope) result = disclose(storage, limit, submit, &ticket);
+	if (fetched == IpmFetchComplete && storage->scope == scope) result = disclose(storage, submit, &ticket);
 
 	clear_snapshot(storage, size);
 	if (storage->phase == IpmStorageReading || storage->phase == IpmStorageDelivering)

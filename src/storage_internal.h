@@ -8,6 +8,17 @@
 
 #include "storage.h"
 #include "ea01_gate.h"
+#include "clock_page.h"
+
+static inline bool ipm_storage_same_limit(const ipm_storage_t *storage) {
+	const ipm_time_limit_t *limit = storage->limit;
+	if (limit != storage->request_limit) return false;
+	if (!limit) return true;
+
+	const ipm_eap1_deadline_t *saved = &storage->request_deadline;
+	return saved->clock_epoch == limit->deadline.clock_epoch &&
+	       saved->not_before == limit->deadline.not_before && saved->expires_at == limit->deadline.expires_at;
+}
 
 /* 個別の受付枠を確保した後、媒体全体の遮断も確認する。 */
 static inline bool ipm_storage_begin_handoff(const ipm_storage_t *storage) {

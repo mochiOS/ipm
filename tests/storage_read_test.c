@@ -12,7 +12,7 @@
 #include <unistd.h>
 #endif
 
-enum change { None, Revoke, Stop, Remap, NewVersion, NewRecipient, ShortRead, Expire, RemoveLimit, ReplaceReader, DetachedScope, StopOnDelivery };
+enum change { None, Revoke, Stop, Remap, NewVersion, NewRecipient, ShortRead, Expire, RemoveLimit, ExtendLimit, ReplaceReader, DetachedScope, StopOnDelivery };
 
 struct reader {
 	struct fixture file;
@@ -67,6 +67,10 @@ static size_t fetch(void *context, const ipm_storage_ticket_t *ticket, uint8_t *
 	case DetachedScope: file->storage.scope = NULL; break;
 	case ReplaceReader: file->storage.reader.deliver = NULL; break;
 	case ShortRead: return size - 1;
+	case ExtendLimit:
+		file->storage.limit->deadline.expires_at++;
+		test->clock.sequence++;
+		break;
 	case Expire:
 		test->clock.sequence++;
 		test->clock.latest = 20;
@@ -150,7 +154,7 @@ static void ranges_and_authority(void) {
 }
 
 static void recheck_before_disclosure(void) {
-	const enum change changes[] = {Revoke, Stop, Remap, NewVersion, NewRecipient, ShortRead, Expire, RemoveLimit, ReplaceReader, DetachedScope};
+	const enum change changes[] = {Revoke, Stop, Remap, NewVersion, NewRecipient, ShortRead, Expire, RemoveLimit, ExtendLimit, ReplaceReader, DetachedScope};
 	static const uint8_t zero[sizeof(((ipm_storage_t *)0)->snapshot)];
 	for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); ++i) {
 		struct reader test;
@@ -159,7 +163,8 @@ static void recheck_before_disclosure(void) {
 		test.clock = (ipm_clock_page_t){.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
 			.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
 		ipm_time_limit_t limit = {.clock = {.page = &test.clock}, .deadline = {2, 12, 20}};
-		if (test.change == Expire || test.change == RemoveLimit) test.file.storage.limit = &limit;
+		if (test.change == Expire || test.change == RemoveLimit || test.change == ExtendLimit)
+			test.file.storage.limit = &limit;
 		Assert(read_request(&test.file, 1, 7, 11, 32, 1).outcome == IpmEa01OutcomeFailure);
 		Assert(test.reads == 1 && !test.deliveries);
 		Assert(!memcmp(test.file.storage.snapshot, zero, sizeof(zero)));
@@ -170,6 +175,7 @@ static void recheck_before_disclosure(void) {
 		if (test.change == Stop) check_stopped_scope(&test.file, IpmEa01ControlStopped);
 		if (test.change == Remap) expect_stop(&test.file, IpmEa01ControlQuarantined);
 		if (test.change == Expire) Assert(limit.closed);
+		if (test.change == ExtendLimit) Assert(limit.clock.sampled == 1 && !limit.closed);
 	}
 }
 

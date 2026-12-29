@@ -476,6 +476,33 @@ static void deadline_before_publication(void) {
 	Assert(!storage->sealed && test.calls == 1);
 }
 
+static void publication_keeps_accepted_limit(void) {
+	for (unsigned change = 0; change < 3; ++change) {
+		struct fixture test;
+		setup(&test);
+		ipm_clock_page_t page = {
+			.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
+			.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
+		ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
+		ipm_time_limit_t replacement = limit;
+		ipm_storage_t *file = &test.storage;
+		file->limit = &limit;
+		test.lost = true;
+		Assert(submit(&test, 1, 8, false, 512, 512).phase == IpmEa01IssuedUnknown);
+
+		page.sequence++;
+		if (change == 0) file->limit = NULL;
+		if (change == 1) file->limit = &replacement;
+		if (change == 2) limit.deadline.expires_at++;
+		Assert(complete(&test, 512, true));
+		Assert(!ipm_storage_publish(file));
+		Assert(file->phase == IpmStorageQuarantined && file->version == 1);
+		Assert(limit.clock.sampled == 1 && !replacement.clock.sampled);
+		Assert(submit(&test, 1, 8, false, 512, 512).outcome == IpmEa01OutcomeFailure);
+		Assert(test.calls == 1);
+	}
+}
+
 static void lost_write_needs_exact_evidence(void) {
 	struct fixture test;
 	setup(&test);
@@ -908,6 +935,7 @@ int main(void) {
 	RunTest(seal_waits_for_publication);
 	RunTest(seal_requires_unchanged_registration);
 	RunTest(deadline_before_publication);
+	RunTest(publication_keeps_accepted_limit);
 	RunTest(lost_write_needs_exact_evidence);
 	RunTest(input_must_stay_bound_until_handoff);
 	RunTest(changed_registration_blocks_publication);

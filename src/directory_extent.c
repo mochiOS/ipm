@@ -110,11 +110,26 @@ static bool copy_read(ipm_directory_port_t *port, uint8_t *destination) {
 		same_ref(file->request.principal, port->slot.owner) &&
 		ipm_storage_open(file) && ipm_storage_current(file, ticket) &&
 		authorize(port, IpmStorageDisclose, &file->request, ticket) &&
-		ipm_time_permits(file->limit) && ipm_storage_begin_handoff(file);
+		ipm_storage_same_limit(file) && ipm_time_permits(file->limit) && ipm_storage_begin_handoff(file);
 	if (allowed) memcpy(destination, body->output, sizeof(body->output));
 	ipm_ea01_finish_receive(&body->scope);
 	return allowed;
 }
+
+#ifdef IPM_TEST_DIRECTORY_STOP
+/* 退避後に別の期限を指定しても、その時計を読む前に開示を拒否する。 */
+static bool rejects_replacement_limit(ipm_directory_port_t *port) {
+	ipm_storage_t *file = &port->body.file;
+	ipm_time_limit_t *original = file->limit;
+	ipm_time_limit_t replacement = {0};
+	uint8_t output[IpmDirectoryContent] = {0};
+
+	file->limit = &replacement;
+	const bool copied = copy_read(port, output);
+	file->limit = original;
+	return !copied && !replacement.closed && !memcmp(output, (uint8_t[IpmDirectoryContent]){0}, sizeof(output));
+}
+#endif
 
 /* 成功結果の末尾の null を CBOR のバイト列に置き換える。本文は既にその直後にある。 */
 enum { ContentHeader = 3, ContentExtra = ContentHeader - 1 };
@@ -158,6 +173,7 @@ size_t ipm_directory_bind_extent(ipm_directory_port_t *port, ipm_ea01_source_t s
 	if (port->body.staged) {
 #ifdef IPM_TEST_DIRECTORY_STOP
 		/* 退避後に通常の停止処理を通す。引き渡し結果の確定までは停止完了にしない。 */
+		if (!rejects_replacement_limit(port)) return 0;
 		if (ipm_ea01_disconnect(file->scope) || !file->closed ||
 		    port->body.control.phase != IpmEa01ControlDraining) return 0;
 #endif
