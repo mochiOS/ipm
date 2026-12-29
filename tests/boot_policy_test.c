@@ -922,6 +922,42 @@ static void test_change_cost(void) {
 	check_change_cost(projected, sizeof(projected), BootCreate, true);
 }
 
+/* EA-T34。変更先を二段先に置いても、入口には変更対象が集約される。 */
+static void test_transitive_change_authority(void) {
+	uint8_t bytes[] = {
+		0x83, Context, U64, Transition, 0x80, PolicyResult, 0x85,
+		Load(0), Load(1), Load(2), Call(1), Return,
+		0x83, Context, U64, Transition, 0x80, PolicyResult, 0x85,
+		Load(0), Load(1), Load(2), Call(2), Return,
+		0x83, Context, U64, Transition, 0x80, PolicyResult, 0x88,
+		Load(2), Load(1), 0x82, 0x0b, 15, HostRead(BootCreate, 15),
+		DropValue, DropValue, Pass, Return,
+	};
+	ipm_boot_types_t types = exposed_types;
+	types.kind[15] = IpmLogical;
+	types.logical_ref = 16;
+	ipm_boot_function_t functions[3];
+	ipm_boot_code_t code = {0};
+	ipm_cbor_reader_t reader = {bytes, sizeof(bytes), 0};
+
+	for (size_t i = 0; i < 3; i++)
+		Assert(ipm_boot_declare(&reader, &functions[i]));
+	Assert(ipm_cbor_finish(&reader) == IpmCborOk);
+	Assert(ipm_boot_check_functions(functions, 3, &code, &types) == IpmBootOk);
+	Assert(functions[0].writes == (1u << IpmLogical));
+	Assert(functions[1].writes == functions[0].writes);
+	Assert(functions[2].writes == functions[0].writes);
+
+	/* 照会入口では変更用ハンドルを渡せない。 */
+	bytes[3] = View;
+	reader.offset = 0;
+	code.count = 0;
+	for (size_t i = 0; i < 3; i++)
+		Assert(ipm_boot_declare(&reader, &functions[i]));
+	Assert(ipm_boot_check_functions(functions, 3, &code, &types) != IpmBootOk);
+	Assert(code.count == 0);
+}
+
 static void test_projection_read_cost(void) {
 	const uint8_t bytes[] = {
 		ViewArg, 0x81, 18, PolicyResult, 0x8c,
@@ -963,6 +999,7 @@ static void test_projection_read_cost(void) {
 
 int main(void) {
 	RunTest(test_change_cost);
+	RunTest(test_transitive_change_authority);
 	RunTest(test_projection_read_cost);
 	RunTest(test_target_authority);
 	RunTest(test_subject_context);
