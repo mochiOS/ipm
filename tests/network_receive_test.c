@@ -173,6 +173,36 @@ static void close_with_receipt(ipm_receive_receipt_t receipt, ipm_ea01_outcome_t
 	Assert(receiver->policy.packets == 1 && receiver->policy.bytes == 3);
 }
 
+static void pending_receipt_keeps_its_clock(void) {
+	struct fixture test;
+	bind_peer(&test, (ipm_network_address_t){IpmIPv4, {192, 0, 2, 1}}, 2048, true);
+	ipm_network_receiver_t *receiver = &test.receiver;
+	ipm_clock_page_t page = {
+		.version = IpmClockVersion, .boot_epoch = 7, .epoch = 3, .sequence = 1,
+		.guarantees = 1, .earliest = 17, .latest = 19, .boundary_delay = 1};
+	ipm_time_limit_t original = {.clock = {.page = &page}, .deadline = {3, 12, 24}};
+	ipm_time_limit_t replacement = original;
+	receiver->policy.limit = &original;
+	Assert(ipm_network_arrive(receiver, adapter, &test.packet));
+	page.sequence++;
+	Assert(request(&test, 1, 9, 7) == IpmEa01IssuedUnknown);
+	Assert(receiver->pending_limit == &original);
+
+	/* 同じページと期限でも、標本の履歴を持たない読取状態には移さない。 */
+	page.sequence++;
+	receiver->policy.limit = &replacement;
+	Assert(!ipm_network_poll_receive(receiver));
+	Assert(test.cancelled && !replacement.clock.sampled && !replacement.closed);
+
+	receiver->policy.limit = &original;
+	test.cancelled = false;
+	test.receipt = IpmReceiveWithdrawn;
+	Assert(ipm_network_poll_receive(receiver));
+	Assert(test.cancelled && !receiver->pending_limit && !receiver->record);
+	Assert(test.records[0].result.outcome == IpmEa01OutcomeFailure);
+	Assert(receiver->policy.packets == 1 && receiver->policy.bytes == 3);
+}
+
 static void stopping_preserves_delivery_evidence(void) {
 	close_with_receipt(IpmReceiveDelivered, IpmEa01OutcomeSuccess);
 	close_with_receipt(IpmReceiveWithdrawn, IpmEa01OutcomeFailure);
@@ -471,6 +501,7 @@ int main(void) {
 #ifdef IPM_TEST_POSIX
 	RunTest(loopback_filters_before_disclosure);
 #endif
+	RunTest(pending_receipt_keeps_its_clock);
 	RunTest(stopping_preserves_delivery_evidence);
 	RunTest(closing_requires_control);
 	RunTest(receipt_never_discloses_twice);

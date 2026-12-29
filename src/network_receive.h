@@ -62,6 +62,7 @@ typedef struct ipm_network_receiver {
 	size_t length;
 	bool bound, closed;
 	ipm_receive_grant_t pending;
+	const struct ipm_time_limit *pending_limit;
 	ipm_ea01_record_t *record;
 	bool cancelling;
 	uint8_t snapshot[IpmDatagramLimit];

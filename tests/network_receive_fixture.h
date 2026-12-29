@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+#include "../src/clock_page.h"
 #include "../src/network_receive.h"
 #include "../src/tracked_frame.h"
 #include "network_test_frame.h"
@@ -169,9 +170,18 @@ static void exercise_network_receive(uint64_t epoch) {
 	    !one_datagram_charged(&receiver->registration)) finish(195);
 	network_request(&receiver->scope);
 	network_request(&receiver->scope);
+#ifdef IPM_TEST_NETWORK_STOP
+	/* 受領済みの第2版で期限の参照先を変更する。新しい時計には触れない。 */
+	ipm_time_limit_t replacement = {0};
+	receiver->policy.limit = &replacement;
+#endif
 	inbound.stale = true;
 	if (receiver->scope.retired_through || ipm_network_poll_receive(receiver) ||
 	    !receiver->record || receiver->record->result.phase != IpmEa01IssuedUnknown) finish(187);
+#ifdef IPM_TEST_NETWORK_STOP
+	if (!receiver->cancelling || replacement.closed || inbound.disclosures != 2) finish(187);
+	receiver->policy.limit = NULL;
+#endif
 	inbound.stale = false;
 	if (!ipm_network_poll_receive(receiver) || ipm_network_poll_receive(receiver) ||
 	    receiver->record || inbound.receipts != 1 || !one_datagram_charged(&receiver->registration)) finish(188);
@@ -225,7 +235,7 @@ static void exercise_network_receive(uint64_t epoch) {
 	network_request(&receiver->scope);
 	if (!receiver->closed || !inbound_empty() || inbound_packet(receiver)) finish(198);
 #ifdef IPM_TEST_NETWORK_STOP
-	if (inbound.requests != 3 || inbound.disclosures != 5 || inbound.receipts != 2 ||
+	if (inbound.requests != 3 || inbound.disclosures != 3 || inbound.receipts != 2 ||
 	    receiver->policy.packets || receiver->policy.bytes) finish(198);
 #elif defined(IPM_TEST_NETWORK_REPLAY)
 	if (inbound.requests != 3 || inbound.disclosures != 6 || inbound.receipts != 2 ||
@@ -236,6 +246,9 @@ static void exercise_network_receive(uint64_t epoch) {
 	    receiver->policy.packets != 1 || receiver->policy.bytes != 3) finish(198);
 #endif
 #ifdef IPM_TEST_NETWORK_STOP
+	if (receiver->pending_limit || receiver->cancelling) finish(198);
+	static const char clock_check[] = "IPM: UDP replacement clock ignored during receipt recovery\n";
+	call(Console, (uintptr_t)clock_check, sizeof(clock_check) - 1);
 	static const char message[] = "IPM: UDP stop settled by late receipt without refund\n";
 #else
 	static const char message[] = "IPM: revoked and unread datagrams discarded\n";

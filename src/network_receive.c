@@ -62,6 +62,12 @@ static bool same_disclosure(const ipm_receive_grant_t *a, const ipm_receive_gran
 	       same_window(a->deadline, b->deadline);
 }
 
+/* 同じ期限でも、発行時と異なる時計の読取状態を使わない。 */
+static bool pending_current(const ipm_network_receiver_t *receiver) {
+	return receiver->policy.limit == receiver->pending_limit && receiver_current(receiver) &&
+	       window_current(&receiver->policy, &receiver->pending);
+}
+
 /* 受付枠を保持したまま、発行時の記録だけを確定する。取消の申請自体は未配達の証拠にならない。 */
 static bool settle_receive(ipm_network_receiver_t *receiver) {
 	ipm_ea01_record_t *record = receiver->record;
@@ -72,9 +78,9 @@ static bool settle_receive(ipm_network_receiver_t *receiver) {
 
 	/* 一度撤回を始めたら、再認可や期限の変更で未読の本文を復活させない。 */
 	if (!receiver->cancelling) {
-		receiver->cancelling = !receiver_current(receiver) || !window_current(policy, sent) ||
+		receiver->cancelling = !pending_current(receiver) ||
 			!policy->authorize(policy->context, IpmReceiveDisclosure, sent) ||
-			!receiver_current(receiver) || !window_current(policy, sent) || !ipm_time_permits(policy->limit);
+			!pending_current(receiver) || !ipm_time_permits(policy->limit);
 	}
 
 	ipm_receive_grant_t receipt = {0};
@@ -86,6 +92,7 @@ static bool settle_receive(ipm_network_receiver_t *receiver) {
 		(ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeSuccess, IpmEa01ReasonNone} :
 		(ipm_ea01_result_t){IpmEa01Completed, IpmEa01OutcomeFailure, IpmEa01ReasonDenied};
 	receiver->pending = (ipm_receive_grant_t){0};
+	receiver->pending_limit = NULL;
 	receiver->record = NULL;
 	receiver->cancelling = false;
 	return true;
@@ -223,8 +230,9 @@ static ipm_ea01_result_t receive(void *context, const ipm_ea01_submit_t *request
 		return denied;
 
 	/* 受理後に権限を失った本文は再認可で復活させない。受付記録には結果だけを残す。 */
-	if (!current(receiver, &grant) || !policy->authorize(policy->context, IpmReceiveDisclosure, &grant) ||
-	    !current(receiver, &grant) || policy->limit != limit || !ipm_time_permits(limit) ||
+	if (policy->limit != limit || !current(receiver, &grant) ||
+	    !policy->authorize(policy->context, IpmReceiveDisclosure, &grant) ||
+	    policy->limit != limit || !current(receiver, &grant) || !ipm_time_permits(limit) ||
 	    !ipm_ea01_begin_handoff(&receiver->scope)) {
 		discard(receiver);
 		return denied;
@@ -234,6 +242,7 @@ static ipm_ea01_result_t receive(void *context, const ipm_ea01_submit_t *request
 	const ipm_cbor_span_t bytes = {receiver->snapshot, receiver->length};
 	if (policy->track) {
 		receiver->pending = grant;
+		receiver->pending_limit = limit;
 		receiver->record = record;
 		policy->track(policy->context, &grant, bytes);
 		discard(receiver);
