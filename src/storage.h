@@ -7,7 +7,7 @@
 #define IPM_STORAGE_H
 
 #include "ea01_dispatch.h"
-#include "eap1_status.h"
+#include "clock_page.h"
 #include "memory.h"
 
 enum { IpmStorageBlock = 512, IpmStorageLimit = 4096 };
@@ -138,8 +138,7 @@ typedef struct ipm_storage {
 	void *context;
 	struct ipm_time_limit *limit;
 	/* 一つの要求が複数の媒体操作にまたがっても、受理時の期限を維持する。 */
-	const struct ipm_time_limit *request_limit;
-	ipm_eap1_deadline_t request_deadline;
+	ipm_time_binding_t request_time;
 
 	bool closed;
 	/* 同じファイルの前回の同期通知を次の書き込みに流用しない。 */

@@ -369,8 +369,8 @@ ipm_ea01_result_t ipm_storage_issue(void *context, const ipm_ea01_submit_t *subm
 	if (ipm_cbor_read_array(&reader, &count) != IpmCborOk ||
 	    !read_ref(&reader, &file) || !same_ref(file, expected))
 		return denied;
-	storage->request_limit = storage->limit;
-	storage->request_deadline = storage->limit ? storage->limit->deadline : (ipm_eap1_deadline_t){0};
+
+	storage->request_time = ipm_time_capture(storage->limit);
 
 	static const char read_name[] = "::ea::core::file_read";
 	if (count == 4 && operation(submit->operation, read_name, sizeof(read_name) - 1))

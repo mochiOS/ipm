@@ -8,6 +8,8 @@
 
 #include "../src/directory_media.h"
 #include "../src/directory_layout.h"
+#include "../src/wire_write.h"
+#include "ea01.h"
 
 static ipm_device_table_t directory_devices;
 static ipm_data_volume_t disk;
@@ -30,14 +32,16 @@ static uint64_t report_directory(void) {
 		    (fault == FailedFlush && request.operation == IpmDataFlush));
 	page[4] = 2;
 	page[8] = 1;
-	page[16] = request.serial;
-	page[24] = request.lba;
-	page[25] = request.lba >> 8;
-	page[26] = request.lba >> 16;
-	page[32] = request.sectors;
-	page[36] = request.operation;
-	for (unsigned i = 0; i < 8; i++) page[40 + i] = disk.policy.boot_epoch >> (8 * i);
-	page[48] = disk.exchange + 1;
+	for (unsigned i = 0; i < 8; i++) {
+		page[16 + i] = (uint8_t)(request.serial >> (8 * i));
+		page[24 + i] = (uint8_t)(request.lba >> (8 * i));
+		page[40 + i] = (uint8_t)(disk.policy.boot_epoch >> (8 * i));
+		page[48 + i] = (uint8_t)((disk.exchange + 1) >> (8 * i));
+	}
+	for (unsigned i = 0; i < 4; i++) {
+		page[32 + i] = (uint8_t)(request.sectors >> (8 * i));
+		page[36 + i] = (uint8_t)(request.operation >> (8 * i));
+	}
 	if (fault == WrongExtent && request.operation == IpmDataWrite) page[24] ^= 1;
 	return DataSubmit;
 }

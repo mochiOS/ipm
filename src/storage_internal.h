@@ -11,13 +11,7 @@
 #include "clock_page.h"
 
 static inline bool ipm_storage_same_limit(const ipm_storage_t *storage) {
-	const ipm_time_limit_t *limit = storage->limit;
-	if (limit != storage->request_limit) return false;
-	if (!limit) return true;
-
-	const ipm_eap1_deadline_t *saved = &storage->request_deadline;
-	return saved->clock_epoch == limit->deadline.clock_epoch &&
-	       saved->not_before == limit->deadline.not_before && saved->expires_at == limit->deadline.expires_at;
+	return ipm_time_matches(&storage->request_time, storage->limit);
 }
 
 /* 読み取りと書き込みで共用する写しだけを消す。受付記録と照合値は残す。 */

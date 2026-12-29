@@ -6,6 +6,7 @@
 #ifndef IPM_DIRECTORY_H
 #define IPM_DIRECTORY_H
 
+#include "clock_page.h"
 #include "ea01_dispatch.h"
 
 struct ipm_directory;
@@ -77,6 +78,7 @@ typedef struct ipm_directory_policy {
 typedef struct ipm_directory {
 	const struct ipm_directory_slot *slot;
 	ipm_ea01_scope_t scope;
+	ipm_time_binding_t request_time;
 	size_t count;
 	uint64_t version;
 	bool closed;

@@ -35,6 +35,8 @@ struct fixture {
 	bool check_reference, permit_reference, stop_at_disclosure, short_reply;
 	ipm_ea01_ref_t expected;
 	ipm_clock_page_t *expire_at_disclosure;
+	ipm_clock_page_t *replacement_page;
+	bool extend_before_commit, extend_at_disclosure;
 	ipm_directory_status_t status;
 	ipm_directory_change_t last;
 	const ipm_directory_rule_t *rule;
@@ -44,6 +46,7 @@ struct fixture {
 };
 
 static void before_commit(struct fixture *test) {
+	if (test->extend_before_commit) test->limit->deadline.expires_at++;
 #ifdef IPM_TEST_CONCURRENCY
 	if (test->pause) {
 		pthread_barrier_wait(test->pause);
@@ -96,6 +99,7 @@ static ipm_directory_status_t store_name(void *context, const ipm_directory_chan
 	Assert(change->version == test->directory.version && change->parent.id == test->parent);
 	test->issued++;
 	test->last = *change;
+	if (test->replacement_page) test->limit->clock.page = test->replacement_page;
 	return test->status;
 }
 
@@ -429,17 +433,40 @@ static void last_version_cannot_wrap(void) {
 static void expired_unlink_keeps_the_name(void) {
 	struct fixture test;
 	prepare(&test);
-	ipm_clock_page_t page = {
+	ipm_clock_page_t clock_page = {
 		.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
 		.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
-	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
+	ipm_time_limit_t limit = {.clock = {.page = &clock_page}, .deadline = {2, 12, 20}};
 	test.limit = &limit;
 	Assert(bind_directory(&test, 20, 1));
 	Assert(!submit(&test, 1, 8, 1, "x", 1, 1));
-	page.sequence++;
-	page.latest = 20;
+	clock_page.sequence++;
+	clock_page.latest = 20;
 	Assert(submit(&test, 2, 9, 1, "x", 1, 0) == IpmEa01ReasonDenied);
 	Assert(test.entries[0].linked && test.directory.version == 1);
+}
+
+static void changing_deadline_prevents_handoff(void) {
+	struct fixture test;
+	prepare(&test);
+	ipm_clock_page_t clock_page = {
+		.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
+		.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
+	ipm_time_limit_t limit = {.clock = {.page = &clock_page}, .deadline = {2, 12, 20}};
+	test.limit = &limit;
+	Assert(bind_directory(&test, 20, 1));
+
+	test.extend_before_commit = true;
+	Assert(submit(&test, 1, 8, 1, "x", 1, 1) == IpmEa01ReasonDenied);
+	Assert(!test.issued && !test.directory.count && !limit.clock.sampled);
+
+	test.extend_before_commit = false;
+	limit.deadline.expires_at = 20;
+	Assert(!submit(&test, 2, 8, 1, "x", 1, 1));
+	clock_page.sequence++;
+	test.extend_before_commit = true;
+	Assert(submit(&test, 3, 9, 1, "x", 1, 0) == IpmEa01ReasonDenied);
+	Assert(test.issued == 1 && test.entries[0].linked && limit.clock.sampled == 1);
 }
 
 static void parents_have_separate_names_and_receipts(void) {
@@ -489,7 +516,8 @@ static bool disclose_created(void *context, const ipm_ea01_submit_t *request,
 		Assert(control_request(test, IpmEa01ControlStop, 3, 1, source) == NoRecord);
 	if (test->expire_at_disclosure) {
 		test->expire_at_disclosure->sequence++;
-		test->expire_at_disclosure->latest = 20;
+		if (test->extend_at_disclosure) test->limit->deadline.expires_at++;
+		else test->expire_at_disclosure->latest = 20;
 	}
 	return test->permit_reference;
 }
@@ -523,30 +551,36 @@ static void created_reference_is_not_replayed(void) {
 }
 
 static void denied_disclosure_preserves_creation(void) {
-	enum { Deny, Stop, ShortReply, Expire };
-	for (unsigned mode = Deny; mode <= Expire; ++mode) {
+	enum { Deny, Stop, ShortReply, Expire, Extend, ReplacePage };
+	for (unsigned mode = Deny; mode <= ReplacePage; ++mode) {
 		struct fixture test;
 		prepare(&test);
-		ipm_clock_page_t page = {
+		ipm_clock_page_t clock_page = {
 			.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
 			.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
-		ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
+		ipm_time_limit_t limit = {.clock = {.page = &clock_page}, .deadline = {2, 12, 20}};
 		test.check_reference = true;
 		test.permit_reference = mode != Deny;
 		test.stop_at_disclosure = mode == Stop;
 		test.short_reply = mode == ShortReply;
-		test.limit = mode == Expire ? &limit : NULL;
-		test.expire_at_disclosure = mode == Expire ? &page : NULL;
+		ipm_clock_page_t next = clock_page;
+		next.sequence++;
+		test.limit = mode >= Expire ? &limit : NULL;
+		test.replacement_page = mode == ReplacePage ? &next : NULL;
+		test.expire_at_disclosure = mode == Expire || mode == Extend ? &clock_page : NULL;
+		test.extend_at_disclosure = mode == Extend;
 		Assert(bind_directory(&test, 20, 1));
 		Assert(!submit(&test, 1, 8, 1, "x", 1, 1));
 		Assert(test.entries[0].linked && test.directory.version == 1);
 		Assert(test.directory.closed == test.stop_at_disclosure);
-		Assert(test.disclosures == (unsigned)!test.short_reply);
+		const unsigned disclosures = mode != ShortReply && mode != ReplacePage;
+		Assert(test.disclosures == disclosures);
+		if (mode == Extend || mode == ReplacePage) Assert(limit.clock.sampled == 1 && !limit.closed);
 
 		test.short_reply = false;
 		test.permit_reference = true;
 		Assert(!submit(&test, 1, 8, 1, "x", 1, 1));
-		Assert(test.issued == 1 && test.disclosures == (unsigned)(mode != ShortReply));
+		Assert(test.issued == 1 && test.disclosures == disclosures);
 	}
 }
 
@@ -874,10 +908,10 @@ static void clock_history_is_private(void) {
 	struct fixture a, b;
 	prepare(&a);
 	prepare_neighbor(&a, &b);
-	ipm_clock_page_t page = {
+	ipm_clock_page_t clock_page = {
 		.version = IpmClockVersion, .boot_epoch = 11, .epoch = 2, .sequence = 1,
 		.guarantees = 1, .earliest = 17, .latest = 18, .boundary_delay = 1};
-	ipm_time_limit_t first = {.clock = {.page = &page}, .deadline = {2, 12, 20}};
+	ipm_time_limit_t first = {.clock = {.page = &clock_page}, .deadline = {2, 12, 20}};
 	ipm_time_limit_t second = first;
 	a.limit = b.limit = &first;
 	Assert(bind_directory(&a, 20, 2));
@@ -954,5 +988,6 @@ int main(void) {
 	RunTest(changed_target_keeps_the_name);
 	RunTest(last_version_cannot_wrap);
 	RunTest(expired_unlink_keeps_the_name);
+	RunTest(changing_deadline_prevents_handoff);
 	return ipm_test_end();
 }

@@ -27,6 +27,7 @@ struct fixture {
 	ipm_ipc_transfer_t receipt;
 	ipm_ipc_receipt_t result;
 	bool cancelled, disclosed;
+	ipm_clock_page_t *disclosure_clock;
 	uint32_t denied, stop_at;
 };
 
@@ -50,6 +51,10 @@ static bool check(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority
 		  ipm_ea01_ref_t object, uint64_t offset, uint64_t length) {
 	struct fixture *test = context;
 	if (right == test->stop_at) stop(test, true);
+	if (right == IpmIpcSend && test->disclosure_clock) {
+		test->disclosure_clock->sequence++;
+		test->disclosure_clock = NULL;
+	}
 	if (test->denied & right || authority.generation != 1 || object.generation != 1) return false;
 	if (right == IpmIpcReceive) return holder.id == 2 && authority.id == 9 && object.id == 3;
 	if (holder.id != 1 || authority.id != 8) return false;
@@ -370,6 +375,26 @@ static void stop_with_full_ledgers(void) {
 	Assert(test.ipc.sent == 1 && test.ipc.bytes == 3);
 }
 
+/* 接続の確定と参照の開示には、それぞれ新しい時計の標本が必要。 */
+static void connect_timed(struct fixture *test, ipm_clock_page_t *page) {
+	test->disclosure_clock = page;
+	Assert(connect_channel(test));
+	Assert(test->disclosed && !test->disclosure_clock && !test->ipc.closed);
+}
+
+static void stopped_clock_hides_channel(void) {
+	struct fixture test;
+	ipm_clock_page_t page = {
+		.version = IpmClockVersion, .boot_epoch = 7, .epoch = 1, .sequence = 1, .guarantees = 1,
+		.earliest = 10, .latest = 11, .boundary_delay = 1};
+	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {1, 10, 20}};
+	configure(&test, 2, 6, true, &limit);
+	Assert(connect_channel(&test));
+	Assert(!test.disclosed && test.ipc.closed && limit.closed);
+	page.sequence++;
+	Assert(!ipm_ipc_replace(&test.ipc, publisher, update("_abc_", 0)));
+}
+
 static void expiry_before_receive(void) {
 	struct fixture test;
 	setup(&test, 2, 6);
@@ -378,7 +403,7 @@ static void expiry_before_receive(void) {
 		.earliest = 10, .latest = 11, .boundary_delay = 1};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {1, 10, 20}};
 	test.ipc.policy.limit = &limit;
-	Assert(connect_channel(&test));
+	connect_timed(&test, &page);
 	page.sequence++;
 	Assert(ipm_ipc_replace(&test.ipc, publisher, update("_abc_", 0)));
 	page.sequence++;
@@ -521,7 +546,7 @@ static void timed_transfer(unsigned scenario) {
 		.earliest = 10, .latest = 11, .boundary_delay = 1};
 	ipm_time_limit_t limit = {.clock = {.page = &page}, .deadline = {1, 10, 20}};
 	configure(&test, 2, 6, true, &limit);
-	Assert(connect_channel(&test));
+	connect_timed(&test, &page);
 	page.sequence++;
 	Assert(ipm_ipc_replace(&test.ipc, publisher, update("_abc_", 0)));
 	page.sequence++;
@@ -665,6 +690,7 @@ int main(void) {
 	RunTest(withdrawal_survives_reauthorization);
 	RunTest(generations_and_ranges);
 	RunTest(stop_with_full_ledgers);
+	RunTest(stopped_clock_hides_channel);
 	RunTest(expiry_before_receive);
 	RunTest(retired_endpoint);
 	RunTest(retired_control);

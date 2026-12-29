@@ -204,7 +204,8 @@ static bool allowed(ipm_directory_t *directory, const ipm_ea01_submit_t *submit,
 		return false;
 	if (action == IpmFileUnlink && !policy->can_unlink(policy->context, entry->file)) return false;
 
-	return current(directory, policy->directory, version) && ipm_time_permits(policy->limit);
+	return current(directory, policy->directory, version) &&
+	       ipm_time_matches(&directory->request_time, policy->limit) && ipm_time_permits(policy->limit);
 }
 
 /* 親の受付と対象の予約を保持したまま、確定した変更だけを名前表へ反映する。 */
@@ -272,10 +273,12 @@ ipm_ea01_ref_t ipm_directory_created(void *context, const ipm_ea01_submit_t *sub
 	const ipm_ea01_ref_t file = entry->file;
 	ipm_ea01_end_handoff(&directory->scope);
 	if (file.generation != version || !same_ref(entry->owner, source.principal) ||
+	    !ipm_time_matches(&directory->request_time, policy->limit) ||
 	    !policy->disclose(policy->context, submit, source, file) ||
 	    !current(directory, policy->directory, version) ||
 	    ipm_directory_file(directory, file, source.principal) != entry ||
-	    !ipm_time_permits(policy->limit) || !ipm_ea01_begin_handoff(&directory->scope))
+	    !ipm_time_matches(&directory->request_time, policy->limit) || !ipm_time_permits(policy->limit) ||
+	    !ipm_ea01_begin_handoff(&directory->scope))
 		return hidden;
 	return file;
 }
@@ -343,6 +346,7 @@ ipm_ea01_result_t ipm_directory_issue(void *context, const ipm_ea01_submit_t *su
 	parent = local_ref(parent, scope->config.reference_epoch);
 	if (!current(directory, parent, directory->version)) return denied;
 
+	directory->request_time = ipm_time_capture(directory->slot->policy.limit);
 	static const char remove[] = "::ea::core::file_unlink";
 	const ipm_cbor_span_t op = submit->operation;
 	if (count == 3 && op.len == sizeof(create_operation) - 1 && !memcmp(op.data, create_operation, op.len) &&

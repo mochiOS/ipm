@@ -96,6 +96,27 @@ typedef struct ipm_time_limit {
 	bool closed;
 } ipm_time_limit_t;
 
+/* 要求中は時計の標本だけを更新し、参照先と許可期間は受理時のままにする。 */
+typedef struct ipm_time_binding {
+	const ipm_time_limit_t *limit;
+	const volatile ipm_clock_page_t *page;
+	ipm_eap1_deadline_t deadline;
+} ipm_time_binding_t;
+
+static inline ipm_time_binding_t ipm_time_capture(const ipm_time_limit_t *limit) {
+	if (!limit) return (ipm_time_binding_t){0};
+	return (ipm_time_binding_t){limit, limit->clock.page, limit->deadline};
+}
+
+static inline bool ipm_time_matches(const ipm_time_binding_t *saved, const ipm_time_limit_t *limit) {
+	if (limit != saved->limit) return false;
+	if (!limit) return true;
+
+	return saved->page == limit->clock.page && saved->deadline.clock_epoch == limit->deadline.clock_epoch &&
+	       saved->deadline.not_before == limit->deadline.not_before &&
+	       saved->deadline.expires_at == limit->deadline.expires_at;
+}
+
 static inline bool ipm_time_permits(ipm_time_limit_t *limit) {
 	if (!limit) return true;
 	if (limit->closed) return false;

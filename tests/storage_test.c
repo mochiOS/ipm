@@ -477,7 +477,7 @@ static void deadline_before_publication(void) {
 }
 
 static void publication_keeps_accepted_limit(void) {
-	for (unsigned change = 0; change < 3; ++change) {
+	for (unsigned change = 0; change < 4; ++change) {
 		struct fixture test;
 		setup(&test);
 		ipm_clock_page_t page = {
@@ -494,6 +494,8 @@ static void publication_keeps_accepted_limit(void) {
 		if (change == 0) file->limit = NULL;
 		if (change == 1) file->limit = &replacement;
 		if (change == 2) limit.deadline.expires_at++;
+		ipm_clock_page_t next = page;
+		if (change == 3) limit.clock.page = &next;
 		Assert(complete(&test, 512, true));
 		Assert(!ipm_storage_publish(file));
 		Assert(file->phase == IpmStorageQuarantined && file->version == 1);
