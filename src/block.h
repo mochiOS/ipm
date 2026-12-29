@@ -202,9 +202,33 @@ static bool check_code_member(uint64_t epoch, uint32_t index, uint32_t count, ui
 	return ipm_code_matches(&target, rule, size);
 }
 
+/* 第2版の署名は mBoot に固定された一覧全体を対象とする。
+ * 制御ページは一件ずつ再利用し、最後の検査が終わるまで許可を返さない。 */
+static bool check_extended_code(uint64_t epoch, uint8_t rule[4096]) {
+	if (memcmp(page, "mBoot-CodeList-2", 16) || call(VerifyCodeRule, 84, 0) != 20)
+		return false;
+
+	uint32_t count = ipm_read_le32(page + 16);
+	if (count < 2 || count >= 448) return false;
+
+	uint64_t previous = 0;
+	size_t bytes = 8 + 20;
+	for (uint32_t i = 0; i < count; i++) {
+		uint64_t length = call3(CodeFetch, 3, i, epoch);
+		if (length < 102 || length > 4096) return false;
+
+		bytes += 4 + length;
+		if (bytes > (448 - count) * 4096) return false;
+		memcpy(rule, page, length);
+		if (!check_code_member(epoch, i, count, &previous, rule, length)) return false;
+	}
+	return true;
+}
+
 static bool check_boot_code(uint64_t epoch) {
 	uint8_t rules[4096];
 	uint64_t size = call3(CodeFetch, 2, 0, epoch);
+	if (size == 84) return check_extended_code(epoch, rules);
 	if (size < 166 || size > sizeof(rules) || call(VerifyCodeRule, size, 0) != size - 64)
 		return false;
 
