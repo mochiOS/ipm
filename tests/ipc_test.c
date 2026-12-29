@@ -26,7 +26,7 @@ struct fixture {
 	unsigned copies, polls;
 	ipm_ipc_transfer_t receipt;
 	ipm_ipc_receipt_t result;
-	bool cancelled, disclosed;
+	bool cancelled, disclosed, remove_limit;
 	ipm_clock_page_t *disclosure_clock;
 	uint32_t denied, stop_at;
 };
@@ -51,6 +51,7 @@ static bool check(void *context, ipm_ea01_ref_t holder, ipm_ea01_ref_t authority
 		  ipm_ea01_ref_t object, uint64_t offset, uint64_t length) {
 	struct fixture *test = context;
 	if (right == test->stop_at) stop(test, true);
+	if (right == IpmIpcReceive && test->remove_limit) test->ipc.policy.limit = NULL;
 	if (right == IpmIpcSend && test->disclosure_clock) {
 		test->disclosure_clock->sequence++;
 		test->disclosure_clock = NULL;
@@ -572,7 +573,7 @@ static void timed_receipts(void) {
 }
 
 static void changed_clock_stops_delivery(void) {
-	for (unsigned change = 0; change < 4; ++change) {
+	for (unsigned change = 0; change < 5; ++change) {
 		struct fixture test;
 		ipm_clock_page_t page = {
 			.version = IpmClockVersion, .boot_epoch = 7, .epoch = 1, .sequence = 1, .guarantees = 1,
@@ -596,10 +597,13 @@ static void changed_clock_stops_delivery(void) {
 		if (change == 1) limit.deadline.expires_at++;
 		if (change == 2) limit.clock.page = &other;
 		if (change == 3) test.ipc.policy.limit = &replacement;
+		test.remove_limit = change == 4;
 		Assert(!ipm_ipc_poll(&test.ipc));
 		Assert(test.ipc.closed && test.cancelled && test.ipc.awaiting && test.polls == 1);
-		Assert(limit.clock.sampled == original.clock.sampled && replacement.clock.sampled == original.clock.sampled);
+		Assert(limit.clock.sampled == (change == 4 ? page.sequence : original.clock.sampled));
+		Assert(replacement.clock.sampled == original.clock.sampled);
 
+		test.remove_limit = false;
 		limit = original;
 		test.ipc.policy.limit = &limit;
 		test.cancelled = false;
