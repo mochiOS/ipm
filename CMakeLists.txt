@@ -65,7 +65,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian device exec_review frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network network_open network_receive repair invariant stream)
+foreach (test_name IN ITEMS endian byte_range device exec_review frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network network_open network_receive repair invariant stream)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
@@ -182,6 +182,18 @@ endif ()
 if (UNIX)
     add_executable(ipm_invariant_benchmark EXCLUDE_FROM_ALL tests/invariant_benchmark.c)
     target_link_libraries(ipm_invariant_benchmark PRIVATE ipm_core)
+
+    # ホストの libc と区別し、ゲストと同じコピーと比較を測る。
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        add_executable(ipm_code_rule_benchmark EXCLUDE_FROM_ALL
+                tests/code_rule_benchmark.c src/code_rule.c src/endian.c)
+        target_include_directories(ipm_code_rule_benchmark PRIVATE include)
+        target_compile_options(ipm_code_rule_benchmark PRIVATE
+                -Os -fno-builtin -ffreestanding -fno-pie -mno-red-zone -mgeneral-regs-only -fno-stack-protector)
+        target_link_options(ipm_code_rule_benchmark PRIVATE -no-pie)
+        target_compile_definitions(ipm_code_rule_benchmark PRIVATE
+                memcpy=ipm_copy memcmp=ipm_compare memmove=ipm_move memset=ipm_fill)
+    endif ()
 
     add_executable(ipm_relation_benchmark EXCLUDE_FROM_ALL tests/relation_benchmark.c)
     target_link_libraries(ipm_relation_benchmark PRIVATE ipm_core)

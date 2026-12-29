@@ -6,6 +6,8 @@
 #ifndef IPM_PLATFORM_H
 #define IPM_PLATFORM_H
 
+#include "byte_range.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -82,9 +84,7 @@ static uint8_t page[4096] __attribute__((section(".ea_control"), used));
 
 /* 制御ページなどの可変長コピーは各呼出し元に複製しない。 */
 __attribute__((noinline)) void *memcpy(void *dest, const void *src, size_t len) {
-	uint8_t *out = dest;
-	const uint8_t *in = src;
-	for (size_t i = 0; i < len; i++) out[i] = in[i];
+	ipm_copy_bytes(dest, src, len);
 	return dest;
 }
 
@@ -108,12 +108,7 @@ void *memset(void *dest, int value, size_t len) {
 }
 
 int memcmp(const void *left, const void *right, size_t len) {
-	const uint8_t *a = left;
-	const uint8_t *b = right;
-	for (size_t i = 0; i < len; i++) {
-		if (a[i] != b[i]) return (int)a[i] - (int)b[i];
-	}
-	return 0;
+	return ipm_compare_bytes(left, right, len);
 }
 
 static uint64_t call3(uint64_t number, uint64_t arg0, uint64_t arg1, uint64_t arg2) {
