@@ -1168,6 +1168,11 @@ static ipm_memory_capability_t serve(
 				selected = &process.acceptance;
 #endif
 			} else {
+				/* 終了後に親が受信結果を再照会した場合も、未確定の受領票を先に回収する。 */
+				const ipm_ipc_peer_t peer = {sender, port};
+				if (process.phase == ProcessRequested && process_ipc.awaiting &&
+				    ipm_ipc_resolve(&process_ipc, process.epoch, peer) == &process_ipc.receiver)
+					retire_process(&process);
 				serve_process_ipc(&process, port, sender, frame, size);
 				continue;
 			}
