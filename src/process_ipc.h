@@ -85,6 +85,10 @@ static bool stop_process_ipc(void) {
 	const bool queued = ipc->pending.serial != 0;
 	const uint64_t sent = ipc->sent, bytes = ipc->bytes, received = ipc->received;
 	if (!ipm_ipc_stop(ipc) || ipc->sent != sent || ipc->bytes != bytes) return false;
+	if (ipc->received != received) {
+		static const char confirmed[] = "IPM application delivery confirmed on stop\n";
+		call(Console, (uintptr_t)confirmed, sizeof(confirmed) - 1);
+	}
 	if (queued && !received) report_cancelled(ipc);
 	return true;
 }
