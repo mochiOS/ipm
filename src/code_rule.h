@@ -19,6 +19,9 @@ typedef struct ipm_code_page {
 	const uint8_t *candidate;
 } ipm_code_page_t;
 
+/* 署名された一覧の版と件数から、長さ欄を含む転送可能なサイズを返す。 */
+size_t ipm_code_list_limit(const uint8_t header[20]);
+
 typedef struct ipm_code_reader {
 	uint8_t *control;
 	uint64_t (*fetch)(uint64_t selector, uint32_t index, uint64_t epoch);

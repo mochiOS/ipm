@@ -222,14 +222,13 @@ static uint64_t fetch_code_part(uint64_t selector, uint32_t index, uint64_t epoc
 	return call3(CodeFetch, selector, index, epoch);
 }
 
-/* 第2版の署名は mBoot に固定された一覧全体を対象とする。
+/* 拡張一覧の署名は mBoot に固定された一覧全体を対象とする。
  * 制御ページは一件ずつ再利用し、最後の検査が終わるまで許可を返さない。 */
 static bool check_extended_code(uint64_t epoch, uint8_t rule[4096]) {
-	if (memcmp(page, "mBoot-CodeList-2", 16) || call(VerifyCodeRule, 84, 0) != 20)
-		return false;
-
+	if (call(VerifyCodeRule, 84, 0) != 20) return false;
+	size_t limit = ipm_code_list_limit(page);
+	if (!limit) return false;
 	uint32_t count = ipm_read_le32(page + 16);
-	if (count < 2 || count >= 448) return false;
 
 	code_review_t review;
 	review.target = (ipm_code_page_t){0};
@@ -240,7 +239,7 @@ static bool check_extended_code(uint64_t epoch, uint8_t rule[4096]) {
 		if (!length) return false;
 
 		bytes += 4 + length;
-		if (bytes > (448 - count) * 4096) return false;
+		if (bytes > limit) return false;
 		if (!check_code_target(epoch, i, count, &review, rule, length)) return false;
 	}
 	return true;

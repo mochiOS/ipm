@@ -10,6 +10,17 @@
 
 enum { PageBytes = 4096, HeaderBytes = 96, MaxEdits = 256 };
 
+size_t ipm_code_list_limit(const uint8_t header[20]) {
+	if (!header) return 0;
+	uint32_t count = ipm_read_le32(header + 16);
+	if (count < 2 || count >= 448) return 0;
+
+	/* 第3版は申請元が規則を退避する。転送先と候補は同じ448ページ内に限る。 */
+	if (!memcmp(header, "mBoot-CodeList-3", 16)) return 447 * PageBytes;
+	if (!memcmp(header, "mBoot-CodeList-2", 16)) return (448 - count) * PageBytes;
+	return 0;
+}
+
 /* 対象情報の16バイトは署名規則と独立に照合するため、制御ページの先頭に残す。
  * 旧版への切り替えは同じ申請の間だけ記憶する。 */
 size_t ipm_fetch_code_member(ipm_code_reader_t *reader, uint32_t index, uint8_t rule[4096]) {

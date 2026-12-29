@@ -119,7 +119,23 @@ static void remembers_legacy_reader_for_one_review(void) {
 	Assert(!ipm_fetch_code_member(&reader, 404, fetched) && calls == 3);
 }
 
+static void limits_the_transfer_and_the_candidate_count(void) {
+	uint8_t header[20] = "mBoot-CodeList-2";
+	for (unsigned count = 0; count <= 448; count++) {
+		header[16] = (uint8_t)count;
+		header[17] = (uint8_t)(count >> 8);
+		bool valid = count >= 2 && count < 448;
+		header[15] = '2';
+		Assert(ipm_code_list_limit(header) == (valid ? (448 - count) * 4096 : 0));
+		header[15] = '3';
+		Assert(ipm_code_list_limit(header) == (valid ? 447 * 4096 : 0));
+		header[15] = '4';
+		Assert(!ipm_code_list_limit(header));
+	}
+}
+
 int main(void) {
+	RunTest(limits_the_transfer_and_the_candidate_count);
 	RunTest(checks_code_fetch_sizes);
 	RunTest(remembers_legacy_reader_for_one_review);
 	RunTest(binds_target_and_entire_page);
