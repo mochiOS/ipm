@@ -11,7 +11,7 @@
 struct fixture {
 	uint64_t count;
 	uint64_t decisions;
-	uint64_t last_index;
+	uint64_t last_page;
 	bool mismatch;
 	bool unordered;
 };
@@ -32,32 +32,33 @@ static uint64_t exchange(void *context, ipm_boot_code_operation_t operation, uin
 		return 16;
 	}
 	Assert(domain == 5);
-	if (operation == IpmBootCodePage) {
+	if (operation == IpmBootCodeRange) {
 		Assert(value < test->count);
-		test->last_index = value;
-		put(page, 0x10000 + (test->unordered ? 0 : value * 4096));
-		return 8;
+		put(page, test->unordered ? 0x10000 : 0x10000 + value * 0x10000);
+		put(page + 8, test->unordered ? 0x11000 : 0x13000 + value * 0x10000);
+		return 16;
 	}
 	if (operation == IpmBootCodeDecide) {
-		Assert(value == test->count);
+		Assert(value == test->count * (test->unordered ? 1 : 3));
 		test->decisions++;
 		return 0;
 	}
 	Assert(value >= 0x10000);
+	test->last_page = value;
 	memset(page, (int)((value - 0x10000) / 4096), 4096);
 	if (operation == IpmBootCodeLoaded && test->mismatch && value == 0x11000) page[4095] ^= 1;
 	return 4096;
 }
 
 static void verifies_every_page_before_publication(void) {
-	struct fixture test = {.count = 3};
+	struct fixture test = {.count = 1};
 	uint8_t page[4096], original[4096];
 	Assert(ipm_boot_code_review(7, page, original, exchange, &test));
-	Assert(test.decisions == 1 && test.last_index == 2);
+	Assert(test.decisions == 1 && test.last_page == 0x12000);
 
-	test = (struct fixture){.count = 3, .mismatch = true};
+	test = (struct fixture){.count = 1, .mismatch = true};
 	Assert(!ipm_boot_code_review(7, page, original, exchange, &test));
-	Assert(test.decisions == 0 && test.last_index == 1);
+	Assert(test.decisions == 0 && test.last_page == 0x11000);
 }
 
 static void rejects_incomplete_or_unordered_inventory(void) {
@@ -66,7 +67,7 @@ static void rejects_incomplete_or_unordered_inventory(void) {
 	Assert(ipm_boot_code_review(7, page, original, exchange, &test));
 	Assert(test.decisions == 0);
 
-	test = (struct fixture){.count = 3, .unordered = true};
+	test = (struct fixture){.count = 2, .unordered = true};
 	Assert(!ipm_boot_code_review(7, page, original, exchange, &test));
 	Assert(test.decisions == 0);
 	Assert(!ipm_boot_code_review(0, page, original, exchange, &test));

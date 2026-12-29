@@ -32,7 +32,7 @@ static inline uint64_t ipm_boot_code_call(void *context, ipm_boot_code_operation
 	(void)buffer;
 	switch (operation) {
 	case IpmBootCodeInventory: return call3(ReadCodeImage, 0, value, 3);
-	case IpmBootCodePage: return call3(ReadCodeImage, domain, value, 4);
+	case IpmBootCodeRange: return call3(ReadCodeImage, domain, value, 4);
 	case IpmBootCodeOriginal: return call3(ReadCodeImage, domain, value, 1);
 	case IpmBootCodeLoaded: return call3(ReadCodeImage, domain, value, 2);
 	case IpmBootCodeDecide: return call3(BootCodeDecide, domain, value, epoch);

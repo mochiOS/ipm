@@ -10,7 +10,7 @@
 
 typedef enum ipm_boot_code_operation {
 	IpmBootCodeInventory,
-	IpmBootCodePage,
+	IpmBootCodeRange,
 	IpmBootCodeOriginal,
 	IpmBootCodeLoaded,
 	IpmBootCodeDecide,

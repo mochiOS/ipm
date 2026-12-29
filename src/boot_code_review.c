@@ -19,21 +19,28 @@ bool ipm_boot_code_review(uint64_t epoch, uint8_t page[4096], uint8_t original[4
 
 		const uint64_t domain = ipm_read_le64(page);
 		const uint64_t count = ipm_read_le64(page + 8);
-		if (!domain || !count || count > 131072) return false;
+		if (!domain || !count || count > 8) return false;
 
-		uint64_t previous = 0;
+		uint64_t previous_end = 0;
+		uint64_t total = 0;
 		for (uint64_t index = 0; index < count; ++index) {
-			if (io(context, IpmBootCodePage, domain, index, epoch, page) != 8) return false;
-			const uint64_t guest_page = ipm_read_le64(page);
-			if (guest_page & 4095 || (index && guest_page <= previous)) return false;
-			previous = guest_page;
+			if (io(context, IpmBootCodeRange, domain, index, epoch, page) != 16) return false;
+			const uint64_t first = ipm_read_le64(page);
+			const uint64_t end = ipm_read_le64(page + 8);
+			if ((first | end) & 4095 || first >= end || (index && first <= previous_end)) return false;
+			const uint64_t pages = (end - first) / 4096;
+			if (pages > 131072 - total) return false;
+			total += pages;
+			previous_end = end;
 
-			if (io(context, IpmBootCodeOriginal, domain, guest_page, epoch, page) != 4096) return false;
-			ipm_copy_bytes(original, page, 4096);
-			if (io(context, IpmBootCodeLoaded, domain, guest_page, epoch, page) != 4096 ||
-			    ipm_compare_bytes(original, page, 4096)) return false;
+			for (uint64_t guest_page = first; guest_page < end; guest_page += 4096) {
+				if (io(context, IpmBootCodeOriginal, domain, guest_page, epoch, page) != 4096) return false;
+				ipm_copy_bytes(original, page, 4096);
+				if (io(context, IpmBootCodeLoaded, domain, guest_page, epoch, page) != 4096 ||
+				    ipm_compare_bytes(original, page, 4096)) return false;
+			}
 		}
-		if (io(context, IpmBootCodeDecide, domain, count, epoch, page) != 0) return false;
+		if (io(context, IpmBootCodeDecide, domain, total, epoch, page) != 0) return false;
 	}
 	return io(context, IpmBootCodeInventory, 0, 8, epoch, page) == 0;
 }
