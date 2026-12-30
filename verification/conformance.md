@@ -3080,8 +3080,12 @@ IOMMU の DMA 除外はこれらの区間を含むが、CPU の書き込み禁�
 IPM は50件ずつ全件を照合し、最後の件まで合格した場合だけ mBoot がまとめて公開する。
 `exec_review_test` は417件の最終バッチの改変を拒否する。AMD SVM と仮想 AMD IOMMU の
 `isolated-nvme-code-alt-linux-test` は1ページの初期ユーザーコードについて、署名確認、
-凍結、IPM の承認、公開、ドライバー終了の順序を検査する。実機での DMA 停止時間、
-複数の初期ユーザーコード領域、Linux の追加モジュールと全ドライバーは未検証である。
+凍結、IPM の承認、公開、ドライバー終了の順序を検査する。
+`isolated-nvme-code-alt-linux-pair-test` は同じ Linux イメージを使う2つの Driver VM で、
+所有者別に署名した変更規則と実行一覧を選び、IPM が各 VM の初期ユーザーコード1ページを
+順番に承認する。AMD SVM と仮想 AMD IOMMU で2台の NVMe の読み取り、DMA 回収と隔離を
+確認した。実機での DMA 停止時間、1つの VM 内の複数の初期ユーザーコード領域、
+異なる Linux イメージの併用、追加モジュールと全ドライバーは未検証である。
 
 拡張一覧では IPM が制御ページを1件ずつ再利用し、全件に合格した時だけ許可を返す。
 `nvme-code-alt-linux-reject` では環境変数 `MBOOT_TEST_REJECT_MEMBER` に
