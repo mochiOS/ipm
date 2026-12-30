@@ -980,6 +980,7 @@ static ipm_memory_capability_t serve(
 		finish(47);
 #endif
 	ipm_exec_review_t exec;
+	ipm_exec_review_t linux_exec = {.boot_epoch = boot_clock.boot_epoch};
 	if (!state.gate_closed || state.permanent_closed || state.published ||
 	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop, boot_clock.boot_epoch, &exec))
 		finish(42);
@@ -1043,6 +1044,11 @@ static ipm_memory_capability_t serve(
 			continue;
 		}
 #endif
+		/* Linux の実行候補は、直接割り当て中も署名済み一覧と全ページを照合する。 */
+		if (ready == LinuxExecSubmit && isolated.count) {
+			if (decide_linux_exec(&linux_exec) != 0) finish(42);
+			continue;
+		}
 #ifdef IPM_SYSTEM_QUERY
 		/* mBoot からの起床理由。メールボックスのペイロードとしては受理しない。 */
 #ifdef IPM_PRIVATE_APPLICATION

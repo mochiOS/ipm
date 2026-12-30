@@ -291,6 +291,7 @@ static uint64_t decide_code(uint64_t epoch) {
 }
 
 enum { ExecSubmit = 0x45410119, ExecRead = 0x4541011a, ExecDecide = 0x4541011b };
+enum { LinuxExecSubmit = 0x45410160, LinuxExecRead = 0x45410161, LinuxExecDecide = 0x45410162 };
 
 static uint64_t read_exec_batch(void *context, uint64_t cursor, uint64_t epoch, uint64_t serial) {
 	(void)context;
@@ -300,6 +301,17 @@ static uint64_t read_exec_batch(void *context, uint64_t cursor, uint64_t epoch, 
 static uint64_t decide_exec(ipm_exec_review_t *review) {
 	const bool valid = ipm_exec_review(review, page, read_exec_batch, NULL);
 	return call3(ExecDecide, valid ? 1 : 0, review->boot_epoch, review->serial);
+}
+
+static uint64_t read_linux_exec_batch(void *context, uint64_t cursor, uint64_t epoch, uint64_t serial) {
+	(void)context;
+	return call3(LinuxExecRead, cursor, epoch, serial);
+}
+
+/* 全区間の測定値を確認した後、一度だけ公開判定を送る。 */
+static uint64_t decide_linux_exec(ipm_exec_review_t *review) {
+	const bool valid = ipm_exec_review(review, page, read_linux_exec_batch, NULL);
+	return call3(LinuxExecDecide, valid ? 1 : 0, review->boot_epoch, review->serial);
 }
 
 /* 予約表が所有者を参照する間、両方の管理情報を受信ループで保持する。 */

@@ -71,6 +71,21 @@ static void incomplete_or_changed_pages(void) {
 	}
 }
 
+static void full_linux_batch_waits_for_the_last_page(void) {
+	struct fixture test = {
+		.total = 417,
+		.change_batch = 9,
+		.change_byte = IpmExecHeader + 48,
+	};
+	ipm_exec_review_t review = {.boot_epoch = 43};
+	Assert(!ipm_exec_review(&review, test.page, read_batch, &test));
+	Assert(test.calls == 9 && review.serial == 1);
+
+	test.calls = test.change_batch = 0;
+	Assert(ipm_exec_review(&review, test.page, read_batch, &test));
+	Assert(test.calls == 9 && review.serial == 2);
+}
+
 static void bounds(void) {
 	ipm_exec_review_t review = {0};
 	struct fixture test = {.total = IpmExecLimit};
@@ -88,6 +103,7 @@ static void bounds(void) {
 int main(void) {
 	RunTest(every_batch_is_bound);
 	RunTest(incomplete_or_changed_pages);
+	RunTest(full_linux_batch_waits_for_the_last_page);
 	RunTest(bounds);
 	return ipm_test_end();
 }
