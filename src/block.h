@@ -457,7 +457,8 @@ static uint64_t confirm_quarantine(const ipm_device_lease_t *lease, uint64_t epo
 }
 
 static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *frames,
-			   struct desktop_memory *desktop_memory, uint64_t boot_epoch, ipm_exec_review_t *exec) {
+			   struct desktop_memory *desktop_memory, uint64_t boot_epoch,
+			   ipm_exec_review_t *exec, ipm_exec_review_t *linux_exec) {
 	*exec = (ipm_exec_review_t){.boot_epoch = boot_epoch};
 	ipm_device_review_t review = {.boot_epoch = boot_epoch};
 	if (!bind_devices(boot_epoch)) return false;
@@ -473,8 +474,12 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	if (block_lease && result == ExecSubmit)
 		result = decide_exec(exec);
 	while (!block_lease) {
-		if (result == ExecSubmit)
+		if (result == CodeSubmit && isolated.count)
+			result = decide_code(boot_epoch);
+		else if (result == ExecSubmit)
 			result = decide_exec(exec);
+		else if (result == LinuxExecSubmit && isolated.count)
+			result = decide_linux_exec(linux_exec);
 		else if (result == WindowReview && display_lease) {
 #ifdef IPM_TEST_WINDOW_MOVED
 			/* 機器やマッピングは操作せず、2回目の申請で台帳の不一致を再現する。 */
@@ -533,9 +538,6 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	}
 	if (display_lease) return false;
 	if (!isolated.count) return result == 0;
-
-	if (result == CodeSubmit)
-		result = decide_code(boot_epoch);
 
 	for (size_t i = 0; i < isolated.count; ++i) {
 		const ipm_device_lease_t *lease = isolated.leases[i];

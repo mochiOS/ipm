@@ -982,7 +982,7 @@ static ipm_memory_capability_t serve(
 	ipm_exec_review_t exec;
 	ipm_exec_review_t linux_exec = {.boot_epoch = boot_clock.boot_epoch};
 	if (!state.gate_closed || state.permanent_closed || state.published ||
-	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop, boot_clock.boot_epoch, &exec))
+	    state.generation != initial_revision || !accept_devices(info, &frames, &desktop, boot_clock.boot_epoch, &exec, &linux_exec))
 		finish(42);
 
 	/* mBoot の Ready 応答後に限り、初期準備からの遷移を観測できる。 */
