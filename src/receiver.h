@@ -30,6 +30,9 @@
 #include "eap1_status.h"
 #include "ipm_endian.h"
 #include "platform.h"
+#ifdef IPM_PRIVATE_APPLICATION
+#include "private_endpoint.h"
+#endif
 #include "status_stream.h"
 #ifdef IPM_TEST_QUERY_BUSY
 #include "../tests/guest_timing.h"
@@ -1042,6 +1045,16 @@ static ipm_memory_capability_t serve(
 #endif
 #ifdef IPM_SYSTEM_QUERY
 		/* mBoot からの起床理由。メールボックスのペイロードとしては受理しない。 */
+#ifdef IPM_PRIVATE_APPLICATION
+		if (ready == PrivateErased) {
+			if (!private_erased()) finish(42);
+			continue;
+		}
+		if (ready == PrivateReview) {
+			if (!private_review(session->boot_epoch)) private_stop();
+			continue;
+		}
+#endif
 		if (ready == ExecSubmit && !isolated.count && !block_lease) {
 			if (decide_exec(&exec) != 0) finish(42);
 			continue;

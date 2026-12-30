@@ -8,6 +8,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 set(IPM_CORE_SOURCES
         src/endian.c
+        src/protected.c
         src/device.c
         src/device_review.c
         src/exec_review.c
@@ -66,7 +67,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian byte_range boot_code_review device exec_review frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network network_open network_receive repair invariant stream)
+foreach (test_name IN ITEMS endian protected byte_range boot_code_review device exec_review frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network network_open network_receive repair invariant stream)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
@@ -233,6 +234,25 @@ target_compile_definitions(ipm_domain PRIVATE IPM_MAPPING_LIMIT=${IPM_MAPPING_LI
 
 set(memory_recovery OFF)
 set(IPM_RECOVERY "" CACHE STRING "Recovery VM notification contract")
+set(IPM_PRIVATE_IMAGE "" CACHE FILEPATH "Protected Application ELF")
+set(IPM_PRIVATE_POLICY "" CACHE FILEPATH "Fixed method budgets for the protected Application")
+if (IPM_PRIVATE_IMAGE OR IPM_PRIVATE_POLICY)
+    if (NOT IPM_PRIVATE_IMAGE OR NOT IPM_PRIVATE_POLICY OR IPM_PROCESS_IMAGE OR NOT IPM_MNU_QUERIES)
+        message(FATAL_ERROR "Missing or conflicting protected Application inputs")
+    endif ()
+    file(SIZE "${IPM_PRIVATE_POLICY}" policy_size)
+    if (policy_size LESS 68 OR policy_size GREATER 440)
+        message(FATAL_ERROR "Invalid private policy size")
+    endif ()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${IPM_PRIVATE_IMAGE}" "${IPM_PRIVATE_POLICY}")
+    file(SHA256 "${IPM_PRIVATE_IMAGE}" digest)
+    file(READ "${IPM_PRIVATE_POLICY}" policy HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," bytes "${digest}${policy}")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/private_plan.inc" CONTENT "${bytes}\n")
+    target_include_directories(ipm_domain PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(ipm_domain PRIVATE IPM_PRIVATE_APPLICATION)
+endif ()
+
 set(IPM_PROCESS_IMAGE "" CACHE FILEPATH "Signed application template")
 set(IPM_APPLICATION_SHARE "" CACHE STRING "Signed application sharing contract")
 if (NOT IPM_APPLICATION_SHARE STREQUAL "")
