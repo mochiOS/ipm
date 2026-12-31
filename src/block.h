@@ -172,7 +172,9 @@ static bool quarantine_device(const ipm_device_lease_t *lease) {
 
 static bool code_owner(uint32_t domain) {
 	/* 機器なしの System は mBoot が起動時に固定した主体だけを許可する。 */
-	if (!isolated.count && !block_lease) return domain == 1;
+	if (block_lease)
+		return domain == 5 && !isolated.count && block_lease->phase == IpmDeviceIssued;
+	if (!isolated.count) return domain == 1;
 
 	for (size_t i = 0; i < isolated.count; i++) {
 		const ipm_device_lease_t *lease = isolated.leases[i];
@@ -469,7 +471,7 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	/* 起動コードの申請、初期実行ページの照合、機器の隔離通知を順に扱う。 */
 	uint64_t result = call(Ready, 0, 0);
 	/* 専用機器は予約中。実行ページの許可が済むまでドライバーは入場しない。 */
-	if (result == CodeSubmit && !isolated.count && !block_lease)
+	if (result == CodeSubmit && !isolated.count)
 		result = decide_code(boot_epoch);
 	if (block_lease && result == ExecSubmit)
 		result = decide_exec(exec);
