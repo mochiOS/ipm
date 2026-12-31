@@ -172,17 +172,20 @@ static bool quarantine_device(const ipm_device_lease_t *lease) {
 	       ipm_device_quarantine(&devices, group, sequence);
 }
 
+static bool issued_to(const ipm_device_lease_t *lease, uint32_t domain) {
+	return lease && lease->phase == IpmDeviceIssued && lease->contract.driver.id == domain &&
+	       lease->contract.driver.generation == 1;
+}
+
 static bool code_owner(uint32_t domain) {
-	/* 機器なしの System は mBoot が起動時に固定した主体だけを許可する。 */
 	if (block_lease)
 		return domain == 5 && !isolated.count && block_lease->phase == IpmDeviceIssued;
+	if (display_lease)
+		return issued_to(display_lease, domain) || issued_to(input_lease, domain);
 	if (!isolated.count) return domain == 1;
 
 	for (size_t i = 0; i < isolated.count; i++) {
-		const ipm_device_lease_t *lease = isolated.leases[i];
-		if (lease->phase == IpmDeviceIssued && lease->contract.driver.id == domain &&
-		    lease->contract.driver.generation == 1)
-			return true;
+		if (issued_to(isolated.leases[i], domain)) return true;
 	}
 	return false;
 }
@@ -473,16 +476,17 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	/* 起動コードの申請、初期実行ページの照合、機器の隔離通知を順に扱う。 */
 	uint64_t result = call(Ready, 0, 0);
 	/* 専用機器は予約中。実行ページの許可が済むまでドライバーは入場しない。 */
-	if (result == CodeSubmit && !isolated.count)
+	const bool direct = isolated.count || display_lease;
+	if (result == CodeSubmit && !direct)
 		result = decide_code(boot_epoch);
 	if (block_lease && result == ExecSubmit)
 		result = decide_exec(exec);
 	while (!block_lease) {
-		if (result == CodeSubmit && isolated.count)
+		if (result == CodeSubmit && direct)
 			result = decide_code(boot_epoch);
 		else if (result == ExecSubmit)
 			result = decide_exec(exec);
-		else if (result == LinuxExecSubmit && isolated.count)
+		else if (result == LinuxExecSubmit && direct)
 			result = decide_linux_exec(linux_exec);
 		else if (result == WindowReview && display_lease) {
 #ifdef IPM_TEST_WINDOW_MOVED
