@@ -121,20 +121,25 @@ const ipm_device_lease_t *ipm_device_bind_window(ipm_device_table_t *table,
 bool ipm_device_recheck_window(const ipm_device_lease_t *lease, const uint8_t *policy,
 			       const uint8_t *frame, size_t size, uint64_t elapsed_ms);
 
+/* System と IPM を除く所有者ごとに一件の予約を保持する。 */
+enum { IpmDeviceOwners = 6 };
+
+typedef struct ipm_device_batch {
+	const ipm_device_lease_t *leases[IpmDeviceOwners];
+	size_t count;
+} ipm_device_batch_t;
+
+#ifdef IPM_TEST_QEMU_NVME
+enum { IpmNvmeOwners = IpmDeviceOwners, IpmNvmeFrame = 48 };
+typedef ipm_device_batch_t ipm_nvme_batch_t;
+
 const ipm_device_lease_t *ipm_device_bind_nvme(ipm_device_table_t *table,
 					      const uint8_t *frame, size_t size);
 
-/* Eight domains leave six slots after System and IPM. Each frame binds
- * a separate driver VM, in ascending order starting at Domain 5. */
-enum { IpmNvmeOwners = 6, IpmNvmeFrame = 48 };
-
-typedef struct ipm_nvme_batch {
-	const ipm_device_lease_t *leases[IpmNvmeOwners];
-	size_t count;
-} ipm_nvme_batch_t;
-
 bool ipm_device_bind_inventory(ipm_device_table_t *table, ipm_nvme_batch_t *batch,
 			       const uint8_t *frames, size_t size);
+
+#endif
 
 bool ipm_device_stop(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence);
 

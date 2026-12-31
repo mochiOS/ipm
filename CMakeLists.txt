@@ -83,6 +83,10 @@ foreach (test_name IN ITEMS endian protected byte_range boot_code_review device 
     )
 endforeach ()
 
+# 試験用の固定機器は device_test と指定された QEMU ドメインにだけ含める。
+target_sources(ipm_device_test PRIVATE src/device.c)
+target_compile_definitions(ipm_device_test PRIVATE IPM_TEST_QEMU_NVME)
+
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Threads REQUIRED)
     find_package(OpenSSL QUIET COMPONENTS Crypto)
@@ -420,6 +424,11 @@ option(IPM_TEST_QUARANTINE_EPOCH "Check quarantine acknowledgement from a differ
 if (IPM_TEST_QUARANTINE_EPOCH)
     target_compile_definitions(ipm_domain PRIVATE IPM_TEST_QUARANTINE_EPOCH)
 endif()
+
+option(IPM_TEST_QEMU_NVME "Enable the disposable Q35 NVMe inventory" OFF)
+if (IPM_TEST_QEMU_NVME)
+    target_compile_definitions(ipm_domain PRIVATE IPM_TEST_QEMU_NVME)
+endif ()
 
 option(IPM_TEST_NVME_STALL "Stall before acknowledging isolated NVMe quarantine" OFF)
 if (IPM_TEST_NVME_STALL)

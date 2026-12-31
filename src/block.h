@@ -28,7 +28,7 @@ enum block_phase { BlockAvailable, BlockIssued, BlockConsumed };
 /* 共有ページと時計の後ろに置く。機器数に応じた容量を通信領域から独立させる。 */
 static ipm_device_table_t devices __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *block_lease;
-static ipm_nvme_batch_t isolated;
+static ipm_device_batch_t isolated;
 static ipm_data_volume_t data_volume __attribute__((section(".ipm_devices")));
 static ipm_directory_rule_t data_rule;
 static ipm_directory_port_t data_port __attribute__((section(".ipm_devices")));
@@ -154,8 +154,10 @@ static bool bind_devices(uint64_t boot_epoch) {
 	}
 
 	if (page[1] == 3) return bind_desktop(size, boot_epoch, count);
+#ifdef IPM_TEST_QEMU_NVME
 	if (page[1] == 2)
-		return ipm_device_bind_inventory(&devices, &isolated, page, (size_t)size);
+		return ipm_device_bind_inventory(&devices, &isolated, page, size);
+#endif
 
 	block_lease = ipm_device_bind_block(&devices, page, (size_t)size);
 	return block_lease != NULL;

@@ -277,6 +277,7 @@ const ipm_device_lease_t *ipm_device_bind_input(ipm_device_table_t *table,
 	return bind_window(table, IpmInputProfile, policy, policy_size, frame, size);
 }
 
+#ifdef IPM_TEST_QEMU_NVME
 /* Only the disposable controller may access this VM's private RAM.
  * Neither the MSI-X table nor the pending bits belong to the driver. */
 static const ipm_device_lease_t *bind_nvme(ipm_device_table_t *table, uint32_t owner,
@@ -326,6 +327,8 @@ bool ipm_device_bind_inventory(ipm_device_table_t *table, ipm_nvme_batch_t *batc
 	batch->count = count;
 	return true;
 }
+
+#endif
 
 static ipm_device_lease_t *current(ipm_device_table_t *table, ipm_resource_ref_t group,
 				   uint64_t sequence) {
