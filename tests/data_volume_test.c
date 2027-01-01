@@ -425,7 +425,7 @@ static void delayed_completion_after_regrouping(void) {
 	previous.members.words[0] = 3;
 	Assert(ipm_device_issue(&table, &previous, &previous, 1));
 	Assert(ipm_device_stop(&table, previous.group, 1));
-	Assert(ipm_device_retire(&table, previous.group, 1, true, true, true));
+	Assert(ipm_device_retire(&table, previous.group, 1, IpmDeviceRetirementComplete));
 
 	ipm_device_contract_t peer = contract;
 	peer.group.id++;
@@ -444,7 +444,7 @@ static void delayed_completion_after_regrouping(void) {
 	Assert(lease->phase == IpmDeviceStopping);
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 4));
 	Assert(volume.stopped && volume.pending.serial == write_last.serial);
-	Assert(!ipm_device_retire(&table, previous.group, 1, true, true, true));
+	Assert(!ipm_device_retire(&table, previous.group, 1, IpmDeviceRetirementComplete));
 	Assert(ipm_device_quarantine(&table, policy.group, volume.original.sequence));
 	Assert(!ipm_data_complete(&volume, policy.adapter, write_last, true, 5));
 	Assert(!ipm_data_issue(&volume, policy.client, write_last, 6));

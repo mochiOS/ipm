@@ -488,13 +488,13 @@ bool ipm_device_quarantine(ipm_device_table_t *table, ipm_resource_ref_t group, 
 }
 
 bool ipm_device_retire(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence,
-		       bool stopped, bool reset, bool cleared) {
+		       uint32_t confirmed) {
 	ipm_device_lease_t *lease = current(table, group, sequence);
 	if (!lease || lease->phase != IpmDeviceStopping) return false;
 
 	/* 起動時の PCI 割り当ては再利用せず、機能番号を隔離したままにする。 */
 	if (lease->window_requester || table->retirement == UINT64_MAX ||
-	    !stopped || !reset || !cleared ||
+	    confirmed != IpmDeviceRetirementComplete ||
 	    intersects(&lease->contract.members, &table->invalidated)) {
 		ipm_device_quarantine(table, group, sequence);
 		return false;

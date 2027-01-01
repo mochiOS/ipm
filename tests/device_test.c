@@ -67,11 +67,11 @@ static void test_retirement(void) {
 	next.group.generation++;
 	Assert(ipm_device_issue(&table, &disk, &disk, 1));
 	Assert(!ipm_device_stop(&table, next.group, 1));
-	Assert(!ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(!ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 	Assert(ipm_device_stop(&table, disk.group, 1));
 	Assert(!ipm_device_issue(&table, &next, &next, 2));
-	Assert(!ipm_device_retire(&table, disk.group, 2, true, true, true));
-	Assert(ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(!ipm_device_retire(&table, disk.group, 2, IpmDeviceRetirementComplete));
+	Assert(ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 	Assert(!ipm_device_issue(&table, &disk, &disk, 2));
 	Assert(!ipm_device_issue(&table, &next, &next, 2));
 	Assert(reissue(&table, &next, 1, 2));
@@ -81,8 +81,8 @@ static void test_retirement(void) {
 
 static void reject_old_control(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence) {
 	Assert(!ipm_device_stop(table, group, sequence));
-	Assert(!ipm_device_retire(table, group, sequence, true, true, true));
-	Assert(!ipm_device_retire(table, group, sequence, true, false, false));
+	Assert(!ipm_device_retire(table, group, sequence, IpmDeviceRetirementComplete));
+	Assert(!ipm_device_retire(table, group, sequence, IpmDmaStopped));
 	Assert(!ipm_device_quarantine(table, group, sequence));
 }
 
@@ -106,7 +106,7 @@ static void test_reissued_device(void) {
 
 	Assert(ipm_device_issue(&table, &disk, &disk, 1));
 	Assert(ipm_device_stop(&table, disk.group, 1));
-	Assert(ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 	Assert(!ipm_device_issue(&table, &next, &next, 2));
 	Assert(reissue(&table, &next, 1, 2));
 	Assert(table.leases[0].sequence == 2);
@@ -116,19 +116,47 @@ static void test_reissued_device(void) {
 	check_reissued_device(&table);
 	Assert(ipm_device_quarantine(&table, next.group, 2));
 	check_reissued_device(&table);
-	Assert(!ipm_device_retire(&table, next.group, 2, true, true, true));
+	Assert(!ipm_device_retire(&table, next.group, 2, IpmDeviceRetirementComplete));
 	next.group.generation++;
 	Assert(!ipm_device_issue(&table, &next, &next, 3));
 }
 
+static void test_repeated_retirement(void) {
+	ipm_device_table_t table = {0};
+	ipm_device_contract_t active = disk;
+	ipm_device_contract_t peer = disk;
+	peer.group.id++;
+	peer.driver.id++;
+	peer.members = (ipm_device_set_t){{4}};
+
+	Assert(ipm_device_issue(&table, &active, &active, 1));
+	const ipm_device_lease_t *other = ipm_device_issue(&table, &peer, &peer, 1);
+	Assert(other);
+	const ipm_device_lease_t original = *other;
+
+	for (uint64_t sequence = 1; sequence <= 32; ++sequence) {
+		const ipm_resource_ref_t previous = active.group;
+		Assert(ipm_device_stop(&table, previous, sequence));
+		Assert(ipm_device_retire(&table, previous, sequence, IpmDeviceRetirementComplete));
+		Assert(!reissue(&table, &active, sequence, 2));
+
+		active.group.generation++;
+		active.driver.generation++;
+		Assert(!reissue(&table, &active, sequence - 1, 2));
+		Assert(reissue(&table, &active, sequence, 2));
+		reject_old_control(&table, previous, sequence);
+		Assert(ipm_device_unchanged(&original, other));
+	}
+}
+
 static void test_quarantine(void) {
-	for (unsigned missing = 0; missing < 3; ++missing) {
+	for (uint32_t confirmed = 0; confirmed <= IpmDeviceRetirementComplete + 1; ++confirmed) {
+		if (confirmed == IpmDeviceRetirementComplete) continue;
 		ipm_device_table_t table = {0};
 		Assert(ipm_device_issue(&table, &disk, &disk, 1));
 		Assert(ipm_device_stop(&table, disk.group, 1));
-		Assert(!ipm_device_retire(&table, disk.group, 1,
-					  missing != 0, missing != 1, missing != 2));
-		Assert(!ipm_device_retire(&table, disk.group, 1, true, true, true));
+		Assert(!ipm_device_retire(&table, disk.group, 1, confirmed));
+		Assert(!ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 		Assert(table.leases[0].phase == IpmDeviceQuarantined);
 		ipm_device_contract_t next = disk;
 		next.group.id++;
@@ -156,7 +184,7 @@ static void test_mediated_inventory(void) {
 	Assert(ipm_device_stop(&table, lease->contract.group, lease->sequence));
 	Assert(ipm_device_quarantine(&table, lease->contract.group, lease->sequence));
 	Assert(lease->phase == IpmDeviceQuarantined);
-	Assert(!ipm_device_retire(&table, lease->contract.group, lease->sequence, true, true, true));
+	Assert(!ipm_device_retire(&table, lease->contract.group, lease->sequence, IpmDeviceRetirementComplete));
 }
 
 /* 全 16 ビットの識別番号から、機能 0 の 28 台だけが異なる停止単位を得る。 */
@@ -241,7 +269,7 @@ static void test_isolated_pair(void) {
 	Assert(batch.count == 2 && batch.leases[1]->contract.driver.id == 6);
 	Assert(!ipm_device_bind_inventory(&table, &batch, data, sizeof(frames)));
 	Assert(ipm_device_stop(&table, batch.leases[1]->contract.group, 1));
-	Assert(!ipm_device_retire(&table, batch.leases[1]->contract.group, 1, true, true, true));
+	Assert(!ipm_device_retire(&table, batch.leases[1]->contract.group, 1, IpmDeviceRetirementComplete));
 	Assert(batch.leases[1]->phase == IpmDeviceQuarantined && !table.retirement);
 	Assert(batch.leases[0]->phase == IpmDeviceIssued);
 }
@@ -255,7 +283,7 @@ static void test_clearance_binding(void) {
 	next.access.mmio_bytes = 8192;
 	Assert(ipm_device_issue(&table, &disk, &disk, 1));
 	Assert(ipm_device_stop(&table, disk.group, 1));
-	Assert(ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 	Assert(!ipm_device_issue(&table, &next, &next, 2));
 	Assert(!ipm_device_reissue(&table, &next, &next, NULL, 2));
 
@@ -283,7 +311,7 @@ static void test_clearance_binding(void) {
 	const ipm_device_lease_t *lease = reissue(&table, &next, 1, 2);
 	Assert(lease && lease->cleared_after == 1);
 	Assert(ipm_device_stop(&table, next.group, 1));
-	Assert(ipm_device_retire(&table, next.group, 1, true, true, true));
+	Assert(ipm_device_retire(&table, next.group, 1, IpmDeviceRetirementComplete));
 	next.group.generation++;
 	Assert(!reissue(&table, &next, 1, 3));
 	Assert(reissue(&table, &next, 2, 3));
@@ -293,7 +321,7 @@ static void test_incomplete_clearance(void) {
 	ipm_device_table_t table = {0};
 	Assert(ipm_device_issue(&table, &disk, &disk, 1));
 	Assert(ipm_device_stop(&table, disk.group, 1));
-	Assert(ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 
 	ipm_device_contract_t next = disk;
 	next.group.generation++;
@@ -308,7 +336,7 @@ static void test_retirement_exhaustion(void) {
 	ipm_device_table_t table = {.retirement = UINT64_MAX};
 	Assert(ipm_device_issue(&table, &disk, &disk, 1));
 	Assert(ipm_device_stop(&table, disk.group, 1));
-	Assert(!ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(!ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 	Assert(table.retirement == UINT64_MAX && table.leases[0].phase == IpmDeviceQuarantined);
 }
 
@@ -316,7 +344,7 @@ static void test_late_write_after_clear(void) {
 	ipm_device_table_t table = {0};
 	Assert(ipm_device_issue(&table, &disk, &disk, 1));
 	Assert(ipm_device_stop(&table, disk.group, 1));
-	Assert(ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 
 	const ipm_device_set_t alias = {{0, 0, 0, UINT64_C(1) << 63}};
 	ipm_device_invalidate(&table, &alias);
@@ -336,14 +364,14 @@ static void test_regrouped_clearance(void) {
 	ipm_device_contract_t next = disk;
 	Assert(ipm_device_issue(&table, &disk, &disk, 1));
 	Assert(ipm_device_stop(&table, disk.group, 1));
-	Assert(ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 
 	next.group.generation++;
 	next.members = (ipm_device_set_t){{6}};
 	Assert(!ipm_device_issue(&table, &next, &next, 2));
 	Assert(reissue(&table, &next, 1, 2));
 	Assert(ipm_device_stop(&table, next.group, 2));
-	Assert(ipm_device_retire(&table, next.group, 2, true, true, true));
+	Assert(ipm_device_retire(&table, next.group, 2, IpmDeviceRetirementComplete));
 
 	next.group.generation++;
 	next.members.words[0] = 4;
@@ -379,13 +407,13 @@ static void test_late_write_during_use(void) {
 	ipm_device_invalidate(&table, &affected);
 	Assert(table.leases[0].phase == IpmDeviceStopping);
 	Assert(table.leases[1].phase == IpmDeviceIssued);
-	Assert(!ipm_device_retire(&table, disk.group, 1, true, true, true));
+	Assert(!ipm_device_retire(&table, disk.group, 1, IpmDeviceRetirementComplete));
 	Assert(table.leases[0].phase == IpmDeviceQuarantined);
 	Assert(table.occupied.words[0] == 7);
 
 	ipm_device_invalidate(&table, NULL);
 	Assert(table.leases[1].phase == IpmDeviceStopping);
-	Assert(!ipm_device_retire(&table, other.group, 1, true, true, true));
+	Assert(!ipm_device_retire(&table, other.group, 1, IpmDeviceRetirementComplete));
 	Assert(table.leases[1].phase == IpmDeviceQuarantined);
 }
 
@@ -395,7 +423,7 @@ static void clear_pair(ipm_device_table_t *table, uint64_t id, uint64_t members)
 	pair.members = (ipm_device_set_t){{members}};
 	Assert(ipm_device_issue(table, &pair, &pair, 1));
 	Assert(ipm_device_stop(table, pair.group, 1));
-	Assert(ipm_device_retire(table, pair.group, 1, true, true, true));
+	Assert(ipm_device_retire(table, pair.group, 1, IpmDeviceRetirementComplete));
 }
 
 static void test_clearance_follows_members(void) {
@@ -411,7 +439,7 @@ static void test_clearance_follows_members(void) {
 	Assert(!reissue(&table, &next, 1, 2));
 	Assert(reissue(&table, &next, 2, 2));
 	Assert(ipm_device_stop(&table, next.group, 1));
-	Assert(ipm_device_retire(&table, next.group, 1, true, true, true));
+	Assert(ipm_device_retire(&table, next.group, 1, IpmDeviceRetirementComplete));
 
 	next.group.generation++;
 	next.members.words[0] = A | B;
@@ -458,8 +486,8 @@ static void test_invalidation_crosses_current_and_retired_groups(void) {
 		Assert(!ipm_device_issue(&table, &next, &next, 3));
 		Assert(!reissue(&table, &next, 2, 3));
 		reject_old_control(&table, disk.group, 1);
-		Assert(!ipm_device_retire(&table, first.group, 2, true, true, true));
-		Assert(!ipm_device_retire(&table, second.group, 2, true, true, true));
+		Assert(!ipm_device_retire(&table, first.group, 2, IpmDeviceRetirementComplete));
+		Assert(!ipm_device_retire(&table, second.group, 2, IpmDeviceRetirementComplete));
 		Assert(table.occupied.words[0] == (A | B | C | D | F) && table.invalidated.words[0] == affected);
 		Assert(table.leases[2].phase == IpmDeviceIssued);
 	}
@@ -544,6 +572,7 @@ int main(void) {
 	RunTest(test_exclusive_owner);
 	RunTest(test_retirement);
 	RunTest(test_reissued_device);
+	RunTest(test_repeated_retirement);
 	RunTest(test_quarantine);
 	return ipm_test_end();
 }

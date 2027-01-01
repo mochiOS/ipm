@@ -170,8 +170,20 @@ bool ipm_device_quarantine(ipm_device_table_t *table, ipm_resource_ref_t group, 
  * 対象が不明のときは全体を遮断する。物理停止の完了を意味しない。 */
 void ipm_device_invalidate(ipm_device_table_t *table, const ipm_device_set_t *affected);
 
-/* Only an authenticated mBoot completion for this epoch may retire a lease. */
+/* mBoot が同じ世代と発行番号について確認した項目だけを渡す。 */
+enum {
+	IpmIrqStopped = 1 << 0,
+	IpmDmaStopped = 1 << 1,
+	IpmTranslationsInvalidated = 1 << 2,
+	IpmResetScopeVerified = 1 << 3,
+	IpmDeviceReset = 1 << 4,
+	IpmDeviceCleared = 1 << 5,
+
+	IpmDeviceRetirementComplete = IpmIrqStopped | IpmDmaStopped | IpmTranslationsInvalidated |
+				      IpmResetScopeVerified | IpmDeviceReset | IpmDeviceCleared,
+};
+
 bool ipm_device_retire(ipm_device_table_t *table, ipm_resource_ref_t group, uint64_t sequence,
-		       bool stopped, bool reset, bool cleared);
+		       uint32_t confirmed);
 
 #endif
