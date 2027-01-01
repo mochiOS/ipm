@@ -297,6 +297,9 @@ static uint64_t decide_code(uint64_t epoch) {
 	return call3(CodeDecide, valid ? 1 : 0, 0, epoch);
 }
 
+/* Live console v1: bounded pixel copies and ordinary input events only.
+ * No guest mappings, PCI grants, DMA or trusted consent events. */
+enum { LiveSubmit = 0x45410170, LiveDecide = 0x45410171 };
 enum { ExecSubmit = 0x45410119, ExecRead = 0x4541011a, ExecDecide = 0x4541011b };
 enum { LinuxExecSubmit = 0x45410160, LinuxExecRead = 0x45410161, LinuxExecDecide = 0x45410162 };
 
@@ -484,7 +487,10 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	while (!block_lease) {
 		if (result == CodeSubmit && direct)
 			result = decide_code(boot_epoch);
-		else if (result == ExecSubmit)
+		else if (result == LiveSubmit && !direct && !input_lease && !exec->serial) {
+			const bool valid = ipm_exec_review(exec, page, read_exec_batch, NULL);
+			result = call3(LiveDecide, valid ? 1 : 0, exec->boot_epoch, exec->serial);
+		} else if (result == ExecSubmit)
 			result = decide_exec(exec);
 		else if (result == LinuxExecSubmit && direct)
 			result = decide_linux_exec(linux_exec);
