@@ -94,8 +94,9 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 
 /* 署名された機器と停止時のグループを対応させる。先頭のグループは Data 専用。 */
 static bool desktop_owner(const uint8_t *policy, uint8_t profile, uint32_t owner) {
-	const uint16_t group = ipm_q35_group(ipm_read_le16(policy + 4));
-	return group > 1 && ipm_read_le16(policy + 6) == group &&
+	const uint16_t group = policy[0] == 6 ? ipm_read_le16(policy + 6)
+					      : ipm_q35_group(ipm_read_le16(policy + 4));
+	return group > 1 && group <= IpmDeviceGroups && ipm_read_le16(policy + 6) == group &&
 	       policy[1] == profile && ipm_read_le32(policy + 12) == owner;
 }
 

@@ -496,7 +496,36 @@ static void test_failed_inventory_preserves_invalidation(void) {
 	Assert(!ipm_device_issue(&table, &disk, &disk, 1));
 }
 
+static void test_pci_members(void) {
+	const uint16_t expected[] = {0x28, 0x202, 0x208};
+	ipm_pci_member_t observed[] = {{0x208, 7, 255, true}, {0x28, 7, 0, true}, {0x202, 7, 1, true}};
+	ipm_device_set_t members = {0};
+	Assert(ipm_pci_members(&members, 7, expected, 3, observed, 3));
+	Assert(!memcmp(&members, &disk.members, sizeof(members)));
+	const ipm_pci_member_t first = observed[0];
+	observed[0] = observed[2];
+	observed[2] = first;
+	Assert(ipm_pci_members(&members, 7, expected, 3, observed, 3));
+	Assert(!memcmp(&members, &disk.members, sizeof(members)));
+
+	Assert(!ipm_pci_members(&members, 7, expected, 2, observed, 3));
+	Assert(!ipm_pci_members(&members, 7, expected, 3, observed, 2));
+	observed[2].aliases_resolved = false;
+	Assert(!ipm_pci_members(&members, 7, expected, 3, observed, 3));
+	observed[2] = first;
+	observed[2].reset_group = 8;
+	Assert(!ipm_pci_members(&members, 7, expected, 3, observed, 3));
+	observed[2] = first;
+	observed[2].index = observed[1].index;
+	Assert(!ipm_pci_members(&members, 7, expected, 3, observed, 3));
+	observed[2] = first;
+	observed[2].requester = observed[0].requester;
+	Assert(!ipm_pci_members(&members, 7, expected, 3, observed, 3));
+	Assert(!memcmp(&members, &disk.members, sizeof(members)));
+}
+
 int main(void) {
+	RunTest(test_pci_members);
 	RunTest(test_clearance_binding);
 	RunTest(test_incomplete_clearance);
 	RunTest(test_retirement_exhaustion);

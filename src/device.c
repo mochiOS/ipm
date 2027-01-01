@@ -9,6 +9,37 @@
 
 #include <stddef.h>
 
+bool ipm_pci_members(ipm_device_set_t *members, uint16_t group,
+		     const uint16_t *expected, size_t expected_count,
+		     const ipm_pci_member_t *observed, size_t observed_count) {
+	if (!members || !expected || !observed || !group || group > IpmDeviceGroups ||
+	    !expected_count || expected_count > IpmDeviceGroups || expected_count != observed_count)
+		return false;
+
+	ipm_device_set_t result = {0};
+	for (size_t i = 0; i < observed_count; ++i) {
+		const ipm_pci_member_t *member = &observed[i];
+		if (!member->requester || member->requester == UINT16_MAX ||
+		    member->reset_group != group || !member->aliases_resolved)
+			return false;
+
+		/* 署名側と実測側の両方で、同じ要求元が一度だけ現れること。 */
+		unsigned matches = 0;
+		for (size_t j = 0; j < expected_count; ++j)
+			matches += expected[j] == member->requester;
+		if (matches != 1) return false;
+		for (size_t j = 0; j < i; ++j)
+			if (observed[j].requester == member->requester) return false;
+
+		uint64_t *word = &result.words[member->index / 64];
+		const uint64_t bit = UINT64_C(1) << (member->index % 64);
+		if (*word & bit) return false;
+		*word |= bit;
+	}
+	*members = result;
+	return true;
+}
+
 static bool matches(ipm_resource_ref_t expected, ipm_resource_ref_t actual) {
 	return expected.id != 0 && expected.generation != 0 &&
 	       expected.id == actual.id && expected.generation == actual.generation;
@@ -31,7 +62,7 @@ static void link_group(ipm_device_table_t *table, const ipm_device_set_t *member
 static bool same_contract(const ipm_device_contract_t *a, const ipm_device_contract_t *b) {
 	return matches(a->group, b->group) && matches(a->driver, b->driver) &&
 	       matches(a->profile, b->profile) && same_access(&a->access, &b->access) &&
-	       a->expires == b->expires;
+	       a->expires == b->expires && a->window_version == b->window_version;
 }
 
 bool ipm_device_unchanged(const ipm_device_lease_t *saved, const ipm_device_lease_t *current) {
@@ -211,13 +242,14 @@ static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 			    const uint8_t *policy, const uint8_t *frame, size_t size) {
 	if (!policy || !frame || size != IpmDeviceWindowBytes ||
 	    (profile != IpmDisplayProfile && profile != IpmInputProfile) ||
-	    policy[0] != 5 || policy[1] != profile || policy[2] || policy[3] != 1 ||
+	    (policy[0] != 5 && policy[0] != 6) || policy[1] != profile || policy[2] || policy[3] != 1 ||
 	    !ipm_read_le16(policy + 4) || ipm_read_le64(policy + 16) != 1)
 		return false;
 
 	/* 列挙順だけは機器の実測時に確定する。期限を含む他の全項目は署名に固定。 */
 	for (size_t i = 0; i < size; ++i) {
-		if (i != 2 && frame[i] != policy[i]) return false;
+		if (i == 2 || (policy[0] == 6 && i == 3)) continue;
+		if (frame[i] != policy[i]) return false;
 	}
 
 	const uint32_t expires = ipm_read_le32(policy + 8);
@@ -229,7 +261,22 @@ static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 		.profile = {policy[1], 1},
 		.expires = expires,
 		.access = observed_access(policy),
+		.window_version = policy[0],
 	};
+	if (policy[0] == 6) {
+		/* 下位 4 ビットは機能数。未定義ビットと共有リセットを拒否する。 */
+		enum { NoAlias = 1 << 4, FunctionReset = 1 << 5 };
+		if ((frame[3] & ~(NoAlias | FunctionReset)) != policy[3] || !(frame[3] & FunctionReset))
+			return false;
+		const uint16_t expected = ipm_read_le16(policy + 4);
+		const uint16_t group = ipm_read_le16(policy + 6);
+		const ipm_pci_member_t member = {
+			.requester = ipm_read_le16(frame + 4), .index = frame[2],
+			.reset_group = ipm_read_le16(frame + 6), .aliases_resolved = (frame[3] & NoAlias) != 0,
+		};
+		if (group <= 1 || !ipm_pci_members(&contract->members, group, &expected, 1, &member, 1))
+			return false;
+	}
 	return valid_window(&contract->access);
 }
 
@@ -251,9 +298,7 @@ bool ipm_device_recheck_window(const ipm_device_lease_t *lease, const uint8_t *p
 	ipm_device_contract_t current;
 	if (!window_contract(&current, original->profile.id, policy, frame, size) ||
 	    lease->window_requester != ipm_read_le16(policy + 4) ||
-	    !matches(original->group, current.group) || !matches(original->driver, current.driver) ||
-	    !matches(original->profile, current.profile) || !same_access(&original->access, &current.access) ||
-	    original->expires != current.expires || elapsed_ms >= original->expires)
+	    !same_contract(original, &current) || elapsed_ms >= original->expires)
 		return false;
 
 	const unsigned index = frame[2];

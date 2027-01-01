@@ -35,6 +35,7 @@ typedef struct ipm_device_contract {
 	ipm_resource_ref_t profile;
 	ipm_device_set_t members;
 	ipm_device_access_t access;
+	uint8_t window_version;
 	uint64_t expires;
 } ipm_device_contract_t;
 
@@ -82,6 +83,19 @@ typedef struct ipm_device_table {
 	/* 起動中は単一の Data 媒体の予約表と発行履歴を引き継ぐ。 */
 	struct ipm_data_volume *data_owner;
 } ipm_device_table_t;
+
+/* 保護された列挙表の位置と、署名対象の PCI 機能番号を区別する。 */
+typedef struct ipm_pci_member {
+	uint16_t requester;
+	uint16_t reset_group;
+	uint8_t index;
+	bool aliases_resolved;
+} ipm_pci_member_t;
+
+/* 期待する構成員と実測した構成員は別々に受け取る。 */
+bool ipm_pci_members(ipm_device_set_t *members, uint16_t group,
+		     const uint16_t *expected, size_t expected_count,
+		     const ipm_pci_member_t *observed, size_t observed_count);
 
 /* The registered contract is supplied by IPM policy. The observed contract
  * must come from mBoot after isolation and stop-path verification. Neither

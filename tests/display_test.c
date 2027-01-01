@@ -64,6 +64,12 @@ static void inventory(void) {
 		ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame));
 	Assert(bound && bound->contract.driver.id == 6 && bound->contract.access.bar == 2);
 	Assert(bound->contract.expires == 100);
+	/* 同じ機器でも予約後に検査方式を変更できない。 */
+	policy[0] = frame[0] = 6;
+	frame[3] = 0x31;
+	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 1));
+	policy[0] = frame[0] = 5;
+	frame[3] = 1;
 	Assert(ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 99));
 	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 100));
 	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), UINT64_MAX));
@@ -81,6 +87,33 @@ static void inventory(void) {
 	Assert(ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 99));
 	Assert(bound->sequence == 1 && bound->phase == IpmDeviceIssued);
 	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame)));
+}
+
+static void physical_input(void) {
+	uint8_t policy[IpmDeviceWindowBytes] = {
+		6, IpmInputProfile, 0, 1, 0x3b, 2, 211, [8] = 100, [12] = 6, [16] = 1,
+		[27] = 0x10, [33] = 0x80, [40] = 0, 2, 3,
+	};
+	uint8_t frame[sizeof(policy)];
+	for (size_t i = 0; i < sizeof(policy); ++i) frame[i] = policy[i];
+	devices = (ipm_device_table_t){0};
+	frame[2] = 79;
+	for (unsigned flags = 0; flags <= UINT8_MAX; ++flags) {
+		if (flags == 0x31) continue;
+		frame[3] = (uint8_t)flags;
+		Assert(!ipm_device_bind_input(&devices, policy, sizeof(policy), frame, sizeof(frame)));
+	}
+	Assert(!devices.high_water);
+	frame[3] = 0x31;
+	const ipm_device_lease_t *bound =
+		ipm_device_bind_input(&devices, policy, sizeof(policy), frame, sizeof(frame));
+	Assert(bound && bound->contract.group.id == 211 && bound->window_requester == 0x23b);
+	Assert(ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 1));
+	frame[3] = 0x21;
+	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 1));
+	frame[3] = 0x31;
+	frame[2] = 12;
+	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 1));
 }
 
 static void unregistered_profile(void) {
@@ -313,6 +346,7 @@ static void exclusive(void) {
 
 int main(void) {
 	RunTest(inventory);
+	RunTest(physical_input);
 	RunTest(requester_exclusion);
 	RunTest(separate_input);
 	RunTest(invalid_contract);
