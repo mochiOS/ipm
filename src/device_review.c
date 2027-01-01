@@ -68,9 +68,9 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 		       size_t display_bytes) {
 	const size_t span = IpmDeviceWindowBytes;
 	_Static_assert(16 + 5 * IpmDeviceWindowBytes == IpmDeviceReviewBody, "device review size");
-	if (!last || !page || size != IpmDeviceReviewBytes || !display ||
+	if (!last || !page || size != IpmDeviceReviewBytes || (!display && !input) ||
 	    !last->boot_epoch || ipm_read_le64(page + IpmDeviceReviewBody) != last->boot_epoch ||
-	    display->contract.profile.id != IpmDisplayProfile || last->serial == UINT64_MAX)
+	    (display && display->contract.profile.id != IpmDisplayProfile) || last->serial == UINT64_MAX)
 		return false;
 
 	const uint64_t serial = ipm_read_le64(page);
@@ -80,29 +80,33 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 	const uint64_t interval = elapsed - last->elapsed_ms;
 	if (interval < ReviewIntervalMs || interval >= ReviewTimeoutMs) return false;
 
-	if (!same_share(&last->display, display, display_bytes) ||
-	    (input ? !same_share(&last->input, input, IpmInputBytes) : last->input.memory != NULL))
-		return false;
-
 	const uint8_t *policy = page + 16;
-	if (!ipm_device_recheck_window(display, policy, policy + span, span, elapsed))
-		return false;
+	const ipm_device_lease_t *leases[] = {display, input};
+	const ipm_device_share_t *shares[] = {&last->display, &last->input};
+	const size_t sizes[] = {display_bytes, IpmInputBytes};
+	if ((!display && display_bytes) || (display && input &&
+	    display->contract.expires != input->contract.expires)) return false;
 
-	policy += 2 * span;
-	if (input) {
-		if (display->contract.expires != input->contract.expires ||
-		    !ipm_device_recheck_window(input, policy, policy + span, span, elapsed) ||
-		    !ipm_input_check_plans(policy + 2 * span, span, display, input, display_bytes))
-			return false;
-	} else {
-		if (!ipm_display_check_plan(policy, IpmDisplayPlanBytes, display, display_bytes))
-			return false;
-
-		/* 入力を持たない構成では、画面の共有設定より後ろは予約領域。 */
-		for (size_t i = 16 + 2 * span + IpmDisplayPlanBytes; i < IpmDeviceReviewBody; ++i) {
-			if (page[i]) return false;
+	for (size_t i = 0; i < 2; ++i) {
+		if (!leases[i]) {
+			if (shares[i]->memory) return false;
+			continue;
 		}
+		if (!same_share(shares[i], leases[i], sizes[i]) ||
+		    !ipm_device_recheck_window(leases[i], policy, policy + span, span, elapsed)) return false;
+		policy += 2 * span;
 	}
+
+	/* 初回登録と同じ順序で共有設定を検証し、未使用の末尾は必ずゼロ。 */
+	if (display) {
+		if (!ipm_display_check_plan(policy, IpmDisplayPlanBytes, display, display_bytes)) return false;
+		policy += IpmDisplayPlanBytes;
+	}
+	if (input) {
+		if (!ipm_input_check_plan(policy, IpmInputPlanBytes, input)) return false;
+		policy += IpmInputPlanBytes;
+	}
+	while (policy < page + IpmDeviceReviewBody) if (*policy++) return false;
 
 	last->serial = serial;
 	last->elapsed_ms = elapsed;

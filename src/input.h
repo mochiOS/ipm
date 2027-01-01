@@ -9,7 +9,7 @@
 #include "device.h"
 #include "frame_access.h"
 
-enum { IpmInputBytes = 4096 };
+enum { IpmInputBytes = 4096, IpmInputPlanBytes = 24 };
 
 /* 読み取り位置は System 内に置き、入力 VM には書き戻さない。 */
 typedef struct ipm_input_channel {
@@ -23,6 +23,8 @@ typedef struct ipm_input_mapping {
 	ipm_ea01_ref_t driver, system;
 	uint64_t driver_rights, system_rights;
 } ipm_input_mapping_t;
+
+bool ipm_input_check_plan(const uint8_t *events, size_t length, const ipm_device_lease_t *input);
 
 bool ipm_input_check_plans(const uint8_t *plans, size_t length,
 			   const ipm_device_lease_t *display, const ipm_device_lease_t *input,

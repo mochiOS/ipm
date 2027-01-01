@@ -153,6 +153,14 @@ static bool bind_devices(uint64_t boot_epoch) {
 			return false;
 	}
 
+	/* 入力単独の場合は Data・表示の予約もディレクトリ規則も受け取らない。 */
+	if (page[1] == IpmInputProfile) {
+		const size_t span = IpmDeviceWindowBytes;
+		if (count || rule_size || size != 2 * span + IpmInputPlanBytes ||
+		    !desktop_owner(page, IpmInputProfile, 6)) return false;
+		input_lease = ipm_device_bind_input(&devices, page, span, page + span, span);
+		return ipm_input_check_plan(page + 2 * span, IpmInputPlanBytes, input_lease);
+	}
 	if (page[1] == 3) return bind_desktop(size, boot_epoch, count);
 #ifdef IPM_TEST_QEMU_NVME
 	if (page[1] == 2)
@@ -180,7 +188,7 @@ static bool issued_to(const ipm_device_lease_t *lease, uint32_t domain) {
 static bool code_owner(uint32_t domain) {
 	if (block_lease)
 		return domain == 5 && !isolated.count && block_lease->phase == IpmDeviceIssued;
-	if (display_lease)
+	if (display_lease || input_lease)
 		return issued_to(display_lease, domain) || issued_to(input_lease, domain);
 	if (!isolated.count) return domain == 1;
 
@@ -298,7 +306,8 @@ static uint64_t decide_code(uint64_t epoch) {
 }
 
 /* Live console v1: bounded pixel copies and ordinary input events only.
- * No guest mappings, PCI grants, DMA or trusted consent events. */
+ * No System PCI grants, DMA or trusted consent events. An independent
+ * input lease is checked separately and never belongs to System. */
 enum { LiveSubmit = 0x45410170, LiveDecide = 0x45410171 };
 enum { ExecSubmit = 0x45410119, ExecRead = 0x4541011a, ExecDecide = 0x4541011b };
 enum { LinuxExecSubmit = 0x45410160, LinuxExecRead = 0x45410161, LinuxExecDecide = 0x45410162 };
@@ -374,7 +383,7 @@ static bool approve_input(const struct boot_prefix *info, ipm_frame_table_t *fra
 	enum { InputApprove = 0x45410126, Span = DisplayBytes + IpmInputBytes };
 	static ipm_input_channel_t channel;
 
-	if (!display_lease || info->grant_size < Span || info->memory_size < info->grant_size ||
+	if (!input_lease || info->grant_size < Span || info->memory_size < info->grant_size ||
 	    info->grant_start != info->memory_size - info->grant_size || channel.issued)
 		return false;
 
@@ -404,7 +413,7 @@ static uint64_t review_windows(ipm_device_review_t *last) {
 	const uint64_t serial = ipm_read_le64(page);
 	_Static_assert(IpmDeviceReviewBytes <= sizeof(page), "device review page");
 	const bool valid = ipm_device_review(last, page, IpmDeviceReviewBytes,
-					     display_lease, input_lease, DisplayBytes);
+					     display_lease, input_lease, display_lease ? DisplayBytes : 0);
 #ifdef IPM_TEST_WINDOW_STALL
 	/* 初回の更新は通常どおり完了させ、次の応答直前で CPU を返さなくする。 */
 	if (valid && serial == 2) {
@@ -479,7 +488,7 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	/* 起動コードの申請、初期実行ページの照合、機器の隔離通知を順に扱う。 */
 	uint64_t result = call(Ready, 0, 0);
 	/* 専用機器は予約中。実行ページの許可が済むまでドライバーは入場しない。 */
-	const bool direct = isolated.count || display_lease;
+	const bool direct = isolated.count || display_lease || input_lease;
 	if (result == CodeSubmit && !direct)
 		result = decide_code(boot_epoch);
 	if (block_lease && result == ExecSubmit)
@@ -487,14 +496,14 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	while (!block_lease) {
 		if (result == CodeSubmit && direct)
 			result = decide_code(boot_epoch);
-		else if (result == LiveSubmit && !direct && !input_lease && !exec->serial) {
+		else if (result == LiveSubmit && !isolated.count && !display_lease && !data_volume.lease && !exec->serial) {
 			const bool valid = ipm_exec_review(exec, page, read_exec_batch, NULL);
 			result = call3(LiveDecide, valid ? 1 : 0, exec->boot_epoch, exec->serial);
 		} else if (result == ExecSubmit)
 			result = decide_exec(exec);
 		else if (result == LinuxExecSubmit && direct)
 			result = decide_linux_exec(linux_exec);
-		else if (result == WindowReview && display_lease) {
+		else if (result == WindowReview && (display_lease || input_lease)) {
 #ifdef IPM_TEST_WINDOW_MOVED
 			/* 機器やマッピングは操作せず、2回目の申請で台帳の不一致を再現する。 */
 			if (review.serial == 1 && input_lease)
@@ -534,7 +543,8 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	}
 	/* mBoot が回収した順に、専用 VM ごとの隔離を記録する。 */
 	const ipm_device_lease_t *desktop[] = {display_lease, input_lease};
-	for (size_t i = 0; i < 2 && desktop[i]; i++) {
+	for (size_t i = 0; i < 2; i++) {
+		if (!desktop[i]) continue;
 		const ipm_device_lease_t *lease = desktop[i];
 		uint64_t ticket;
 		if (!record_revocation(lease, boot_epoch, result, &ticket)) return false;
@@ -550,7 +560,7 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 		confirm_quarantine(lease, boot_epoch, ticket);
 		return false;
 	}
-	if (display_lease) return false;
+	if (display_lease || input_lease) return false;
 	if (!isolated.count) return result == 0;
 
 	for (size_t i = 0; i < isolated.count; ++i) {

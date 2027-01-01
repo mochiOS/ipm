@@ -208,6 +208,26 @@ static void review(void) {
 	channel.sequence = lease->sequence;
 	Assert(publish(0));
 
+	ipm_device_review_t live = {.boot_epoch = 43};
+	uint8_t hid[IpmDeviceReviewBytes] = {0};
+	hid[0] = 1;
+	hid[IpmDeviceReviewBody] = 43;
+	for (size_t i = 0; i < 2 * span; ++i) hid[16 + i] = request[112 + i];
+	for (size_t i = 0; i < IpmInputPlanBytes; ++i) hid[112 + i] = request[232 + i];
+	review_time(hid, 5000);
+	Assert(!ipm_device_review(&live, hid, sizeof(hid), NULL, lease, 0));
+	Assert(ipm_device_record_share(&live.input, &memory, lease, IpmInputBytes));
+	Assert(!ipm_device_review(&live, hid, sizeof(hid), NULL, NULL, 0));
+	Assert(!ipm_device_review(&live, hid, sizeof(hid), NULL, lease, bytes));
+	Assert(!ipm_device_review(&live, request, sizeof(request), NULL, lease, 0));
+	for (size_t i = 16; i < IpmDeviceReviewBody; ++i) {
+		hid[i] ^= 1;
+		Assert(!ipm_device_review(&live, hid, sizeof(hid), NULL, lease, 0));
+		hid[i] ^= 1;
+	}
+	Assert(ipm_device_review(&live, hid, sizeof(hid), NULL, lease, 0));
+	Assert(!ipm_device_review(&live, hid, sizeof(hid), NULL, lease, 0));
+
 	ipm_device_review_t last = {0};
 	Assert(ipm_device_record_share(&last.display, &video, display, bytes));
 	Assert(!ipm_device_record_share(&last.display, &video, display, bytes));

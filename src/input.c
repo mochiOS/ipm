@@ -12,13 +12,18 @@
 bool ipm_input_check_plans(const uint8_t *plans, size_t length,
 			   const ipm_device_lease_t *display, const ipm_device_lease_t *input,
 			   size_t display_bytes) {
-	if (length != 48 || !input || input->phase != IpmDeviceIssued ||
-	    input->contract.profile.id != IpmInputProfile ||
-	    !ipm_display_check_plan(plans, IpmDisplayPlanBytes, display, display_bytes))
-		return false;
+	return plans && length == IpmDisplayPlanBytes + IpmInputPlanBytes &&
+	       ipm_display_check_plan(plans, IpmDisplayPlanBytes, display, display_bytes) &&
+	       ipm_input_check_plan(plans + IpmDisplayPlanBytes, IpmInputPlanBytes, input);
+}
+
+bool ipm_input_check_plan(const uint8_t *events, size_t length, const ipm_device_lease_t *input) {
+	if (!events || length != IpmInputPlanBytes || !input || input->phase != IpmDeviceIssued ||
+	    input->contract.profile.id != IpmInputProfile || input->contract.profile.generation != 1 ||
+	    !input->sequence || input->contract.driver.id == 1 || !input->contract.driver.id ||
+	    !input->contract.driver.generation) return false;
 
 	const uint32_t rw = IpmMemoryRead | IpmMemoryWrite;
-	const uint8_t *events = plans + IpmDisplayPlanBytes;
 	return ipm_read_le32(events) == 1 && ipm_read_le32(events + 4) == IpmMemoryRead &&
 	       ipm_read_le32(events + 8) == input->contract.driver.id &&
 	       ipm_read_le32(events + 12) == rw && ipm_read_le64(events + 16) == IpmInputBytes;
