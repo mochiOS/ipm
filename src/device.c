@@ -60,6 +60,8 @@ static ipm_device_lease_t *lookup(ipm_device_table_t *table, ipm_resource_ref_t 
 static void link_group(ipm_device_table_t *table, const ipm_device_set_t *members);
 
 static bool same_contract(const ipm_device_contract_t *a, const ipm_device_contract_t *b) {
+	for (size_t i = 0; i < sizeof(a->bar_digest); ++i)
+		if (a->bar_digest[i] != b->bar_digest[i]) return false;
 	return matches(a->group, b->group) && matches(a->driver, b->driver) &&
 	       matches(a->profile, b->profile) && same_access(&a->access, &b->access) &&
 	       a->expires == b->expires && a->window_version == b->window_version;
@@ -228,10 +230,16 @@ static ipm_device_access_t observed_access(const uint8_t *frame) {
 }
 
 /* 起動中に再割り当てしない、単一機能の PCI 資源窓。 */
-static bool valid_window(const ipm_device_access_t *access) {
+static bool valid_window(const ipm_device_access_t *access, bool multiple) {
+	if (multiple) {
+		/* BAR 番号の欄は領域数、長さは全領域の合計。 */
+		if (access->bar < 2 || access->bar > 6 || access->mmio_offset ||
+		    access->mmio_bytes < 4096u * access->bar) return false;
+	} else if (access->bar >= 6) return false;
+
 	return access->dma_bytes && access->dma_bytes <= IpmDeviceMaxDmaBytes &&
 	       access->mmio_bytes && access->mmio_offset < IpmDeviceMaxMmioBytes &&
-	       access->mmio_bytes <= IpmDeviceMaxMmioBytes - access->mmio_offset && access->bar < 6 &&
+	       access->mmio_bytes <= IpmDeviceMaxMmioBytes - access->mmio_offset &&
 	       !(access->dma_bytes & 4095) && !(access->mmio_bytes & 4095) &&
 	       !(access->mmio_offset & 4095) &&
 	       access->interrupts >= 1 && access->interrupts <= IpmDeviceMaxInterrupts &&
@@ -240,15 +248,15 @@ static bool valid_window(const ipm_device_access_t *access) {
 
 static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 			    const uint8_t *policy, const uint8_t *frame, size_t size) {
-	if (!policy || !frame || size != IpmDeviceWindowBytes ||
+	if (!policy || !frame || !size || size != ipm_window_bytes(policy[0]) ||
 	    (profile != IpmDisplayProfile && profile != IpmInputProfile) ||
-	    (policy[0] != 5 && policy[0] != 6) || policy[1] != profile || policy[2] || policy[3] != 1 ||
+	    (policy[0] < 5 || policy[0] > 8) || policy[1] != profile || policy[2] || policy[3] != 1 ||
 	    !ipm_read_le16(policy + 4) || ipm_read_le64(policy + 16) != 1)
 		return false;
 
 	/* 列挙順だけは機器の実測時に確定する。期限を含む他の全項目は署名に固定。 */
 	for (size_t i = 0; i < size; ++i) {
-		if (i == 2 || (policy[0] == 6 && i == 3)) continue;
+		if (i == 2 || ((policy[0] == 6 || policy[0] == 8) && i == 3)) continue;
 		if (frame[i] != policy[i]) return false;
 	}
 
@@ -263,7 +271,7 @@ static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 		.access = observed_access(policy),
 		.window_version = policy[0],
 	};
-	if (policy[0] == 6) {
+	if (policy[0] == 6 || policy[0] == 8) {
 		/* 下位 4 ビットは機能数。未定義ビットと共有リセットを拒否する。 */
 		enum { NoAlias = 1 << 4, FunctionReset = 1 << 5 };
 		if ((frame[3] & ~(NoAlias | FunctionReset)) != policy[3] || !(frame[3] & FunctionReset))
@@ -277,7 +285,15 @@ static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 		if (group <= 1 || !ipm_pci_members(&contract->members, group, &expected, 1, &member, 1))
 			return false;
 	}
-	return valid_window(&contract->access);
+	if (policy[0] >= 7) {
+		uint8_t present = 0;
+		for (size_t i = 0; i < IpmBarDigestBytes; ++i) {
+			contract->bar_digest[i] = policy[IpmDeviceWindowBytes + i];
+			present |= contract->bar_digest[i];
+		}
+		if (!present) return false;
+	}
+	return valid_window(&contract->access, policy[0] >= 7);
 }
 
 static const ipm_device_lease_t *bind_window(ipm_device_table_t *table, uint8_t profile,

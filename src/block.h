@@ -94,7 +94,7 @@ static bool bind_data(size_t size, uint64_t boot_epoch, size_t count) {
 
 /* 署名された機器と停止時のグループを対応させる。先頭のグループは Data 専用。 */
 static bool desktop_owner(const uint8_t *policy, uint8_t profile, uint32_t owner) {
-	const uint16_t group = policy[0] == 6 ? ipm_read_le16(policy + 6)
+	const uint16_t group = (policy[0] == 6 || policy[0] == 8) ? ipm_read_le16(policy + 6)
 					      : ipm_q35_group(ipm_read_le16(policy + 4));
 	return group > 1 && group <= IpmDeviceGroups && ipm_read_le16(policy + 6) == group &&
 	       policy[1] == profile && ipm_read_le32(policy + 12) == owner;
@@ -103,35 +103,30 @@ static bool desktop_owner(const uint8_t *policy, uint8_t profile, uint32_t owner
 /* 起動処理は 1 回限り。どちらかの検査が失敗したら Ready を返さない。 */
 static bool bind_desktop(size_t size, uint64_t boot_epoch, size_t count) {
 	if (size == IpmDeviceWindowBytes) return bind_data(size, boot_epoch, count);
-	const size_t display_size = 3 * IpmDeviceWindowBytes + IpmDisplayPlanBytes;
-	if (size != display_size && size != 6 * IpmDeviceWindowBytes) return false;
+	if (size < IpmDeviceWindowBytes + 1) return false;
 
 	const uint8_t *policy = page + IpmDeviceWindowBytes;
-	const uint8_t *observed = policy + IpmDeviceWindowBytes;
-	if (!desktop_owner(policy, IpmDisplayProfile, 5)) return false;
-	if (size != display_size) {
-		const uint8_t *input = page + 3 * IpmDeviceWindowBytes;
-		if (!desktop_owner(input, IpmInputProfile, 6) ||
-		    ipm_read_le16(input + 6) == ipm_read_le16(policy + 6)) return false;
-	}
-	if (!bind_data(IpmDeviceWindowBytes, boot_epoch, count)) return false;
+	const size_t span = ipm_window_bytes(policy[0]);
+	const size_t display_size = IpmDeviceWindowBytes + 2 * span + IpmDisplayPlanBytes;
+	if (size < display_size || !desktop_owner(policy, IpmDisplayProfile, 5)) return false;
 
-	display_lease = ipm_device_bind_window(&devices, policy, IpmDeviceWindowBytes,
-					       observed, IpmDeviceWindowBytes);
+	const uint8_t *input = policy + 2 * span;
+	const size_t other = size == display_size ? 0 : ipm_window_bytes(input[0]);
+	if (size != display_size &&
+	    (size != display_size + 2 * other + IpmInputPlanBytes ||
+	     !desktop_owner(input, IpmInputProfile, 6) ||
+	     ipm_read_le16(input + 6) == ipm_read_le16(policy + 6))) return false;
+
+	if (!bind_data(IpmDeviceWindowBytes, boot_epoch, count)) return false;
+	display_lease = ipm_device_bind_window(&devices, policy, span, policy + span, span);
 	if (!display_lease) return false;
 	if (size == display_size)
-		return ipm_display_check_plan(observed + IpmDeviceWindowBytes, IpmDisplayPlanBytes,
-					      display_lease, DisplayBytes);
+		return ipm_display_check_plan(input, IpmDisplayPlanBytes, display_lease, DisplayBytes);
 
-	policy = page + 3 * IpmDeviceWindowBytes;
-	observed = policy + IpmDeviceWindowBytes;
-
-	input_lease = ipm_device_bind_input(&devices, policy, IpmDeviceWindowBytes,
-					    observed, IpmDeviceWindowBytes);
+	input_lease = ipm_device_bind_input(&devices, input, other, input + other, other);
 	return input_lease && display_lease->contract.expires == input_lease->contract.expires &&
-	       ipm_input_check_plans(page + 5 * IpmDeviceWindowBytes,
-						     IpmDeviceWindowBytes, display_lease, input_lease,
-						     DisplayBytes);
+	       ipm_input_check_plans(input + 2 * other, IpmDisplayPlanBytes + IpmInputPlanBytes,
+	                             display_lease, input_lease, DisplayBytes);
 }
 
 static bool bind_devices(uint64_t boot_epoch) {
@@ -156,7 +151,7 @@ static bool bind_devices(uint64_t boot_epoch) {
 
 	/* 入力単独の場合は Data・表示の予約もディレクトリ規則も受け取らない。 */
 	if (page[1] == IpmInputProfile) {
-		const size_t span = IpmDeviceWindowBytes;
+		const size_t span = ipm_window_bytes(page[0]);
 		if (count || rule_size || size != 2 * span + IpmInputPlanBytes ||
 		    !desktop_owner(page, IpmInputProfile, 6)) return false;
 		input_lease = ipm_device_bind_input(&devices, page, span, page + span, span);
@@ -412,8 +407,8 @@ enum { WindowReview = 0x45410128, WindowDecision = 0x45410129 };
 /* 時刻は予約からの経過ミリ秒。通番と期限を別々に検査する。 */
 static uint64_t review_windows(ipm_device_review_t *last) {
 	const uint64_t serial = ipm_read_le64(page);
-	_Static_assert(IpmDeviceReviewBytes <= sizeof(page), "device review page");
-	const bool valid = ipm_device_review(last, page, IpmDeviceReviewBytes,
+	_Static_assert(IpmDeviceReviewBytes + 4 * IpmBarDigestBytes <= sizeof(page), "device review page");
+	const bool valid = ipm_device_review(last, page, ipm_review_bytes(display_lease, input_lease),
 					     display_lease, input_lease, display_lease ? DisplayBytes : 0);
 #ifdef IPM_TEST_WINDOW_STALL
 	/* 初回の更新は通常どおり完了させ、次の応答直前で CPU を返さなくする。 */

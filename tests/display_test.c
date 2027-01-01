@@ -89,6 +89,35 @@ static void inventory(void) {
 	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame)));
 }
 
+static void multiple_bars(void) {
+	uint8_t policy[IpmDeviceWindowBytes + IpmBarDigestBytes] = {
+		7, IpmDisplayProfile, 0, 1, 0x38, 0, 5, [8] = 100, [12] = 5, [16] = 1,
+		[27] = 0x10, [33] = 0x80, [40] = 2, 2, 3,
+	};
+	uint8_t frame[sizeof(policy)];
+	devices = (ipm_device_table_t){0};
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+	policy[48] = 42;
+	for (size_t i = 0; i < sizeof(frame); ++i) frame[i] = policy[i];
+	frame[2] = 6;
+	for (size_t i = 48; i < sizeof(frame); ++i) {
+		frame[i] ^= 1;
+		Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame)));
+		frame[i] ^= 1;
+	}
+
+	Assert(!ipm_device_bind_window(&devices, policy, 48, frame, 48));
+	Assert(!devices.high_water);
+	const ipm_device_lease_t *bound =
+		ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame));
+	Assert(bound && ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 1));
+	policy[79] = frame[79] = 1;
+	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 2));
+	policy[79] = frame[79] = 0;
+	policy[33] = frame[33] = 0x70;
+	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 2));
+}
+
 static void physical_input(void) {
 	uint8_t policy[IpmDeviceWindowBytes] = {
 		6, IpmInputProfile, 0, 1, 0x3b, 2, 211, [8] = 100, [12] = 6, [16] = 1,
@@ -347,6 +376,7 @@ static void exclusive(void) {
 int main(void) {
 	RunTest(inventory);
 	RunTest(physical_input);
+	RunTest(multiple_bars);
 	RunTest(requester_exclusion);
 	RunTest(separate_input);
 	RunTest(invalid_contract);

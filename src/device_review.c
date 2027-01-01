@@ -66,10 +66,10 @@ bool ipm_device_record_share(ipm_device_share_t *share, const ipm_memory_policy_
 bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t size,
 		       const ipm_device_lease_t *display, const ipm_device_lease_t *input,
 		       size_t display_bytes) {
-	const size_t span = IpmDeviceWindowBytes;
+	const size_t body = ipm_review_bytes(display, input) - 8;
 	_Static_assert(16 + 5 * IpmDeviceWindowBytes == IpmDeviceReviewBody, "device review size");
-	if (!last || !page || size != IpmDeviceReviewBytes || (!display && !input) ||
-	    !last->boot_epoch || ipm_read_le64(page + IpmDeviceReviewBody) != last->boot_epoch ||
+	if (!last || !page || size != body + 8 || (!display && !input) ||
+	    !last->boot_epoch || ipm_read_le64(page + body) != last->boot_epoch ||
 	    (display && display->contract.profile.id != IpmDisplayProfile) || last->serial == UINT64_MAX)
 		return false;
 
@@ -92,6 +92,7 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 			if (shares[i]->memory) return false;
 			continue;
 		}
+		const size_t span = ipm_window_bytes(leases[i]->contract.window_version);
 		if (!same_share(shares[i], leases[i], sizes[i]) ||
 		    !ipm_device_recheck_window(leases[i], policy, policy + span, span, elapsed)) return false;
 		policy += 2 * span;
@@ -106,7 +107,7 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 		if (!ipm_input_check_plan(policy, IpmInputPlanBytes, input)) return false;
 		policy += IpmInputPlanBytes;
 	}
-	while (policy < page + IpmDeviceReviewBody) if (*policy++) return false;
+	while (policy < page + body) if (*policy++) return false;
 
 	last->serial = serial;
 	last->elapsed_ms = elapsed;

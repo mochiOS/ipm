@@ -36,6 +36,7 @@ typedef struct ipm_device_contract {
 	ipm_device_set_t members;
 	ipm_device_access_t access;
 	uint8_t window_version;
+	uint8_t bar_digest[32];
 	uint64_t expires;
 } ipm_device_contract_t;
 
@@ -119,7 +120,12 @@ const ipm_device_lease_t *ipm_device_bind_data(ipm_device_table_t *table,
 					      const uint8_t *frame, size_t size);
 
 /* 起動署名を確認した契約原本と mBoot が実測した資源を別々に受け取る。 */
-enum { IpmDeviceWindowBytes = 48, IpmDeviceMaxInterrupts = 2 };
+enum { IpmDeviceWindowBytes = 48, IpmBarDigestBytes = 32, IpmDeviceMaxInterrupts = 2 };
+
+/* 複数 BAR の契約は、署名と観測の各レコードに一覧の SHA-256 を付ける。 */
+static inline size_t ipm_window_bytes(uint8_t version) {
+	return IpmDeviceWindowBytes + ((version == 7 || version == 8) ? IpmBarDigestBytes : 0);
+}
 /* 機器 VM のアドレス空間の上限。実際の DMA 許可範囲は変換表でさらに絞る。 */
 enum { IpmDeviceMaxDmaBytes = 512 * 1024 * 1024, IpmDeviceMaxMmioBytes = 256 * 1024 };
 enum { IpmDisplayProfile = 4, IpmInputProfile = 5 };

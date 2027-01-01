@@ -12,6 +12,12 @@
 /* mBoot は表示だけの場合も、入力を含む場合と同じ長さを転送する。 */
 enum { IpmDeviceReviewBody = 256, IpmDeviceReviewBytes = IpmDeviceReviewBody + 8 };
 
+static inline size_t ipm_review_bytes(const ipm_device_lease_t *display, const ipm_device_lease_t *input) {
+	const size_t first = display ? ipm_window_bytes(display->contract.window_version) : IpmDeviceWindowBytes;
+	const size_t second = input ? ipm_window_bytes(input->contract.window_version) : IpmDeviceWindowBytes;
+	return IpmDeviceReviewBytes + 2 * (first + second - 2 * IpmDeviceWindowBytes);
+}
+
 /* 初回公開時の機器と固定枠。更新要求から再構成しない。 */
 typedef struct ipm_device_share {
 	const ipm_memory_policy_t *memory;
