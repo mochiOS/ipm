@@ -36,11 +36,14 @@ typedef struct ipm_device_review {
 	uint64_t boot_epoch;
 	uint64_t serial;
 	uint64_t elapsed_ms;
-	ipm_device_share_t display, input;
+	ipm_device_share_t display, input, second_input;
 } ipm_device_review_t;
 
 bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t size,
 		       const ipm_device_lease_t *display, const ipm_device_lease_t *input,
 		       size_t display_bytes);
+
+bool ipm_input_review_pair(ipm_device_review_t *last, const uint8_t *page, size_t size,
+			   const ipm_device_lease_t *first, const ipm_device_lease_t *second);
 
 #endif

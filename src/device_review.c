@@ -63,14 +63,15 @@ bool ipm_device_record_share(ipm_device_share_t *share, const ipm_memory_policy_
 }
 
 /* 両機器と共有先を一括で検査する。どれか一つでも拒否したら前回の記録を保つ。 */
-bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t size,
-		       const ipm_device_lease_t *display, const ipm_device_lease_t *input,
-		       size_t display_bytes) {
-	const size_t body = ipm_review_bytes(display, input) - 8;
+static bool review(ipm_device_review_t *last, const uint8_t *page, size_t size,
+		   const ipm_device_lease_t *leases[2], const ipm_device_share_t *shares[2],
+		   const size_t sizes[2]) {
+	const ipm_device_lease_t *first = leases[0], *second = leases[1];
+	const size_t body = ipm_review_bytes(first, second) - 8;
 	_Static_assert(16 + 5 * IpmDeviceWindowBytes == IpmDeviceReviewBody, "device review size");
-	if (!last || !page || size != body + 8 || (!display && !input) ||
+	if (!last || !page || size != body + 8 || (!first && !second) ||
 	    !last->boot_epoch || ipm_read_le64(page + body) != last->boot_epoch ||
-	    (display && display->contract.profile.id != IpmDisplayProfile) || last->serial == UINT64_MAX)
+	    (first && second && first->contract.expires != second->contract.expires) || last->serial == UINT64_MAX)
 		return false;
 
 	const uint64_t serial = ipm_read_le64(page);
@@ -81,12 +82,6 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 	if (interval < ReviewIntervalMs || interval >= ReviewTimeoutMs) return false;
 
 	const uint8_t *policy = page + 16;
-	const ipm_device_lease_t *leases[] = {display, input};
-	const ipm_device_share_t *shares[] = {&last->display, &last->input};
-	const size_t sizes[] = {display_bytes, IpmInputBytes};
-	if ((!display && display_bytes) || (display && input &&
-	    display->contract.expires != input->contract.expires)) return false;
-
 	for (size_t i = 0; i < 2; ++i) {
 		if (!leases[i]) {
 			if (shares[i]->memory) return false;
@@ -98,18 +93,48 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 		policy += 2 * span;
 	}
 
-	/* 初回登録と同じ順序で共有設定を検証し、未使用の末尾は必ずゼロ。 */
-	if (display) {
-		if (!ipm_display_check_plan(policy, IpmDisplayPlanBytes, display, display_bytes)) return false;
-		policy += IpmDisplayPlanBytes;
-	}
-	if (input) {
-		if (!ipm_input_check_plan(policy, IpmInputPlanBytes, input)) return false;
-		policy += IpmInputPlanBytes;
+	/* 共有の方向は登録時の役割から決め、申請の並びには従わない。 */
+	for (size_t i = 0; i < 2; ++i) {
+		if (!leases[i]) continue;
+		if (leases[i]->contract.profile.id == IpmDisplayProfile) {
+			if (!ipm_display_check_plan(policy, IpmDisplayPlanBytes, leases[i], sizes[i])) return false;
+			policy += IpmDisplayPlanBytes;
+		} else {
+			if (!ipm_input_check_plan(policy, IpmInputPlanBytes, leases[i])) return false;
+			policy += IpmInputPlanBytes;
+		}
 	}
 	while (policy < page + body) if (*policy++) return false;
 
 	last->serial = serial;
 	last->elapsed_ms = elapsed;
 	return true;
+}
+
+bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t size,
+		       const ipm_device_lease_t *display, const ipm_device_lease_t *input,
+		       size_t display_bytes) {
+	if (!last || last->second_input.memory || (!display && display_bytes) ||
+	    (display && display->contract.profile.id != IpmDisplayProfile) ||
+	    (input && input->contract.profile.id != IpmInputProfile)) return false;
+
+	const ipm_device_lease_t *leases[] = {display, input};
+	const ipm_device_share_t *shares[] = {&last->display, &last->input};
+	const size_t sizes[] = {display_bytes, IpmInputBytes};
+	return review(last, page, size, leases, shares, sizes);
+}
+
+bool ipm_input_review_pair(ipm_device_review_t *last, const uint8_t *page, size_t size,
+			   const ipm_device_lease_t *first, const ipm_device_lease_t *second) {
+	if (!last || last->display.memory || !first || !second ||
+	    first->contract.profile.id != IpmInputProfile || second->contract.profile.id != IpmInputProfile ||
+	    first->contract.driver.id == second->contract.driver.id ||
+	    first->contract.group.id == second->contract.group.id ||
+	    last->input.resource.id == last->second_input.resource.id ||
+	    last->input.base == last->second_input.base) return false;
+
+	const ipm_device_lease_t *leases[] = {first, second};
+	const ipm_device_share_t *shares[] = {&last->input, &last->second_input};
+	const size_t sizes[] = {IpmInputBytes, IpmInputBytes};
+	return review(last, page, size, leases, shares, sizes);
 }

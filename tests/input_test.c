@@ -165,6 +165,63 @@ static void changed_reservation(const uint8_t *request, const ipm_device_lease_t
 	Assert(ipm_device_review(&last, request, IpmDeviceReviewBytes, display, lease, bytes));
 }
 
+static void review_pair(void) {
+	setup();
+	devices = (ipm_device_table_t){0};
+	uint8_t request[IpmDeviceReviewBytes] = {
+		1,
+		[16] = 5, IpmInputProfile, 0, 1, 0x30, 0, 4, [24] = 0x20, 0x4e, [28] = 6, [32] = 1,
+		[43] = 0x10, [49] = 0x40, [56] = 4, 2, 3,
+		[112] = 5, IpmInputProfile, 0, 1, 0x38, 0, 5, [120] = 0x20, 0x4e, [124] = 7, [128] = 1,
+		[139] = 0x10, [145] = 0x40, [152] = 0, 2, 3,
+		[208] = 1, [212] = 1, [216] = 6, [220] = 3, [225] = 0x10,
+		[232] = 1, [236] = 1, [240] = 7, [244] = 3, [249] = 0x10,
+		[IpmDeviceReviewBody] = 43,
+	};
+	review_time(request, 5000);
+	const size_t span = IpmDeviceWindowBytes;
+	for (size_t i = 0; i < span; ++i) {
+		request[64 + i] = request[16 + i];
+		request[160 + i] = request[112 + i];
+	}
+	request[66] = 7;
+	request[162] = 8;
+	lease = ipm_device_bind_input(&devices, request + 16, span, request + 64, span);
+	const ipm_device_lease_t *other = ipm_device_bind_input(&devices, request + 112, span, request + 160, span);
+	Assert(lease && other);
+	if (!lease || !other) return;
+
+	static uint8_t events[IpmInputBytes] __attribute__((aligned(4096)));
+	const ipm_memory_backing_t source = {{9, 1}, (uintptr_t)events, sizeof(events)};
+	ipm_memory_policy_t region = {.backings = &source, .backing_count = 1};
+	ipm_input_mapping_t second = mapping;
+	second.driver.id = 7;
+	ipm_input_channel_t extra = {
+		.system = second.system, .sequence = other->sequence,
+		.reports = {{9, 1}, 1, IpmMemoryRegion, IpmActive,
+			    {.region = {{{9, 1}, 0, sizeof(events)}, second.system, true}}},
+	};
+	channel.sequence = lease->sequence;
+	Assert(publish(0));
+	Assert(ipm_input_publish(&extra, &frames, &region, other, &second, events, sizeof(events), 0));
+
+	ipm_device_review_t last = {.boot_epoch = 43};
+	Assert(ipm_device_record_share(&last.input, &memory, lease, sizeof(page)));
+	Assert(!ipm_input_review_pair(&last, request, sizeof(request), lease, other));
+	Assert(ipm_device_record_share(&last.second_input, &region, other, sizeof(events)));
+	Assert(!ipm_input_review_pair(&last, request, sizeof(request), other, lease));
+	Assert(!ipm_input_review_pair(&last, request, sizeof(request), lease, lease));
+	Assert(!ipm_device_review(&last, request, sizeof(request), NULL, lease, 0));
+	for (size_t i = 16; i < IpmDeviceReviewBody; ++i) {
+		request[i] ^= 1;
+		Assert(!ipm_input_review_pair(&last, request, sizeof(request), lease, other));
+		request[i] ^= 1;
+	}
+	Assert(!last.serial && !last.elapsed_ms);
+	Assert(ipm_input_review_pair(&last, request, sizeof(request), lease, other));
+	Assert(!ipm_input_review_pair(&last, request, sizeof(request), lease, other));
+}
+
 static void review(void) {
 	/* 表示・入力ともに 20,000 ms で失効する。 */
 	uint8_t request[IpmDeviceReviewBytes] = {
@@ -393,6 +450,7 @@ int main(void) {
 	RunTest(reservation);
 	RunTest(mapping_plans);
 	RunTest(review);
+	RunTest(review_pair);
 	RunTest(endpoints);
 	RunTest(one_way);
 	RunTest(exclusive);
