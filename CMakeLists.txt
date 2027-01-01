@@ -12,6 +12,7 @@ set(IPM_CORE_SOURCES
         src/device.c
         src/device_review.c
         src/exec_review.c
+        src/linux_module.c
         src/boot_link.c
         src/boot_code_review.c
         src/boot_modules.c
@@ -67,7 +68,7 @@ target_compile_options(ipm_core PUBLIC
 
 enable_testing()
 
-foreach (test_name IN ITEMS endian protected byte_range boot_code_review device exec_review frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network network_open network_receive repair invariant stream)
+foreach (test_name IN ITEMS endian protected byte_range boot_code_review device exec_review linux_module frame cbor boot_link boot_policy boot_query message eap1_status clock delegation query ea01_dispatch memory frame_access code_rule transition directory storage storage_read file_binding data_volume display input ipc network network_open network_receive repair invariant stream)
     add_executable(ipm_${test_name}_test
             tests/${test_name}_test.c
             tests/framework/test.c
