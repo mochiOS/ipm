@@ -89,6 +89,24 @@ static void inventory(void) {
 	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), frame, sizeof(frame)));
 }
 
+static void signed_msi(void) {
+	uint8_t policy[IpmDeviceWindowBytes] = {
+		5, IpmDisplayProfile, 0, 0x41, 0x30, 0, 4, [8] = 100, [12] = 5, [16] = 1,
+		[27] = 0x10, [33] = 0x80, [40] = 0, 2, 3,
+	};
+	devices = (ipm_device_table_t){0};
+	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
+
+	policy[41] = 1;
+	const ipm_device_lease_t *lease =
+		ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy));
+	Assert(lease && lease->contract.single_msi);
+	Assert(ipm_device_recheck_window(lease, policy, policy, sizeof(policy), 1));
+
+	policy[3] = 1;
+	Assert(!ipm_device_recheck_window(lease, policy, policy, sizeof(policy), 2));
+}
+
 static void multiple_bars(void) {
 	uint8_t policy[IpmDeviceWindowBytes + IpmBarDigestBytes] = {
 		7, IpmDisplayProfile, 0, 1, 0x38, 0, 5, [8] = 100, [12] = 5, [16] = 1,
@@ -377,6 +395,7 @@ int main(void) {
 	RunTest(inventory);
 	RunTest(physical_input);
 	RunTest(multiple_bars);
+	RunTest(signed_msi);
 	RunTest(requester_exclusion);
 	RunTest(separate_input);
 	RunTest(invalid_contract);

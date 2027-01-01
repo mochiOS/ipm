@@ -36,6 +36,7 @@ typedef struct ipm_device_contract {
 	ipm_device_set_t members;
 	ipm_device_access_t access;
 	uint8_t window_version;
+	bool single_msi;
 	uint8_t bar_digest[32];
 	uint64_t expires;
 } ipm_device_contract_t;

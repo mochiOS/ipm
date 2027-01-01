@@ -64,7 +64,8 @@ static bool same_contract(const ipm_device_contract_t *a, const ipm_device_contr
 		if (a->bar_digest[i] != b->bar_digest[i]) return false;
 	return matches(a->group, b->group) && matches(a->driver, b->driver) &&
 	       matches(a->profile, b->profile) && same_access(&a->access, &b->access) &&
-	       a->expires == b->expires && a->window_version == b->window_version;
+	       a->expires == b->expires && a->single_msi == b->single_msi &&
+	       a->window_version == b->window_version;
 }
 
 bool ipm_device_unchanged(const ipm_device_lease_t *saved, const ipm_device_lease_t *current) {
@@ -248,9 +249,12 @@ static bool valid_window(const ipm_device_access_t *access, bool multiple) {
 
 static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 			    const uint8_t *policy, const uint8_t *frame, size_t size) {
+	/* 下位の機能数とは独立に、署名者が MSI 1 本を明示した場合だけ許可する。 */
+	enum { SingleMsi = 1 << 6 };
 	if (!policy || !frame || !size || size != ipm_window_bytes(policy[0]) ||
 	    (profile != IpmDisplayProfile && profile != IpmInputProfile) ||
-	    (policy[0] < 5 || policy[0] > 8) || policy[1] != profile || policy[2] || policy[3] != 1 ||
+	    (policy[0] < 5 || policy[0] > 8) || policy[1] != profile || policy[2] ||
+	    (policy[3] & ~SingleMsi) != 1 || ((policy[3] & SingleMsi) && policy[41] != 1) ||
 	    !ipm_read_le16(policy + 4) || ipm_read_le64(policy + 16) != 1)
 		return false;
 
@@ -270,6 +274,7 @@ static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 		.expires = expires,
 		.access = observed_access(policy),
 		.window_version = policy[0],
+		.single_msi = (policy[3] & SingleMsi) != 0,
 	};
 	if (policy[0] == 6 || policy[0] == 8) {
 		/* 下位 4 ビットは機能数。未定義ビットと共有リセットを拒否する。 */
