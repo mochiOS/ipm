@@ -35,7 +35,7 @@ static ipm_directory_port_t data_port __attribute__((section(".ipm_devices")));
 enum { DirectorySubmit = 0x4541013d, DirectoryReply = 0x4541013e };
 static ipm_data_metadata_t data_ranges[IpmDataMetadataLimit] __attribute__((section(".ipm_devices")));
 static const ipm_device_lease_t *display_lease;
-static const ipm_device_lease_t *input_lease;
+static const ipm_device_lease_t *input_lease, *second_input;
 
 enum { DisplayWidth = 1024, DisplayHeight = 768, DisplayBytes = DisplayWidth * DisplayHeight * 4 };
 
@@ -129,6 +129,32 @@ static bool bind_desktop(size_t size, uint64_t boot_epoch, size_t count) {
 	                             display_lease, input_lease, DisplayBytes);
 }
 
+/* 署名した順で各入力先を固定する。単独構成は従来の所有者だけを許可する。 */
+static bool bind_inputs(size_t size) {
+	const size_t first = ipm_window_bytes(page[0]);
+	const size_t single = 2 * first + IpmInputPlanBytes;
+	if (!first || size < single) return false;
+	if (size == single) {
+		if (!desktop_owner(page, IpmInputProfile, 6)) return false;
+		input_lease = ipm_device_bind_input(&devices, page, first, page + first, first);
+		return ipm_input_check_plan(page + 2 * first, IpmInputPlanBytes, input_lease);
+	}
+
+	const uint8_t *next = page + 2 * first;
+	const size_t second = ipm_window_bytes(next[0]);
+	if (!second || size != single + 2 * second + IpmInputPlanBytes ||
+	    !desktop_owner(page, IpmInputProfile, 5) || !desktop_owner(next, IpmInputProfile, 6) ||
+	    ipm_read_le16(page + 4) == ipm_read_le16(next + 4) ||
+	    ipm_read_le16(page + 6) == ipm_read_le16(next + 6)) return false;
+
+	input_lease = ipm_device_bind_input(&devices, page, first, page + first, first);
+	second_input = ipm_device_bind_input(&devices, next, second, next + second, second);
+	const uint8_t *plans = next + 2 * second;
+	return input_lease && second_input && input_lease->contract.expires == second_input->contract.expires &&
+	       ipm_input_check_plan(plans, IpmInputPlanBytes, input_lease) &&
+	       ipm_input_check_plan(plans + IpmInputPlanBytes, IpmInputPlanBytes, second_input);
+}
+
 static bool bind_devices(uint64_t boot_epoch) {
 	const uint64_t inventory = call(DeviceInventory, 0, 0);
 	if (!inventory) return true;
@@ -150,13 +176,7 @@ static bool bind_devices(uint64_t boot_epoch) {
 	}
 
 	/* 入力単独の場合は Data・表示の予約もディレクトリ規則も受け取らない。 */
-	if (page[1] == IpmInputProfile) {
-		const size_t span = ipm_window_bytes(page[0]);
-		if (count || rule_size || size != 2 * span + IpmInputPlanBytes ||
-		    !desktop_owner(page, IpmInputProfile, 6)) return false;
-		input_lease = ipm_device_bind_input(&devices, page, span, page + span, span);
-		return ipm_input_check_plan(page + 2 * span, IpmInputPlanBytes, input_lease);
-	}
+	if (page[1] == IpmInputProfile) return !count && !rule_size && bind_inputs(size);
 	if (page[1] == 3) return bind_desktop(size, boot_epoch, count);
 #ifdef IPM_TEST_QEMU_NVME
 	if (page[1] == 2)
@@ -185,7 +205,8 @@ static bool code_owner(uint32_t domain) {
 	if (block_lease)
 		return domain == 5 && !isolated.count && block_lease->phase == IpmDeviceIssued;
 	if (display_lease || input_lease)
-		return issued_to(display_lease, domain) || issued_to(input_lease, domain);
+		return issued_to(display_lease, domain) || issued_to(input_lease, domain) ||
+		       issued_to(second_input, domain);
 	if (!isolated.count) return domain == 1;
 
 	for (size_t i = 0; i < isolated.count; i++) {
@@ -336,7 +357,7 @@ struct shared_region {
 };
 
 struct desktop_memory {
-	struct shared_region display, input;
+	struct shared_region display, input, second_input;
 };
 
 static void prepare_region(struct shared_region *region, uint64_t id, uintptr_t address, size_t bytes) {
@@ -375,31 +396,36 @@ static bool approve_display(const struct boot_prefix *info, ipm_frame_table_t *f
 }
 
 static bool approve_input(const struct boot_prefix *info, ipm_frame_table_t *frames,
-			  struct shared_region *region, ipm_device_share_t *share) {
-	enum { InputApprove = 0x45410126, Span = DisplayBytes + IpmInputBytes };
-	static ipm_input_channel_t channel;
+			  struct shared_region *region, ipm_device_share_t *share, unsigned index) {
+	enum { InputApprove = 0x45410126 };
+	static ipm_input_channel_t channels[2];
+	if (index >= 2) return false;
 
-	if (!input_lease || info->grant_size < Span || info->memory_size < info->grant_size ||
-	    info->grant_start != info->memory_size - info->grant_size || channel.issued)
+	const ipm_device_lease_t *lease = index ? second_input : input_lease;
+	ipm_input_channel_t *channel = &channels[index];
+	const size_t span = DisplayBytes + (index + 1) * IpmInputBytes;
+	if (!lease || info->grant_size < span || info->memory_size < info->grant_size ||
+	    info->grant_start != info->memory_size - info->grant_size || channel->issued)
 		return false;
 
-	const uintptr_t address = info->memory_size - Span;
-	prepare_region(region, 8, address, IpmInputBytes);
+	const uintptr_t address = info->memory_size - span;
+	const uint64_t resource = 8 + index;
+	prepare_region(region, resource, address, IpmInputBytes);
 	const ipm_input_mapping_t mapping = {
-		.driver = {6, 1}, .system = {1, 1},
+		.driver = {lease->contract.driver.id, 1}, .system = {1, 1},
 		.driver_rights = IpmMemoryRead | IpmMemoryWrite, .system_rights = IpmMemoryRead,
 	};
-	channel = (ipm_input_channel_t){
-		.system = mapping.system, .sequence = input_lease->sequence,
-		.reports = {{8, 1}, 1, IpmMemoryRegion, IpmActive,
-			    {.region = {{{8, 1}, 0, IpmInputBytes}, mapping.system, true}}},
+	*channel = (ipm_input_channel_t){
+		.system = mapping.system, .sequence = lease->sequence,
+		.reports = {{resource, 1}, 1, IpmMemoryRegion, IpmActive,
+			    {.region = {{{resource, 1}, 0, IpmInputBytes}, mapping.system, true}}},
 	};
-	if (!ipm_input_publish(&channel, frames, &region->policy, input_lease, &mapping,
+	if (!ipm_input_publish(channel, frames, &region->policy, lease, &mapping,
 			       (const volatile void *)address, IpmInputBytes, 0))
 		return false;
 
-	if (!ipm_device_record_share(share, &region->policy, input_lease, IpmInputBytes)) return false;
-	return call3(InputApprove, IpmInputBytes, channel.sequence, 0) == 0;
+	if (!ipm_device_record_share(share, &region->policy, lease, IpmInputBytes)) return false;
+	return call3(InputApprove, IpmInputBytes, channel->sequence, index) == 0;
 }
 
 enum { WindowReview = 0x45410128, WindowDecision = 0x45410129 };
@@ -408,7 +434,10 @@ enum { WindowReview = 0x45410128, WindowDecision = 0x45410129 };
 static uint64_t review_windows(ipm_device_review_t *last) {
 	const uint64_t serial = ipm_read_le64(page);
 	_Static_assert(IpmDeviceReviewBytes + 4 * IpmBarDigestBytes <= sizeof(page), "device review page");
-	const bool valid = ipm_device_review(last, page, ipm_review_bytes(display_lease, input_lease),
+	const bool valid = second_input
+		? ipm_input_review_pair(last, page, ipm_review_bytes(input_lease, second_input),
+					input_lease, second_input)
+		: ipm_device_review(last, page, ipm_review_bytes(display_lease, input_lease),
 					     display_lease, input_lease, display_lease ? DisplayBytes : 0);
 #ifdef IPM_TEST_WINDOW_STALL
 	/* 初回の更新は通常どおり完了させ、次の応答直前で CPU を返さなくする。 */
@@ -478,7 +507,9 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	ipm_device_review_t review = {.boot_epoch = boot_epoch};
 	if (!bind_devices(boot_epoch)) return false;
 	if (display_lease && !approve_display(info, frames, &desktop_memory->display, &review.display)) return false;
-	if (input_lease && !approve_input(info, frames, &desktop_memory->input, &review.input)) return false;
+	if (input_lease && !approve_input(info, frames, &desktop_memory->input, &review.input, 0)) return false;
+	if (second_input && !approve_input(info, frames, &desktop_memory->second_input, &review.second_input, 1))
+		return false;
 	if (!ipm_boot_code_pages(boot_epoch)) return false;
 
 	/* 起動コードの申請、初期実行ページの照合、機器の隔離通知を順に扱う。 */
@@ -538,8 +569,8 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 			break;
 	}
 	/* mBoot が回収した順に、専用 VM ごとの隔離を記録する。 */
-	const ipm_device_lease_t *desktop[] = {display_lease, input_lease};
-	for (size_t i = 0; i < 2; i++) {
+	const ipm_device_lease_t *desktop[] = {display_lease, input_lease, second_input};
+	for (size_t i = 0; i < sizeof(desktop) / sizeof(*desktop); i++) {
 		if (!desktop[i]) continue;
 		const ipm_device_lease_t *lease = desktop[i];
 		uint64_t ticket;
