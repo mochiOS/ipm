@@ -1045,7 +1045,13 @@ static ipm_memory_capability_t serve(
 		}
 #endif
 		/* Linux の実行候補は、直接割り当て中も署名済み一覧と全ページを照合する。 */
-		if (ready == LinuxExecSubmit && (isolated.count || display_lease || (block_lease && phase == BlockConsumed))) {
+#ifdef IPM_LINUX_APPLICATION_MIB
+		const bool linux_active = process.phase == ProcessRunning && !isolated.count &&
+		                          !display_lease && !block_lease && !input_lease && !second_input;
+#else
+		const bool linux_active = isolated.count || display_lease || (block_lease && phase == BlockConsumed);
+#endif
+		if (ready == LinuxExecSubmit && linux_active) {
 			if (decide_linux_exec(&linux_exec) != 0) finish(42);
 			continue;
 		}

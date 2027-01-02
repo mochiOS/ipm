@@ -8,6 +8,23 @@
 
 #include "ipm_endian.h"
 #include "memory.h"
+#include <string.h>
+
+enum { IpmLinuxProcessSize = 120 };
+
+/* Linux の記述は制御と IPC 予算に初期アーカイブの測定値を続ける。共有枠は付与しない。 */
+static inline bool ipm_linux_process_layout(const uint8_t *data, uint64_t size, uint64_t mib,
+					    const uint8_t archive[32]) {
+	if (!data || size != IpmLinuxProcessSize || !archive || mib < 128 || mib > 512 || mib % 2)
+		return false;
+
+	const uint64_t entry = ipm_read_le64(data + 16), stack = ipm_read_le64(data + 24);
+	const uint64_t messages = ipm_read_le64(data + 72), bytes = ipm_read_le64(data + 80);
+	/* mBoot が実行領域を照合する。スタックは共有枠と機器枠より下に限定する。 */
+	return stack == (mib - 32) * 1024 * 1024 - 256 * 1024 - 16 &&
+	       entry >= 4096 && entry < stack && messages && messages <= 255 && bytes && bytes <= 255 &&
+	       !memcmp(data + 88, archive, 32);
+}
 
 /* 共有と送信の両方が明示されたときだけ、送信予算の後ろに共有条件が続く。 */
 static inline bool ipm_process_layout(const uint8_t *data, uint64_t size, bool sharing) {

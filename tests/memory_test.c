@@ -2256,6 +2256,25 @@ static void uncertain_mapping_seals_the_batch(void) {
 	Assert(test.objects[4].value.capability.remaining == 1 && test.issued == 1);
 }
 
+static void linux_process_binds_archive_and_ram(void) {
+	uint8_t descriptor[IpmLinuxProcessSize] = {
+		[18] = 0x10, [24] = 0xf0, [25] = 0xff, [26] = 0xfb, [27] = 0x0d,
+		[72] = 1, [80] = 8, [88] = 42};
+	const uint8_t archive[32] = {42};
+	Assert(ipm_linux_process_layout(descriptor, sizeof(descriptor), 256, archive));
+	Assert(!ipm_process_layout(descriptor, sizeof(descriptor), false));
+	Assert(!ipm_process_layout(descriptor, sizeof(descriptor), true));
+	Assert(!ipm_linux_process_layout(descriptor, 88, 256, archive));
+	Assert(!ipm_linux_process_layout(descriptor, sizeof(descriptor), 128, archive));
+	for (size_t i = 88; i < sizeof(descriptor); ++i) {
+		descriptor[i] ^= 1;
+		Assert(!ipm_linux_process_layout(descriptor, sizeof(descriptor), 256, archive));
+		descriptor[i] ^= 1;
+	}
+	descriptor[72] = 0;
+	Assert(!ipm_linux_process_layout(descriptor, sizeof(descriptor), 256, archive));
+}
+
 static void application_share_requires_signed_layout(void) {
 	uint8_t descriptor[112] = {
 		[72] = 1, [81] = 0x20, [82] = 3, [89] = 0x30, [96] = IpmMemoryRead, [104] = 1};
@@ -2285,6 +2304,7 @@ static void application_share_requires_signed_layout(void) {
 }
 
 int main(void) {
+	RunTest(linux_process_binds_archive_and_ram);
 	RunTest(application_share_requires_signed_layout);
 	RunTest(mapping_batch_refuses_overlap_before_debit);
 	RunTest(rejected_append_preserves_the_committed_plan);

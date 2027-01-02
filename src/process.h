@@ -59,7 +59,11 @@ static ipm_ea01_control_phase_t observe_process_grant(void *context, ipm_ea01_re
 
 static bool process_arguments(const struct process_root *root, ipm_cbor_span_t arguments) {
 	ipm_cbor_reader_t reader = {.buf = arguments.data, .len = arguments.len};
+#ifdef IPM_LINUX_APPLICATION_MIB
+	static const char image[] = "linux-application";
+#else
 	static const char image[] = "bootstrap";
+#endif
 	ipm_cbor_span_t name;
 	ipm_ea01_ref_t parent, code;
 	uint64_t count;
@@ -186,13 +190,17 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 	};
 	if (!epoch || !policy->rules || !policy->rules->resource_count) return false;
 	const uint64_t size = call3(DescribeProcess, epoch, ApplicationDomain, 1);
-#ifdef IPM_APPLICATION_SHARE
-	const bool sharing = true;
+#ifdef IPM_LINUX_APPLICATION_MIB
+	static const uint8_t archive[32] = {
+#include "process_archive.inc"
+	};
+	if (!ipm_linux_process_layout(page, size, IPM_LINUX_APPLICATION_MIB, archive)) return false;
+#elif defined(IPM_APPLICATION_SHARE)
+	if (!ipm_process_layout(page, size, true)) return false;
 #else
-	const bool sharing = false;
+	if (!ipm_process_layout(page, size, false)) return false;
 #endif
-	if (!ipm_process_layout(page, size, sharing) ||
-	    ipm_read_le64(page) != epoch || ipm_read_le64(page + 8) != ApplicationDomain ||
+	if (ipm_read_le64(page) != epoch || ipm_read_le64(page + 8) != ApplicationDomain ||
 	    memcmp(page + 32, digest, sizeof(digest))) return false;
 
 	if (size >= 72) {
@@ -205,10 +213,12 @@ static bool bind_process(struct process_root *root, const ipm_memory_policy_t *p
 	root->epoch = epoch;
 	root->entry = ipm_read_le64(page + 16);
 	root->stack = ipm_read_le64(page + 24);
+#ifndef IPM_LINUX_APPLICATION_MIB
 	/* 40 MiB の VM から共有枠32 MiB、機器枠256 KiB、初期余白16バイトを除く。 */
-	const uint64_t entry = sharing ? 0x35000 : size == 88 ? 0x31000 : 0x10000;
+	const uint64_t entry = size >= 112 ? 0x35000 : size == 88 ? 0x31000 : 0x10000;
 	if (root->entry != entry || root->stack != 0x7bfff0) return false;
-	if ((size == 88 || size == 128) && !bind_process_ipc(root, ipm_read_le64(page + 72), ipm_read_le64(page + 80)))
+#endif
+	if ((size == 88 || size == 128 || size == IpmLinuxProcessSize) && !bind_process_ipc(root, ipm_read_le64(page + 72), ipm_read_le64(page + 80)))
 		return false;
 
 	root->holder = (ipm_ea01_ref_t){1, 1};
