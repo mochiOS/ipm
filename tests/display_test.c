@@ -163,6 +163,41 @@ static void physical_input(void) {
 	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 1));
 }
 
+static const ipm_device_lease_t *bind_physical(uint16_t requester, uint8_t index,
+                                               uint8_t group, uint8_t owner) {
+	uint8_t policy[IpmDeviceWindowBytes] = {
+		6, IpmInputProfile, 0, 1, (uint8_t)requester, (uint8_t)(requester >> 8), group,
+		[8] = 100, [12] = owner, [16] = 1, [27] = 0x10, [33] = 0x80, [41] = 2, 3,
+	};
+	uint8_t frame[sizeof(policy)];
+	for (size_t i = 0; i < sizeof(policy); ++i) frame[i] = policy[i];
+	frame[2] = index;
+	frame[3] = 0x31;
+	return ipm_device_bind_input(&devices, policy, sizeof(policy), frame, sizeof(frame));
+}
+
+static void physical_slot_ownership(void) {
+	for (unsigned reverse = 0; reverse < 2; ++reverse) {
+		devices = (ipm_device_table_t){0};
+		const uint16_t first = reverse ? 0x23f : 0x238;
+		const uint16_t peer = first ^ 7;
+		const ipm_device_lease_t *bound = bind_physical(first, 0, 2, 5);
+		Assert(bound);
+		if (!bound) return;
+
+		/* 別の列挙位置とグループ番号でも、同じスロットは分割しない。 */
+		Assert(!bind_physical(peer, 255, 3, 6));
+		Assert(ipm_device_stop(&devices, bound->contract.group, bound->sequence));
+		Assert(!bind_physical(peer, 255, 3, 6));
+		Assert(ipm_device_quarantine(&devices, bound->contract.group, bound->sequence));
+		Assert(!bind_physical(peer, 255, 3, 6));
+		Assert(devices.high_water == 2 && !devices.leases[2].sequence);
+
+		/* 別バスの同じデバイス番号まで予約しない。 */
+		Assert(bind_physical(peer + 0x100, 255, 3, 6));
+	}
+}
+
 static void unregistered_profile(void) {
 	uint8_t policy[IpmDeviceWindowBytes] = {
 		5, IpmDisplayProfile, 0, 1, 0x30, 0, 4, [8] = 100, [12] = 5, [16] = 1,
@@ -394,6 +429,7 @@ static void exclusive(void) {
 int main(void) {
 	RunTest(inventory);
 	RunTest(physical_input);
+	RunTest(physical_slot_ownership);
 	RunTest(multiple_bars);
 	RunTest(signed_msi);
 	RunTest(requester_exclusion);

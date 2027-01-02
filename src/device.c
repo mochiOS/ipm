@@ -133,12 +133,14 @@ static const ipm_device_lease_t *issue(ipm_device_table_t *table,
 	}
 	if (!present) return NULL;
 
-	/* 停止中・隔離中も、列挙位置の異なる同一機能と同じ VM の再使用を拒否する。 */
+	/* mBoot の隔離単位と同じく、機能番号を除いたバスとデバイス番号で照合する。
+	 * 停止中・隔離中もスロットと所有 VM の予約を維持する。 */
 	for (unsigned i = 0; i < table->high_water; ++i) {
 		const ipm_device_lease_t *other = &table->leases[i];
 		if (other->phase == IpmDeviceIdle) continue;
 		if (other->contract.driver.id == registered->driver.id ||
-		    (requester && other->window_requester == requester))
+		    (requester && other->window_requester &&
+		     (other->window_requester >> 3) == (requester >> 3)))
 			return NULL;
 	}
 
