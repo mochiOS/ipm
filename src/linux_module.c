@@ -24,8 +24,8 @@ static bool valid_row(const uint8_t *rows, uint32_t index) {
 	return true;
 }
 
-bool ipm_linux_bind(ipm_linux_modules_t *table, uint64_t epoch, uint32_t owner, const uint8_t kernel[32],
-		    const uint8_t *verified, size_t size) {
+static bool bind_catalog(ipm_linux_modules_t *table, uint64_t epoch, uint32_t owner, const uint8_t kernel[32],
+		    const uint8_t *verified, size_t size, const uint8_t *bounds) {
 	if (!table || table->epoch || !epoch || !owner || !kernel || !verified || size < Header ||
 	    ipm_read_le32(verified + 16) != owner || memcmp(verified + 24, kernel, 32))
 		return false;
@@ -45,6 +45,9 @@ bool ipm_linux_bind(ipm_linux_modules_t *table, uint64_t epoch, uint32_t owner, 
 		length += (uint64_t)ipm_read_le32(rows + i * Row + 64) * 4096;
 	}
 	if (start > (UINT64_C(1) << 52) - length) return false;
+	if (bounds && (!placed || start != ipm_read_le64(bounds) ||
+		       start + length != ipm_read_le64(bounds + 8)))
+		return false;
 
 	memset(table, 0, sizeof(*table));
 	table->owner = owner;
@@ -64,6 +67,20 @@ bool ipm_linux_bind(ipm_linux_modules_t *table, uint64_t epoch, uint32_t owner, 
 		}
 	}
 	return true;
+}
+
+bool ipm_linux_bind(ipm_linux_modules_t *table, uint64_t epoch, uint32_t owner, const uint8_t kernel[32],
+		    const uint8_t *verified, size_t size) {
+	return bind_catalog(table, epoch, owner, kernel, verified, size, NULL);
+}
+
+/* 実際の起動情報と署名済みの一覧が一致するまで、起動世代を確定しない。 */
+bool ipm_linux_bind_boot(ipm_linux_modules_t *table, uint64_t epoch, const uint8_t *inventory, size_t size) {
+	if (!inventory || size < 64 || size > 4096) return false;
+	const uint64_t owner = ipm_read_le64(inventory);
+	if (owner > UINT32_MAX) return false;
+	return bind_catalog(table, epoch, (uint32_t)owner, inventory + 16, inventory + 64,
+			    size - 64, inventory + 48);
 }
 
 static uint32_t member(const ipm_linux_modules_t *table, ipm_linux_ticket_t ticket) {

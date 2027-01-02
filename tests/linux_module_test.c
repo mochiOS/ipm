@@ -62,6 +62,31 @@ static void check_signed_region(void) {
 	Assert(ipm_linux_prepare(&table, base, &table.images[0]));
 }
 
+static void bind_boot_inventory(void) {
+	uint8_t inventory[64 + 8 + sizeof(list)] = {
+		[0] = 5, [8] = 1, [16] = 8, [49] = 0x10, [57] = 0x10, [58] = 1,
+	};
+	uint8_t *body = inventory + 64;
+	memcpy(body, list, 56);
+	body[15] = '2';
+	body[57] = 0x10;
+	memcpy(body + 64, list + 56, sizeof(list) - 56);
+
+	ipm_linux_modules_t table = {0};
+	const size_t positions[] = {0, 4, 16, 47, 49, 57, 64 + 15, 64 + 57, 64 + 64 + 64};
+	for (size_t i = 0; i < sizeof(positions) / sizeof(positions[0]); ++i) {
+		inventory[positions[i]] ^= 1;
+		Assert(!ipm_linux_bind_boot(&table, 42, inventory, sizeof(inventory)));
+		Assert(!table.epoch && !table.count);
+		inventory[positions[i]] ^= 1;
+	}
+	Assert(!ipm_linux_bind_boot(&table, 42, inventory, sizeof(inventory) - 1));
+	Assert(!ipm_linux_bind_boot(&table, 42, inventory, 4097));
+	Assert(ipm_linux_bind_boot(&table, 42, inventory, sizeof(inventory)));
+	Assert(table.images[0].guest_start == 0x1000 && table.images[1].guest_start == 0x8000);
+	Assert(!ipm_linux_bind_boot(&table, 43, inventory, sizeof(inventory)));
+}
+
 static void check_measurements(void) {
 	ipm_linux_modules_t table = {0};
 	Assert(ipm_linux_bind(&table, 42, 5, kernel, list, sizeof(list)));
@@ -200,6 +225,7 @@ int main(int argc, char **argv) {
 
 	RunTest(reject_invalid_lists);
 	RunTest(check_signed_region);
+	RunTest(bind_boot_inventory);
 	RunTest(check_measurements);
 	RunTest(hold_dependencies_until_retirement);
 	RunTest(cancel_pending_load);

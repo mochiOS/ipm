@@ -41,9 +41,9 @@ static inline uint64_t ipm_boot_code_call(void *context, ipm_boot_code_operation
 }
 
 /* mBoot が停止した Linux VM の全命令ページを、署名済み ELF の元ページと比較する。 */
-static inline bool ipm_boot_code_pages(uint64_t epoch) {
+static inline bool ipm_boot_code_pages(uint64_t epoch, ipm_boot_code_io_t io) {
 	static uint8_t original[4096];
-	return ipm_boot_code_review(epoch, page, original, ipm_boot_code_call, NULL);
+	return ipm_boot_code_review(epoch, page, original, io, NULL);
 }
 
 /* 規則と候補ページは IPM が固定しておく。制御ページは呼出し中に上書きされる。 */

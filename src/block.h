@@ -12,6 +12,7 @@
 #include "device_review.h"
 #include "pci_group.h"
 #include "exec_review.h"
+#include "linux_module.h"
 #include "data_volume.h"
 #include "directory_media.h"
 #include "storage.h"
@@ -210,6 +211,23 @@ static bool code_owner(uint32_t domain) {
 		if (issued_to(isolated.leases[i], domain)) return true;
 	}
 	return false;
+}
+
+static ipm_linux_modules_t linux_modules __attribute__((section(".ipm_devices")));
+
+/* 拡張一覧は専用機器を持つ汎用ドライバーだけに認める。従来の一覧は 16 バイト。 */
+static uint64_t review_boot_image(void *context, ipm_boot_code_operation_t operation,
+				  uint64_t domain, uint64_t value, uint64_t epoch, uint8_t buffer[4096]) {
+	const uint64_t size = ipm_boot_code_call(context, operation, domain, value, epoch, buffer);
+	if (operation != IpmBootCodeInventory || size <= 16) return size;
+	if (size > sizeof(page)) return InvalidArgument;
+
+	const uint32_t owner = ipm_read_le32(page);
+	if (!code_owner(owner) || (!isolated.count && !issued_to(display_lease, owner)) ||
+	    issued_to(input_lease, owner) || issued_to(second_input, owner) ||
+	    !ipm_linux_bind_boot(&linux_modules, epoch, page, size))
+		finish(146);
+	return 16;
 }
 
 /* 同じ申請の間だけ、停止中の一つの VM のイメージと CPU 情報を保持する。 */
@@ -507,7 +525,7 @@ static bool accept_devices(const struct boot_prefix *info, ipm_frame_table_t *fr
 	if (input_lease && !approve_input(info, frames, &desktop_memory->input, &review.input, 0)) return false;
 	if (second_input && !approve_input(info, frames, &desktop_memory->second_input, &review.second_input, 1))
 		return false;
-	if (!ipm_boot_code_pages(boot_epoch)) return false;
+	if (!ipm_boot_code_pages(boot_epoch, review_boot_image)) return false;
 
 	/* 起動コードの申請、初期実行ページの照合、機器の隔離通知を順に扱う。 */
 	uint64_t result = call(Ready, 0, 0);
