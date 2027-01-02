@@ -255,9 +255,9 @@ static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 	enum { SingleMsi = 1 << 6 };
 	if (!policy || !frame || !size || size != ipm_window_bytes(policy[0]) ||
 	    (profile != IpmDisplayProfile && profile != IpmInputProfile) ||
-	    (policy[0] < 5 || policy[0] > 8) || policy[1] != profile || policy[2] ||
+	    !ipm_window_group_valid(policy) || policy[1] != profile || policy[2] ||
 	    (policy[3] & ~SingleMsi) != 1 || ((policy[3] & SingleMsi) && policy[41] != 1) ||
-	    !ipm_read_le16(policy + 4) || ipm_read_le64(policy + 16) != 1)
+	    ipm_read_le64(policy + 16) != 1)
 		return false;
 
 	/* 列挙順だけは機器の実測時に確定する。期限を含む他の全項目は署名に固定。 */
@@ -289,7 +289,7 @@ static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 			.requester = ipm_read_le16(frame + 4), .index = frame[2],
 			.reset_group = ipm_read_le16(frame + 6), .aliases_resolved = (frame[3] & NoAlias) != 0,
 		};
-		if (group <= 1 || !ipm_pci_members(&contract->members, group, &expected, 1, &member, 1))
+		if (!ipm_pci_members(&contract->members, group, &expected, 1, &member, 1))
 			return false;
 	}
 	if (policy[0] >= 7) {

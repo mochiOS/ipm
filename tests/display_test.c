@@ -98,13 +98,13 @@ static void signed_msi(void) {
 	Assert(!ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy)));
 
 	policy[41] = 1;
-	const ipm_device_lease_t *lease =
+	const ipm_device_lease_t *bound =
 		ipm_device_bind_window(&devices, policy, sizeof(policy), policy, sizeof(policy));
-	Assert(lease && lease->contract.single_msi);
-	Assert(ipm_device_recheck_window(lease, policy, policy, sizeof(policy), 1));
+	Assert(bound && bound->contract.single_msi);
+	Assert(ipm_device_recheck_window(bound, policy, policy, sizeof(policy), 1));
 
 	policy[3] = 1;
-	Assert(!ipm_device_recheck_window(lease, policy, policy, sizeof(policy), 2));
+	Assert(!ipm_device_recheck_window(bound, policy, policy, sizeof(policy), 2));
 }
 
 static void multiple_bars(void) {
@@ -134,6 +134,31 @@ static void multiple_bars(void) {
 	policy[79] = frame[79] = 0;
 	policy[33] = frame[33] = 0x70;
 	Assert(!ipm_device_recheck_window(bound, policy, frame, sizeof(frame), 2));
+}
+
+/* 署名と観測が一致しても、Q35 の機能番号と停止グループが違えば予約しない。 */
+static void q35_window_groups(void) {
+	uint8_t policy[IpmDeviceWindowBytes + IpmBarDigestBytes] = {
+		5, IpmDisplayProfile, 0, 1, [8] = 100, [12] = 5, [16] = 1,
+		[27] = 0x10, [33] = 0x80, [40] = 2, 2, 3, [48] = 42,
+	};
+	const uint8_t invalid[][2] = {{0x18, 1}, {0x38, 4}, {0x39, 5}, {0xf8, 29}};
+	for (unsigned version = 5; version <= 7; version += 2) {
+		devices = (ipm_device_table_t){0};
+		policy[0] = (uint8_t)version;
+		const size_t size = ipm_window_bytes(policy[0]);
+		for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+			policy[4] = invalid[i][0];
+			policy[6] = invalid[i][1];
+			Assert(!ipm_device_bind_window(&devices, policy, size, policy, size));
+			Assert(!devices.high_water && !devices.occupied.words[0]);
+		}
+
+		policy[4] = 0xf0;
+		policy[6] = 28;
+		const ipm_device_lease_t *bound = ipm_device_bind_window(&devices, policy, size, policy, size);
+		Assert(bound && ipm_device_recheck_window(bound, policy, policy, size, 1));
+	}
 }
 
 static void physical_input(void) {
@@ -231,24 +256,28 @@ static void requester_exclusion(void) {
 		[34] = 4, [40] = 1, [44] = 1,
 	};
 	uint8_t display[IpmDeviceWindowBytes] = {
-		5, IpmDisplayProfile, 0, 1, 0x18, 0, 3, [8] = 100, [12] = 5, [16] = 1,
+		6, IpmDisplayProfile, 0, 1, 0x18, 0, 3, [8] = 100, [12] = 5, [16] = 1,
 		[27] = 0x20, [33] = 0x40, [40] = 4, 2, 3,
 	};
+	/* 実機形式で同じ要求元を異なる署名グループに指定し、予約順も逆にして確認する。 */
+	uint8_t frame[sizeof(display)];
+	for (size_t i = 0; i < sizeof(display); ++i) frame[i] = display[i];
+	frame[3] = 0x31;
 	devices = (ipm_device_table_t){0};
 	const ipm_device_lease_t *storage = ipm_device_bind_data(&devices, data, sizeof(data));
 	Assert(storage);
 	if (!storage) return;
 
-	Assert(!ipm_device_bind_window(&devices, display, sizeof(display), display, sizeof(display)));
+	Assert(!ipm_device_bind_window(&devices, display, sizeof(display), frame, sizeof(frame)));
 	Assert(ipm_device_stop(&devices, storage->contract.group, storage->sequence));
-	Assert(!ipm_device_bind_window(&devices, display, sizeof(display), display, sizeof(display)));
+	Assert(!ipm_device_bind_window(&devices, display, sizeof(display), frame, sizeof(frame)));
 	Assert(ipm_device_quarantine(&devices, storage->contract.group, storage->sequence));
-	Assert(!ipm_device_bind_window(&devices, display, sizeof(display), display, sizeof(display)));
+	Assert(!ipm_device_bind_window(&devices, display, sizeof(display), frame, sizeof(frame)));
 	Assert(devices.high_water == 1 && !devices.leases[2].sequence);
 	Assert(devices.occupied.words[0] == (UINT64_C(1) << 9));
 
 	devices = (ipm_device_table_t){0};
-	Assert(ipm_device_bind_window(&devices, display, sizeof(display), display, sizeof(display)));
+	Assert(ipm_device_bind_window(&devices, display, sizeof(display), frame, sizeof(frame)));
 	Assert(!ipm_device_bind_data(&devices, data, sizeof(data)));
 	Assert(!devices.leases[0].sequence && devices.occupied.words[0] == 1);
 }
@@ -428,6 +457,7 @@ static void exclusive(void) {
 
 int main(void) {
 	RunTest(inventory);
+	RunTest(q35_window_groups);
 	RunTest(physical_input);
 	RunTest(physical_slot_ownership);
 	RunTest(multiple_bars);
