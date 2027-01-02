@@ -46,4 +46,24 @@ bool ipm_device_review(ipm_device_review_t *last, const uint8_t *page, size_t si
 bool ipm_input_review_pair(ipm_device_review_t *last, const uint8_t *page, size_t size,
 			   const ipm_device_lease_t *first, const ipm_device_lease_t *second);
 
+/* 申請は専用 DMA プール内の相対位置だけを指定する。物理アドレスを受け取らない。 */
+enum { IpmScanout = 1, IpmRenderTarget = 2 };
+typedef struct ipm_display_buffer {
+	uint64_t offset, bytes, expires;
+	uint32_t purpose;
+} ipm_display_buffer_t;
+
+/* 強制側が停止中に確認した専用ページと IOMMU の実測値。ドライバーから受信しない。 */
+typedef struct ipm_display_isolation {
+	uint64_t boot_epoch, serial, sequence;
+	uint16_t requester;
+	uint64_t offset, bytes, expires;
+	uint32_t purpose, permissions;
+	bool exclusive, remapped, interrupts_isolated;
+} ipm_display_isolation_t;
+
+bool ipm_display_buffer_check(const ipm_device_review_t *review, const ipm_device_lease_t *lease,
+                              ipm_ea01_ref_t caller, const ipm_display_buffer_t *request,
+                              const ipm_display_isolation_t *isolation, uint64_t now);
+
 #endif

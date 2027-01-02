@@ -62,6 +62,45 @@ bool ipm_device_record_share(ipm_device_share_t *share, const ipm_memory_policy_
 	return true;
 }
 
+/* 検査結果だけではマッピングを作らない。更新や停止をまたいで再利用しない。 */
+bool ipm_display_buffer_check(const ipm_device_review_t *review, const ipm_device_lease_t *lease,
+                              ipm_ea01_ref_t caller, const ipm_display_buffer_t *request,
+                              const ipm_display_isolation_t *isolation, uint64_t now) {
+	if (!review || !lease || !request || !isolation || !review->boot_epoch || !review->serial ||
+	    now < review->elapsed_ms || now - review->elapsed_ms >= ReviewTimeoutMs ||
+	    isolation->boot_epoch != review->boot_epoch || isolation->serial != review->serial ||
+	    isolation->sequence != lease->sequence || !lease->window_requester ||
+	    isolation->requester != lease->window_requester || !isolation->exclusive ||
+	    !isolation->remapped || !isolation->interrupts_isolated)
+		return false;
+
+	const ipm_device_contract_t *contract = &lease->contract;
+	const ipm_device_share_t *share = &review->display;
+	if (contract->profile.id != IpmDisplayProfile || !valid_ref(caller) ||
+	    caller.id != contract->driver.id || caller.generation != contract->driver.generation ||
+	    !share->memory || share->memory->quarantined ||
+	    !share->memory->backings || share->memory->backing_count != 1 ||
+	    !same_share(share, lease, share->memory->backings[0].size))
+		return false;
+
+	const uint64_t limit = contract->access.dma_bytes;
+	if (!request->bytes || ((request->offset | request->bytes) & 4095) ||
+	    request->offset >= limit || request->bytes > limit - request->offset ||
+	    request->expires <= now || request->expires > contract->expires ||
+	    request->expires - review->elapsed_ms > ReviewTimeoutMs ||
+	    request->offset != isolation->offset || request->bytes != isolation->bytes ||
+	    request->expires != isolation->expires || request->purpose != isolation->purpose)
+		return false;
+
+	uint32_t rights;
+	switch (request->purpose) {
+	case IpmScanout: rights = IpmMemoryRead; break;
+	case IpmRenderTarget: rights = IpmMemoryRead | IpmMemoryWrite; break;
+	default: return false;
+	}
+	return isolation->permissions == rights && (contract->access.dma_permissions & rights) == rights;
+}
+
 /* 両機器と共有先を一括で検査する。どれか一つでも拒否したら前回の記録を保つ。 */
 static bool review(ipm_device_review_t *last, const uint8_t *page, size_t size,
 		   const ipm_device_lease_t *leases[2], const ipm_device_share_t *shares[2],

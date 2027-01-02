@@ -312,6 +312,29 @@ static void review(void) {
 	Assert(!ipm_device_review(&last, oversized, sizeof(oversized), display, NULL, bytes));
 	Assert(ipm_device_review(&last, single, sizeof(single), display, NULL, bytes));
 
+	ipm_display_buffer_t buffer = {0, 4096, 9000, IpmScanout};
+	ipm_display_isolation_t proof = {
+		.boot_epoch = 43, .serial = 1, .sequence = display->sequence,
+		.requester = display->window_requester, .bytes = 4096, .expires = 9000,
+		.purpose = IpmScanout, .permissions = IpmMemoryRead,
+		.exclusive = true, .remapped = true, .interrupts_isolated = true,
+	};
+	Assert(ipm_display_buffer_check(&last, display, plan.reader, &buffer, &proof, 5000));
+	Assert(!ipm_display_buffer_check(&last, display, plan.producer, &buffer, &proof, 5000));
+	Assert(!ipm_display_buffer_check(&last, display, plan.reader, &buffer, &proof, 9000));
+	proof.remapped = false;
+	Assert(!ipm_display_buffer_check(&last, display, plan.reader, &buffer, &proof, 5000));
+	proof.remapped = true;
+	proof.permissions |= IpmMemoryWrite;
+	Assert(!ipm_display_buffer_check(&last, display, plan.reader, &buffer, &proof, 5000));
+	buffer.purpose = proof.purpose = IpmRenderTarget;
+	Assert(ipm_display_buffer_check(&last, display, plan.reader, &buffer, &proof, 5000));
+	buffer.offset = proof.offset = UINT64_MAX - 4095;
+	Assert(!ipm_display_buffer_check(&last, display, plan.reader, &buffer, &proof, 5000));
+	buffer.offset = proof.offset = 0;
+	proof.serial++;
+	Assert(!ipm_display_buffer_check(&last, display, plan.reader, &buffer, &proof, 5000));
+
 	single[0] = 2;
 	review_time(single, 10000);
 	for (size_t i = 112; i < sizeof(single); ++i) {
