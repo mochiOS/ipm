@@ -31,6 +31,37 @@ static void reject_invalid_lists(void) {
 	Assert(!ipm_linux_bind(&table, 43, 5, kernel, list, sizeof(list)));
 }
 
+static void check_signed_region(void) {
+	uint8_t data[sizeof(list) + 8] = {0};
+	memcpy(data, list, 56);
+	data[15] = '2';
+	memcpy(data + 64, list + 56, sizeof(list) - 56);
+
+	ipm_linux_modules_t table = {0};
+	Assert(!ipm_linux_bind(&table, 42, 5, kernel, data, 56));
+	Assert(!ipm_linux_bind(&table, 42, 5, kernel, data, sizeof(data)));
+	data[56] = 1;
+	Assert(!ipm_linux_bind(&table, 42, 5, kernel, data, sizeof(data)));
+
+	/* 末尾 16 ページだけが収まる。1 ページ分の超過も許可しない。 */
+	memset(data + 56, 0xff, 8);
+	data[56] = 0;
+	data[57] = 0x10;
+	data[62] = 0x0f;
+	data[63] = 0;
+	Assert(!ipm_linux_bind(&table, 42, 5, kernel, data, sizeof(data)));
+	Assert(!table.epoch && !table.count);
+	data[57] = 0;
+	Assert(ipm_linux_bind(&table, 42, 5, kernel, data, sizeof(data)));
+	Assert(table.images[0].guest_start == (UINT64_C(1) << 52) - 16 * 4096);
+	Assert(table.images[1].guest_start == (UINT64_C(1) << 52) - 9 * 4096);
+
+	ipm_linux_image_t image = table.images[0];
+	image.guest_start = 0;
+	Assert(!ipm_linux_prepare(&table, base, &image));
+	Assert(ipm_linux_prepare(&table, base, &table.images[0]));
+}
+
 static void check_measurements(void) {
 	ipm_linux_modules_t table = {0};
 	Assert(ipm_linux_bind(&table, 42, 5, kernel, list, sizeof(list)));
@@ -101,10 +132,16 @@ static void cancel_pending_load(void) {
 
 /* ホスト試験専用。署名検証後の本体と、凍結した候補の測定値を別々に受け取る。 */
 static void verified_catalog(void) {
-	uint8_t cycle[sizeof(list)], body[sizeof(list)];
+	uint8_t cycle[sizeof(list) + 8], body[sizeof(list) + 8];
 	uint8_t digests[2][64];
-	if (fread(cycle, 1, sizeof(cycle), stdin) != sizeof(cycle) ||
-	    fread(body, 1, sizeof(body), stdin) != sizeof(body) ||
+	if (fread(cycle, 1, 16, stdin) != 16) {
+		Assert(false);
+		return;
+	}
+	const bool placed = !memcmp(cycle, "mBoot-LinuxMod-2", 16);
+	const size_t length = placed ? sizeof(body) : sizeof(list);
+	if (fread(cycle + 16, 1, length - 16, stdin) != length - 16 ||
+	    fread(body, 1, length, stdin) != length || memcmp(cycle, body, 16) ||
 	    fread(digests, 1, sizeof(digests), stdin) != sizeof(digests) ||
 	    fgetc(stdin) != EOF || ferror(stdin)) {
 		Assert(false);
@@ -112,12 +149,15 @@ static void verified_catalog(void) {
 	}
 
 	ipm_linux_modules_t table = {0};
-	Assert(!ipm_linux_bind(&table, base.epoch, base.owner, kernel, cycle, sizeof(cycle)));
+	Assert(!ipm_linux_bind(&table, base.epoch, base.owner, kernel, cycle, length));
 	Assert(!table.epoch && !table.count);
-	Assert(ipm_linux_bind(&table, base.epoch, base.owner, kernel, body, sizeof(body)));
+	Assert(ipm_linux_bind(&table, base.epoch, base.owner, kernel, body, length));
 	if (table.count != 2) return;
 
-	ipm_linux_image_t images[2] = {{.pages = 1}, {.pages = 2, .dependencies = 1}};
+	ipm_linux_image_t images[2] = {
+		{.pages = 1, .guest_start = placed ? 0x1000 : 0},
+		{.pages = 2, .dependencies = 1, .guest_start = placed ? 0x2000 : 0},
+	};
 	for (size_t i = 0; i < 2; ++i) {
 		memcpy(images[i].file, digests[i], 32);
 		memcpy(images[i].relocated, digests[i] + 32, 32);
@@ -126,6 +166,9 @@ static void verified_catalog(void) {
 	Assert(!ipm_linux_prepare(&table, child, &images[1]));
 	Assert(ipm_linux_prepare(&table, base, &images[0]));
 	Assert(ipm_linux_publish(&table, base));
+	images[1].guest_start += 4096;
+	Assert(!ipm_linux_prepare(&table, child, &images[1]));
+	images[1].guest_start -= 4096;
 	images[1].relocated[31] ^= 1;
 	Assert(!ipm_linux_prepare(&table, child, &images[1]));
 	images[1].relocated[31] ^= 1;
@@ -156,6 +199,7 @@ int main(int argc, char **argv) {
 	if (argc != 1) return 2;
 
 	RunTest(reject_invalid_lists);
+	RunTest(check_signed_region);
 	RunTest(check_measurements);
 	RunTest(hold_dependencies_until_retirement);
 	RunTest(cancel_pending_load);

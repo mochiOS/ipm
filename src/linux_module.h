@@ -11,6 +11,7 @@ enum { IpmLinuxModuleLimit = 32 };
 typedef struct {
 	uint8_t file[32], relocated[32];
 	uint32_t pages, dependencies;
+	uint64_t guest_start;
 } ipm_linux_image_t;
 
 typedef struct {

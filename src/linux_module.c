@@ -4,10 +4,11 @@
 
 #include <string.h>
 
-enum { Header = 56, Row = 72 };
+enum { Header = 56, PlacedHeader = 64, Row = 72 };
 
 static bool same_image(const ipm_linux_image_t *a, const ipm_linux_image_t *b) {
-	return a->pages == b->pages && a->dependencies == b->dependencies &&
+	return a->guest_start == b->guest_start && a->pages == b->pages &&
+	       a->dependencies == b->dependencies &&
 	       !memcmp(a->file, b->file, 32) && !memcmp(a->relocated, b->relocated, 32);
 }
 
@@ -26,21 +27,30 @@ static bool valid_row(const uint8_t *rows, uint32_t index) {
 bool ipm_linux_bind(ipm_linux_modules_t *table, uint64_t epoch, uint32_t owner, const uint8_t kernel[32],
 		    const uint8_t *verified, size_t size) {
 	if (!table || table->epoch || !epoch || !owner || !kernel || !verified || size < Header ||
-	    memcmp(verified, "mBoot-LinuxMod-1", 16) || ipm_read_le32(verified + 16) != owner ||
-	    memcmp(verified + 24, kernel, 32))
+	    ipm_read_le32(verified + 16) != owner || memcmp(verified + 24, kernel, 32))
 		return false;
 
+	const bool placed = !memcmp(verified, "mBoot-LinuxMod-2", 16);
+	if (!placed && memcmp(verified, "mBoot-LinuxMod-1", 16)) return false;
+	const size_t header = placed ? PlacedHeader : Header;
 	const uint32_t count = ipm_read_le32(verified + 20);
-	if (!count || count > IpmLinuxModuleLimit || size != Header + count * Row) return false;
-	const uint8_t *rows = verified + Header;
+	if (!count || count > IpmLinuxModuleLimit || size != header + count * Row) return false;
+
+	const uint64_t start = placed ? ipm_read_le64(verified + Header) : 0;
+	if (placed && (!start || start % 4096)) return false;
+	const uint8_t *rows = verified + header;
+	uint64_t length = 0;
 	for (uint32_t i = 0; i < count; ++i) {
 		if (!valid_row(rows, i)) return false;
+		length += (uint64_t)ipm_read_le32(rows + i * Row + 64) * 4096;
 	}
+	if (start > (UINT64_C(1) << 52) - length) return false;
 
 	memset(table, 0, sizeof(*table));
 	table->owner = owner;
 	table->epoch = epoch;
 	table->count = count;
+	uint64_t address = start;
 	for (uint32_t i = 0; i < count; ++i) {
 		ipm_linux_image_t *image = &table->images[i];
 		const uint8_t *row = rows + i * Row;
@@ -48,6 +58,10 @@ bool ipm_linux_bind(ipm_linux_modules_t *table, uint64_t epoch, uint32_t owner, 
 		memcpy(image->relocated, row + 32, 32);
 		image->pages = ipm_read_le32(row + 64);
 		image->dependencies = ipm_read_le32(row + 68);
+		if (placed) {
+			image->guest_start = address;
+			address += (uint64_t)image->pages * 4096;
+		}
 	}
 	return true;
 }
