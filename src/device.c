@@ -255,14 +255,27 @@ static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 	enum { SingleMsi = 1 << 6 };
 	if (!policy || !frame || !size || size != ipm_window_bytes(policy[0]) ||
 	    (profile != IpmDisplayProfile && profile != IpmInputProfile) ||
-	    !ipm_window_group_valid(policy) || policy[1] != profile || policy[2] ||
+	    !ipm_window_group_valid(policy) || policy[1] != profile || (policy[2] && !ipm_discovered_input(policy)) ||
 	    (policy[3] & ~SingleMsi) != 1 || ((policy[3] & SingleMsi) && policy[41] != 1) ||
 	    ipm_read_le64(policy + 16) != 1)
 		return false;
 
-	/* 列挙順だけは機器の実測時に確定する。期限を含む他の全項目は署名に固定。 */
+	/* Only the isolated xHCI input profile can bind a measured requester.
+	 * The host reports one alias-free member. The lease retains the actual
+	 * requester, inventory index, resource lengths and interrupt mode. */
+	const bool discovered = ipm_discovered_input(policy);
+	if (discovered) {
+		const uint16_t rid = ipm_read_le16(frame + 4);
+		const ipm_device_access_t limit = observed_access(policy);
+		if (!rid || rid == UINT16_MAX || frame[3] != (policy[3] | 0x10) ||
+		    !valid_window(&limit, false) || limit.bar || limit.mmio_offset ||
+		    limit.interrupts != ((policy[3] & SingleMsi) ? 1 : 2) ||
+		    ipm_read_le64(frame + 32) > limit.mmio_bytes || frame[41] > limit.interrupts)
+			return false;
+	}
 	for (size_t i = 0; i < size; ++i) {
 		if (i == 2 || ((policy[0] == 6 || policy[0] == 8) && i == 3)) continue;
+		if (discovered && ((i >= 3 && i <= 5) || (i >= 32 && i < 40) || i == 41)) continue;
 		if (frame[i] != policy[i]) return false;
 	}
 
@@ -274,7 +287,7 @@ static bool window_contract(ipm_device_contract_t *contract, uint64_t profile,
 		.driver = {ipm_read_le32(policy + 12), ipm_read_le64(policy + 16)},
 		.profile = {policy[1], 1},
 		.expires = expires,
-		.access = observed_access(policy),
+		.access = observed_access(discovered ? frame : policy),
 		.window_version = policy[0],
 		.single_msi = (policy[3] & SingleMsi) != 0,
 	};
@@ -320,7 +333,7 @@ bool ipm_device_recheck_window(const ipm_device_lease_t *lease, const uint8_t *p
 	const ipm_device_contract_t *original = &lease->contract;
 	ipm_device_contract_t current;
 	if (!window_contract(&current, original->profile.id, policy, frame, size) ||
-	    lease->window_requester != ipm_read_le16(policy + 4) ||
+	    lease->window_requester != ipm_read_le16(frame + 4) ||
 	    !same_contract(original, &current) || elapsed_ms >= original->expires)
 		return false;
 

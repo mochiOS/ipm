@@ -455,7 +455,35 @@ static void exclusive(void) {
 	Assert(!ipm_frame_reserve(&frames, &memory, &alias, 1, &ticket));
 }
 
+static void discovered_input(void) {
+	uint8_t policy[IpmDeviceWindowBytes] = {
+		5, IpmInputProfile, 0x30, 1, 255, 255, 5, [8] = 100, [12] = 6, [16] = 1,
+		[27] = 8, [34] = 4, [40] = 0, 2, 3,
+	};
+	uint8_t frame[sizeof(policy)];
+	for (size_t i = 0; i < sizeof(policy); ++i) frame[i] = policy[i];
+	frame[2] = 7;
+	frame[4] = 3;
+	frame[5] = 11;
+	devices = (ipm_device_table_t){0};
+	Assert(!ipm_device_bind_input(&devices, policy, sizeof(policy), frame, sizeof(frame)));
+	frame[3] |= 0x10;
+	frame[34] = 5;
+	Assert(!ipm_device_bind_input(&devices, policy, sizeof(policy), frame, sizeof(frame)));
+	frame[34] = 0;
+	frame[33] = 64;
+	frame[41] = 1;
+	const ipm_device_lease_t *lease = ipm_device_bind_input(&devices, policy, sizeof(policy), frame, sizeof(frame));
+	Assert(lease && ipm_device_recheck_window(lease, policy, frame, sizeof(frame), 1));
+	frame[4]++;
+	Assert(!ipm_device_recheck_window(lease, policy, frame, sizeof(frame), 1));
+	frame[4]--;
+	frame[33] = 32;
+	Assert(!ipm_device_recheck_window(lease, policy, frame, sizeof(frame), 1));
+}
+
 int main(void) {
+	discovered_input();
 	RunTest(inventory);
 	RunTest(q35_window_groups);
 	RunTest(physical_input);
