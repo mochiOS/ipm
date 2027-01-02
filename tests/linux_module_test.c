@@ -2,6 +2,7 @@
 #include "../src/linux_module.h"
 #include "framework/test.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static const uint8_t kernel[32] = {8};
@@ -98,7 +99,62 @@ static void cancel_pending_load(void) {
 	Assert(!ipm_linux_prepare(&table, base, &table.images[0]));
 }
 
-int main(void) {
+/* ホスト試験専用。署名検証後の本体と、凍結した候補の測定値を別々に受け取る。 */
+static void verified_catalog(void) {
+	uint8_t cycle[sizeof(list)], body[sizeof(list)];
+	uint8_t digests[2][64];
+	if (fread(cycle, 1, sizeof(cycle), stdin) != sizeof(cycle) ||
+	    fread(body, 1, sizeof(body), stdin) != sizeof(body) ||
+	    fread(digests, 1, sizeof(digests), stdin) != sizeof(digests) ||
+	    fgetc(stdin) != EOF || ferror(stdin)) {
+		Assert(false);
+		return;
+	}
+
+	ipm_linux_modules_t table = {0};
+	Assert(!ipm_linux_bind(&table, base.epoch, base.owner, kernel, cycle, sizeof(cycle)));
+	Assert(!table.epoch && !table.count);
+	Assert(ipm_linux_bind(&table, base.epoch, base.owner, kernel, body, sizeof(body)));
+	if (table.count != 2) return;
+
+	ipm_linux_image_t images[2] = {{.pages = 1}, {.pages = 2, .dependencies = 1}};
+	for (size_t i = 0; i < 2; ++i) {
+		memcpy(images[i].file, digests[i], 32);
+		memcpy(images[i].relocated, digests[i] + 32, 32);
+	}
+
+	Assert(!ipm_linux_prepare(&table, child, &images[1]));
+	Assert(ipm_linux_prepare(&table, base, &images[0]));
+	Assert(ipm_linux_publish(&table, base));
+	images[1].relocated[31] ^= 1;
+	Assert(!ipm_linux_prepare(&table, child, &images[1]));
+	images[1].relocated[31] ^= 1;
+	Assert(ipm_linux_prepare(&table, child, &images[1]));
+	Assert(ipm_linux_publish(&table, child));
+	Assert(!ipm_linux_stop(&table, base));
+	Assert(ipm_linux_stop(&table, child));
+	Assert(ipm_linux_retire(&table, child, true, true, true));
+
+	ipm_linux_ticket_t next = child;
+	next.generation++;
+	Assert(!ipm_linux_prepare(&table, child, &images[1]));
+	Assert(ipm_linux_prepare(&table, next, &images[1]));
+	Assert(!ipm_linux_publish(&table, child));
+	Assert(ipm_linux_publish(&table, next));
+	Assert(ipm_linux_stop(&table, next));
+	Assert(ipm_linux_retire(&table, next, true, true, true));
+	Assert(ipm_linux_stop(&table, base));
+	Assert(ipm_linux_retire(&table, base, true, true, true));
+	Assert(!table.active && !table.pending && !table.stopping);
+}
+
+int main(int argc, char **argv) {
+	if (argc == 2 && !strcmp(argv[1], "--verified-catalog")) {
+		RunTest(verified_catalog);
+		return ipm_test_end();
+	}
+	if (argc != 1) return 2;
+
 	RunTest(reject_invalid_lists);
 	RunTest(check_measurements);
 	RunTest(hold_dependencies_until_retirement);
