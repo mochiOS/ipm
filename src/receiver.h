@@ -1055,6 +1055,13 @@ static ipm_memory_capability_t serve(
 			if (decide_linux_exec(&linux_exec) != 0) finish(42);
 			continue;
 		}
+#if defined(IPM_SYSTEM_QUERY) || defined(IPM_LINUX_APPLICATION_MIB)
+		/* System の実行ページは子の Linux とは独立した署名済み一覧で照合する。 */
+		if (ready == ExecSubmit && !isolated.count && !block_lease) {
+			if (decide_exec(&exec) != 0) finish(42);
+			continue;
+		}
+#endif
 #ifdef IPM_SYSTEM_QUERY
 		/* mBoot からの起床理由。メールボックスのペイロードとしては受理しない。 */
 #ifdef IPM_PRIVATE_APPLICATION
@@ -1067,11 +1074,6 @@ static ipm_memory_capability_t serve(
 			continue;
 		}
 #endif
-		if (ready == ExecSubmit && !isolated.count && !block_lease) {
-			if (decide_exec(&exec) != 0) finish(42);
-			continue;
-		}
-
 		/* 受信済みの本文を上書きせず、停止・回収・次の照会に先立って前回分を確認する。 */
 #ifdef IPM_TEST_QUERY_FAULT
 		/* 受信待ちの一単位を残し、停止要求の処理前に時計ページの書込み保護で停止する。 */

@@ -2256,6 +2256,25 @@ static void uncertain_mapping_seals_the_batch(void) {
 	Assert(test.objects[4].value.capability.remaining == 1 && test.issued == 1);
 }
 
+static void linux_process_entry_selector(void) {
+	const uint8_t pvh[] = {0x63, 'p', 'v', 'h'};
+	const uint8_t address[] = {0x1a, 0, 0x10, 0, 0};
+	const uint8_t other[] = {0x63, 'p', 'v', 'x'};
+	ipm_cbor_reader_t reader = {.buf = pvh, .len = sizeof(pvh)};
+	Assert(ipm_process_entry(&reader, 0x100000, true));
+	Assert(ipm_cbor_finish(&reader) == IpmCborOk);
+	reader.offset = 0;
+	Assert(!ipm_process_entry(&reader, 0x100000, false));
+	reader = (ipm_cbor_reader_t){.buf = address, .len = sizeof(address)};
+	Assert(!ipm_process_entry(&reader, 0x100000, true));
+	reader.offset = 0;
+	Assert(ipm_process_entry(&reader, 0x100000, false));
+	reader.offset = 0;
+	Assert(!ipm_process_entry(&reader, 0x100001, false));
+	reader = (ipm_cbor_reader_t){.buf = other, .len = sizeof(other)};
+	Assert(!ipm_process_entry(&reader, 0x100000, true));
+}
+
 static void linux_process_binds_archive_and_ram(void) {
 	uint8_t descriptor[IpmLinuxProcessSize] = {
 		[18] = 0x10, [24] = 0xf0, [25] = 0xff, [26] = 0xfb, [27] = 0x0d,
@@ -2304,6 +2323,7 @@ static void application_share_requires_signed_layout(void) {
 }
 
 int main(void) {
+	RunTest(linux_process_entry_selector);
 	RunTest(linux_process_binds_archive_and_ram);
 	RunTest(application_share_requires_signed_layout);
 	RunTest(mapping_batch_refuses_overlap_before_debit);

@@ -6,11 +6,25 @@
 #ifndef IPM_PROCESS_SHARE_H
 #define IPM_PROCESS_SHARE_H
 
+#include "cbor.h"
 #include "ipm_endian.h"
 #include "memory.h"
+#if __STDC_HOSTED__
 #include <string.h>
+#endif
 
 enum { IpmLinuxProcessSize = 120 };
+
+/* PVH の入口は署名済みの記述からのみ取得する。通常の数値指定とは区別する。 */
+static inline bool ipm_process_entry(ipm_cbor_reader_t *reader, uint64_t entry, bool linux_pvh) {
+	if (linux_pvh) {
+		ipm_cbor_span_t selector;
+		return entry && ipm_cbor_read_text(reader, &selector) == IpmCborOk &&
+		       selector.len == 3 && !memcmp(selector.data, "pvh", 3);
+	}
+	uint64_t address;
+	return ipm_cbor_read_uint(reader, &address) == IpmCborOk && address == entry;
+}
 
 /* Linux の記述は制御と IPC 予算に初期アーカイブの測定値を続ける。共有枠は付与しない。 */
 static inline bool ipm_linux_process_layout(const uint8_t *data, uint64_t size, uint64_t mib,

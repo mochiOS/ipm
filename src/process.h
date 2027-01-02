@@ -129,10 +129,15 @@ static ipm_ea01_result_t submit_process(void *context, const ipm_ea01_submit_t *
 
 	ipm_cbor_reader_t reader = {.buf = submit->arguments.data, .len = submit->arguments.len};
 	ipm_ea01_ref_t principal, stack;
-	uint64_t count, entry;
+	uint64_t count;
+#ifdef IPM_LINUX_APPLICATION_MIB
+	const bool linux_pvh = true;
+#else
+	const bool linux_pvh = false;
+#endif
 	if (!submit->arguments.data || ipm_cbor_read_array(&reader, &count) != IpmCborOk || count != 3 ||
 	    !read_ref(&reader, &principal) || principal.id != ApplicationPrincipal || principal.generation != root->epoch ||
-	    ipm_cbor_read_uint(&reader, &entry) != IpmCborOk || entry != root->entry ||
+	    !ipm_process_entry(&reader, root->entry, linux_pvh) ||
 	    !read_ref(&reader, &stack) || !same_ref(stack, wire_ref(root->stack_region, root->epoch)) ||
 	    ipm_cbor_finish(&reader) != IpmCborOk) return denied;
 
