@@ -18,7 +18,8 @@ static inline uint16_t ipm_q35_group(uint16_t requester) {
 /* 表示・入力の停止単位。グループ 1 は Data 専用で、実機ではスロットから推定しない。 */
 static inline bool ipm_discovered_input(const uint8_t *policy) {
 	return policy[0] == 5 && policy[1] == IpmInputProfile && policy[2] == 0x30 &&
-	       ipm_read_le16(policy + 4) == UINT16_MAX && ipm_read_le32(policy + 12) == 6;
+	       ipm_read_le16(policy + 4) == UINT16_MAX &&
+	       (ipm_read_le32(policy + 12) == 5 || ipm_read_le32(policy + 12) == 6);
 }
 
 static inline bool ipm_window_group_valid(const uint8_t *policy) {

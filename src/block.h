@@ -142,7 +142,9 @@ static bool bind_inputs(size_t size) {
 	const size_t second = ipm_window_bytes(next[0]);
 	if (!second || size != single + 2 * second + IpmInputPlanBytes ||
 	    !desktop_owner(page, IpmInputProfile, 5) || !desktop_owner(next, IpmInputProfile, 6) ||
-	    ipm_read_le16(page + 4) == ipm_read_le16(next + 4) ||
+	    ipm_discovered_input(page) != ipm_discovered_input(next) ||
+	    /* Both signed placeholders may be AUTO. Compare the measured PCI functions. */
+	    ipm_read_le16(page + first + 4) == ipm_read_le16(next + second + 4) ||
 	    ipm_read_le16(page + 6) == ipm_read_le16(next + 6)) return false;
 
 	input_lease = ipm_device_bind_input(&devices, page, first, page + first, first);

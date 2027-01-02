@@ -482,7 +482,33 @@ static void discovered_input(void) {
 	Assert(!ipm_device_recheck_window(lease, policy, frame, sizeof(frame), 1));
 }
 
+static void independent_discovered_inputs(void) {
+	uint8_t a[IpmDeviceWindowBytes] = {
+		5, IpmInputProfile, 0x30, 1, 255, 255, 4, [8] = 100, [12] = 5, [16] = 1,
+		[27] = 8, [34] = 4, [41] = 2, 3,
+	};
+	uint8_t b[sizeof(a)], observed[sizeof(a)];
+	for (size_t i = 0; i < sizeof(a); i++) b[i] = observed[i] = a[i];
+	b[6] = 5;
+	b[12] = 6;
+	observed[2] = 8;
+	observed[3] |= 0x10;
+	observed[4] = 0x68;
+	observed[5] = 0;
+	devices = (ipm_device_table_t){0};
+	Assert(ipm_device_bind_input(&devices, a, sizeof(a), observed, sizeof(a)));
+	observed[2]++;
+	observed[6] = b[6];
+	observed[12] = b[12];
+	Assert(!ipm_device_bind_input(&devices, b, sizeof(b), observed, sizeof(b)));
+	observed[4]++;
+	Assert(!ipm_device_bind_input(&devices, b, sizeof(b), observed, sizeof(b)));
+	observed[4] = 0xa0;
+	Assert(ipm_device_bind_input(&devices, b, sizeof(b), observed, sizeof(b)));
+}
+
 int main(void) {
+	RunTest(independent_discovered_inputs);
 	discovered_input();
 	RunTest(inventory);
 	RunTest(q35_window_groups);
